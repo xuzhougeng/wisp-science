@@ -4188,7 +4188,14 @@ fn App() -> impl IntoView {
                     }
                 });
             }
-            AgentEvent::Text { frame_id, delta } => {
+            AgentEvent::Text {
+                frame_id,
+                delta,
+                continuation,
+            } => {
+                if delta.is_empty() {
+                    return;
+                }
                 finish_compaction(&frame_id);
                 clear_stream_recovery(&frame_id);
                 set_pet_activity(&frame_id, "running");
@@ -4227,9 +4234,12 @@ fn App() -> impl IntoView {
                         );
                     }
                 }
-                queue(frame_id, PendingDelta::Text(delta));
+                queue(frame_id, PendingDelta::Text(delta, continuation));
             }
             AgentEvent::Reasoning { frame_id, delta } => {
+                if delta.is_empty() {
+                    return;
+                }
                 finish_compaction(&frame_id);
                 clear_stream_recovery(&frame_id);
                 set_pet_activity(&frame_id, "running");

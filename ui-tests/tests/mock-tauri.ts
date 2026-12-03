@@ -7150,6 +7150,21 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
                 }, 3_100);
               });
             }
+            if (msg.includes("INTERLEAVED_REPLY")) {
+              emit("agent", { kind: "User", frame_id: fid, text: msg });
+              emit("agent", { kind: "Reasoning", frame_id: fid, delta: "核对" });
+              emit("agent", { kind: "Text", frame_id: fid, delta: "理解**基本", continuation: "first" });
+              await new Promise<void>((resolve) => { (window as any).__resumeInterleavedReply = resolve; });
+              emit("agent", { kind: "Reasoning", frame_id: fid, delta: "证据" });
+              emit("agent", {
+                kind: "Text", frame_id: fid, delta: "正确",
+                continuation: { after_reasoning: { has_leading_reasoning: true } },
+              });
+              emit("agent", { kind: "Text", frame_id: fid, delta: "**。", continuation: "append" });
+              await new Promise<void>((resolve) => { (window as any).__finishInterleavedReply = resolve; });
+              emit("agent", { kind: "Done", frame_id: fid });
+              return fid;
+            }
             if (String(arg("message") ?? "").includes("RZSTREAM")) {
               // Staggered reasoning deltas keep rebuilding the fingerprint-keyed
               // chat row; the expanded thinking block must not snap shut.

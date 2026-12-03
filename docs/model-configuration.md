@@ -607,7 +607,10 @@ Empty `content` placeholders sent alongside Alibaba/DashScope
 one disclosure in the conversation. If a compatible relay resends the full
 `content` or `reasoning_content` snapshot on every SSE chunk instead of a
 fragment, Wisp keeps only the new suffix so the assembled reply and live UI
-events stay linear.
+events stay linear. When a provider alternates between reasoning and visible
+text within one message, the desktop chat joins the text fragments into one
+Markdown reply and groups the reasoning above it. Reopening the conversation
+applies the same grouping to saved events.
 
 If a provider ends a turn after returning only reasoning tokens—without visible
 text or a tool call—Wisp reports a resumable error instead of showing the turn
