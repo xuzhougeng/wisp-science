@@ -100,7 +100,9 @@ pub use project_snapshots::{FolderSyncOutcome, FOLDER_WAITING, WORKSPACE_TRANSPO
 pub use project_state_revisions::{ProjectStateRevision, ProjectStateRevisionSummary};
 pub use project_storage::{ProjectDatabaseDeleteGuard, PROJECT_DATABASE, PROJECT_METADATA};
 pub use project_sync::ProjectSyncState;
-pub use project_transfer::ProjectTransferStats;
+pub use project_transfer::{
+    project_export_source_error, verify_exported_project_database, ProjectTransferStats,
+};
 pub use projects::{is_assistant_project_id, ASSISTANT_PROJECT_ID};
 pub use provenance::{canonical_json, canonical_json_sha256};
 pub use remote_staging::RemoteStagingEntry;

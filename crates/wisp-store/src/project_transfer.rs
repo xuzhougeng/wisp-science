@@ -4,18 +4,79 @@ use futures_util::TryStreamExt;
 use sha2::{Digest, Sha256};
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-    Column, Connection, Row, Sqlite, Transaction, TypeInfo, ValueRef,
+    Column, Connection, Row, Sqlite, SqliteConnection, Transaction, TypeInfo, ValueRef,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectTransferStats {
     pub frames: i64,
     pub messages: i64,
     pub artifacts: i64,
     pub runs: i64,
     pub path_warnings: i64,
+}
+
+const SOURCE_RECOVERY_GUIDE: &str = "Source database verification failed. Preserve the original and follow the backup recovery guide at https://github.com/xuzhougeng/wisp-science/blob/main/docs/upgrade-backups.md";
+
+/// SQLite can detect corruption when opening the source, before integrity_check runs.
+pub fn project_export_source_error(error: anyhow::Error) -> String {
+    format!("{:#}", annotate_source_corruption(error))
+}
+
+fn annotate_source_corruption(error: anyhow::Error) -> anyhow::Error {
+    if super::project_storage::is_corrupt(&error) {
+        return anyhow::anyhow!("{SOURCE_RECOVERY_GUIDE}\n{error:#}");
+    }
+    error
+}
+
+/// Open the database as delivered, without migrations, defaults or repair.
+pub async fn verify_exported_project_database(
+    path: &Path,
+    project_id: &str,
+    expected: &ProjectTransferStats,
+) -> Result<()> {
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut db = SqliteConnection::connect_with(&options).await?;
+    let result: Result<()> = async {
+        check_integrity(&mut db, "PRAGMA main.integrity_check(1)").await?;
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM projects LIMIT 2")
+            .fetch_all(&mut db)
+            .await?;
+        anyhow::ensure!(
+            ids == [project_id],
+            "Project identity differs from the manifest"
+        );
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM frames), (SELECT COUNT(*) FROM messages), \
+             (SELECT COUNT(*) FROM artifacts), (SELECT COUNT(*) FROM runs)",
+        )
+        .fetch_one(&mut db)
+        .await?;
+        anyhow::ensure!(
+            counts
+                == (
+                    expected.frames,
+                    expected.messages,
+                    expected.artifacts,
+                    expected.runs
+                ),
+            "Conversation, message, artifact or run count differs from the manifest"
+        );
+        Ok(())
+    }
+    .await;
+    // Release the file before the caller publishes or discards it on Windows.
+    db.close().await?;
+    result
+}
+
+async fn check_integrity(db: &mut SqliteConnection, pragma: &'static str) -> Result<()> {
+    let check: String = sqlx::query_scalar(pragma).fetch_one(db).await?;
+    anyhow::ensure!(check == "ok", "{check}");
+    Ok(())
 }
 
 /// Copy every project-owned row from the attached `transfer` database.
@@ -1504,12 +1565,46 @@ impl Store {
         project_id: &str,
         destination: &Path,
     ) -> Result<ProjectTransferStats> {
-        if let Some(store) = self.route_project(project_id).await? {
-            return Box::pin(store.export_project_database(project_id, destination)).await;
+        self.build_project_snapshot(project_id, destination, false)
+            .await
+    }
+
+    /// User-requested package export verifies the source in the same read
+    /// snapshot used for copying. Background sync avoids a full database scan.
+    pub async fn export_project_database_for_package(
+        &self,
+        project_id: &str,
+        destination: &Path,
+    ) -> Result<ProjectTransferStats> {
+        self.build_project_snapshot(project_id, destination, true)
+            .await
+    }
+
+    async fn build_project_snapshot(
+        &self,
+        project_id: &str,
+        destination: &Path,
+        verify_source: bool,
+    ) -> Result<ProjectTransferStats> {
+        let source_read_error = |error| {
+            if verify_source {
+                annotate_source_corruption(error)
+            } else {
+                error
+            }
+        };
+        if let Some(store) = self
+            .route_project(project_id)
+            .await
+            .map_err(source_read_error)?
+        {
+            return Box::pin(store.build_project_snapshot(project_id, destination, verify_source))
+                .await;
         }
         let (_, source_root) = self
             .get_project(project_id)
-            .await?
+            .await
+            .map_err(source_read_error)?
             .ok_or_else(|| anyhow::anyhow!("project not found"))?;
         if destination.exists() {
             std::fs::remove_file(destination)?;
@@ -1520,12 +1615,17 @@ impl Store {
         // ignores `busy_timeout` and flakes with SQLITE_BUSY.
         let transfer = Store::open_snapshot(destination).await?;
         let mut connection = transfer.pool.acquire().await?;
-        sqlx::query("ATTACH DATABASE ? AS transfer")
-            .bind(source_db.to_string_lossy().as_ref())
-            .execute(&mut *connection)
-            .await?;
         let result: Result<i64> = async {
+            sqlx::query("ATTACH DATABASE ? AS transfer")
+                .bind(source_db.to_string_lossy().as_ref())
+                .execute(&mut *connection)
+                .await.map_err(|error| source_read_error(error.into()))?;
             let mut tx = connection.begin().await?;
+            if verify_source {
+                check_integrity(&mut tx, "PRAGMA transfer.integrity_check(1)")
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{SOURCE_RECOVERY_GUIDE}\n{error:#}"))?;
+            }
             sqlx::query(
                 "INSERT INTO projects(id,name,description,workspace_dir,created_at,updated_at) \
                  SELECT id,name,description,'',created_at,updated_at FROM transfer.projects WHERE id=?",
@@ -1544,7 +1644,13 @@ impl Store {
             .execute(&mut *connection)
             .await;
         drop(connection);
-        let warnings = result?;
+        let warnings = match result {
+            Ok(warnings) => warnings,
+            Err(error) => {
+                Self::close_pool(&transfer.pool).await;
+                return Err(error);
+            }
+        };
         // Store::open creates machine-global defaults and records wall-clock
         // migration times. Remove/normalize them so an unchanged project makes
         // the same portable snapshot on every device.
@@ -1776,6 +1882,79 @@ mod tests {
         ReproductionRunStart, RunCodeSnapshot, RunInput, RunOutput, RunRecord, RunStatus,
     };
     use wisp_llm::Message;
+
+    #[tokio::test]
+    async fn package_export_checks_the_source_even_outside_the_copied_tables() {
+        let root = tempfile::tempdir().unwrap();
+        let source = Store::open(&root.path().join("source.sqlite"))
+            .await
+            .unwrap();
+        source
+            .create_project("p", "Study", root.path().to_str().unwrap())
+            .await
+            .unwrap();
+        // Seed a persistent integrity error without breaking normal project queries.
+        let mut conn = source.pool.acquire().await.unwrap();
+        for statement in [
+            "CREATE TABLE probe (value INTEGER CHECK(value > 0))",
+            "PRAGMA ignore_check_constraints=ON",
+            "INSERT INTO probe VALUES(-1)",
+            "PRAGMA ignore_check_constraints=OFF",
+        ] {
+            sqlx::query(statement).execute(&mut *conn).await.unwrap();
+        }
+        drop(conn);
+        let error = source
+            .export_project_database_for_package("p", &root.path().join("package.sqlite"))
+            .await
+            .unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(
+            detail.contains("Source database verification failed") && detail.contains("probe"),
+            "{detail}"
+        );
+        let evidence: i64 = sqlx::query_scalar("SELECT value FROM probe")
+            .fetch_one(&source.pool)
+            .await
+            .unwrap();
+        assert_eq!(evidence, -1);
+    }
+
+    #[tokio::test]
+    async fn packaged_database_must_match_manifest_identity_and_record_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let source = Store::open(&root.path().join("source.sqlite"))
+            .await
+            .unwrap();
+        source
+            .create_project("p", "Study", root.path().to_str().unwrap())
+            .await
+            .unwrap();
+        source
+            .create_frame("f", "p", "agent", "model")
+            .await
+            .unwrap();
+        let database = root.path().join("snapshot.sqlite");
+        let mut stats = source
+            .export_project_database_for_package("p", &database)
+            .await
+            .unwrap();
+        verify_exported_project_database(&database, "p", &stats)
+            .await
+            .unwrap();
+        assert!(verify_exported_project_database(&database, "other", &stats)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("identity"));
+        stats.frames += 1;
+        assert!(verify_exported_project_database(&database, "p", &stats)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("count"));
+        std::fs::rename(&database, root.path().join("verified.sqlite")).unwrap();
+    }
 
     #[test]
     fn windows_paths_become_portable_and_restore_on_macos() {

@@ -101,6 +101,19 @@ Exports are staged and validated before publication. Directory export copies
 files directly without an intermediate ZIP. Source symlinks and special files
 are skipped and listed in the manifest, just as for ZIP export.
 
+Both formats run SQLite `integrity_check` on the source in the transaction
+that reads the project. For projects sharing the application database, the
+check covers that database and can take longer. A source verification failure
+stops the export. Keep the original database and its journal files and follow
+the [backup recovery guide](upgrade-backups.md).
+
+Before publication, Wisp opens the packaged `metadata/project.sqlite`
+read-only, using the bytes read back from the ZIP or the staged directory.
+It checks SQLite integrity and matches the project ID and the conversation,
+message, artifact and run counts against the manifest. A package verification
+failure discards the staging files and preserves any previous export. Retain
+the source project and retry. Remote data references remain references.
+
 ## Recovering conversations from an orphaned workspace
 
 Choose **Import project → Recover conversations from a workspace** only when the

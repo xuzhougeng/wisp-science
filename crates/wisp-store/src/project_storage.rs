@@ -180,7 +180,7 @@ pub(super) async fn insert_rows(
 
 /// SQLITE_CORRUPT (11) or SQLITE_NOTADB (26) anywhere in the chain, in any
 /// extended form: the database file itself is unusable, not one statement.
-fn is_corrupt(error: &anyhow::Error) -> bool {
+pub(super) fn is_corrupt(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause
             .downcast_ref::<sqlx::Error>()

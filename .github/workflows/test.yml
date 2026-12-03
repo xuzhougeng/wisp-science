@@ -71,8 +71,8 @@ jobs:
       - name: Test repository build launcher
         run: cargo test --locked -p wisp-dev
 
-      - name: Run project storage startup and migration regressions
-        run: cargo test -p wisp-store -- project_storage::tests upgrade_backup::tests
+      - name: Run project storage, backup and export regressions
+        run: cargo test -p wisp-store -- project_storage::tests upgrade_backup::tests project_transfer::tests::package
 
       # Interpreters are often launchers: Windows Rscript.exe re-launches
       # bin\x64\Rscript.exe through cmd.exe. Stopping a runtime must reclaim

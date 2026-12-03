@@ -117,6 +117,11 @@ Opening a project shows the notice instead of failing once with the old
 
 ## Restoring a copy by hand
 
+If project export reports **Source database verification failed**, keep the
+database and its journal files together and use the recovery steps below.
+For **Export package verification failed**, keep the source project and retry
+the export. See [Project transfer](project-transfer.md) for the checks Wisp runs.
+
 Restoring discards everything recorded after the copy was taken. Nothing below
 deletes a file, so the step can be undone by moving the files back.
 
