@@ -16,10 +16,11 @@ the scientific agent on the phone.
 
 ## WebView composer input smoke test
 
-For #1413, run `cd ui-tests && npx playwright test tests/composer-input.spec.ts`.
-The mocked tests inject the macOS arrow-key codes through `beforeinput`, input
-fallbacks, and programmatic drafts; they do not reproduce the native WKWebView
-timing bug itself.
+Run `cd ui-tests && npx playwright test tests/composer-input.spec.ts`.
+The browser tests inject macOS arrow-key codes through `beforeinput`, input
+fallbacks, and programmatic drafts (#1413). They also exercise Chromium's
+composition after Backspace and verify that native edits stay in the textarea
+without a JavaScript value assignment (#1767).
 
 On macOS, use both ABC and a Chinese input method. Hold Left at the start and
 Right at the end of an empty or populated composer for several seconds, then
@@ -28,6 +29,12 @@ Shift/Option/Command arrow selection/navigation, multiline text, emoji, and IME
 candidate confirmation. Send with and without an attachment and confirm the
 saved message contains no U+001C–U+001F. Also check ordinary typing, selection,
 paste, and Enter/Shift+Enter on Windows and Linux.
+
+On Windows WebView2, use Sogou Pinyin to commit a Chinese phrase in the
+composer. Move the caret into the phrase, press Backspace, then compose and
+confirm a replacement in place. Repeat at the end of the phrase. Check that
+candidates appear each time without switching windows, candidate confirmation
+keeps the draft unsent, and a separate send submits the corrected phrase.
 
 ## GitHub Pages tutorials
 

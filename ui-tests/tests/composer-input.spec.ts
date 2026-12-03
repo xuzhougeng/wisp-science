@@ -119,6 +119,43 @@ test("composer preserves IME marked text until commit and never sends on confirm
   await expect.poll(() => sentMessages(page)).toMatchObject([{ message: "中文🧬" }]);
 });
 
+test("composer leaves native edits in place when correcting Chinese text", async ({ page }) => {
+  const input = page.locator("#composer-input");
+  await input.fill("中文原结果");
+  await input.evaluate((el: HTMLTextAreaElement) => {
+    // Watch JS assignments while the browser performs the actual edits.
+    const { get, set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
+    el.dataset.valueWrites = "0";
+    Object.defineProperty(el, "value", {
+      get,
+      set(value: string) {
+        el.dataset.valueWrites = String(Number(el.dataset.valueWrites) + 1);
+        set!.call(el, value);
+      },
+    });
+  });
+  const cdp = await page.context().newCDPSession(page);
+
+  await input.press("ArrowLeft");
+  await input.press("ArrowLeft");
+  await input.press("Backspace");
+  await expect(input).toHaveValue("中文结果");
+  await expect(input).toHaveAttribute("data-value-writes", "0");
+
+  await cdp.send("Input.imeSetComposition", { text: "xin", selectionStart: 3, selectionEnd: 3 });
+  await expect(input).toHaveValue("中文xin结果");
+  await expect(input).toHaveAttribute("data-value-writes", "0");
+  await cdp.send("Input.insertText", { text: "新" });
+  await expect(input).toHaveValue("中文新结果");
+  expect(await selection(input)).toMatchObject({ start: 3, end: 3 });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute("data-value-writes", "0");
+  expect(await sentMessages(page)).toEqual([]);
+
+  await input.press("Enter");
+  await expect.poll(() => sentMessages(page)).toMatchObject([{ message: "中文新结果" }]);
+});
+
 test("composer retains native boundary navigation, selection, modifiers, and newlines", async ({ page }) => {
   const input = page.locator("#composer-input");
   const text = "中文🧬 result";

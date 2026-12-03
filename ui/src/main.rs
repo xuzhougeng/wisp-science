@@ -496,6 +496,17 @@ fn App() -> impl IntoView {
         }
     });
     let input = create_rw_signal(String::new());
+    let composer_input_ref = create_node_ref::<html::Textarea>();
+    create_render_effect(move |_| {
+        if let Some(textarea) = composer_input_ref.get() {
+            let draft = input.get();
+            // The native edit is already in the textarea. Leave it in place
+            // so the value setter does not interfere with the IME (#1767).
+            if textarea.value() != draft {
+                textarea.set_value(&draft);
+            }
+        }
+    });
     let attachments = create_rw_signal::<Vec<ComposerAttachment>>(vec![]);
     let motif_selection = create_rw_signal(None::<MotifSelection>);
     let uploading = create_rw_signal(false);
@@ -16289,6 +16300,7 @@ fn App() -> impl IntoView {
                     <div class="composer-mention-anchor">
                         <textarea
                             id="composer-input"
+                            node_ref=composer_input_ref
                             disabled=move || composer_scope_locked.get()
                             style=move || {
                                 if composer_h_custom.get() {
@@ -16297,7 +16309,6 @@ fn App() -> impl IntoView {
                                     format!("max-height:{}px", composer_h.get())
                                 }
                             }
-                            prop:value={move || input.get()}
                             on:beforeinput:undelegated=composer_before_input
                             on:input=move |ev: web_sys::Event| {
                                 let input_event = ev.dyn_ref::<web_sys::InputEvent>();
