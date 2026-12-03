@@ -251,7 +251,7 @@ pub(crate) fn discard_stream_draft(
     mut text_bytes: usize,
     mut reasoning_bytes: usize,
 ) {
-    let mut index = trailing_queue_start(items);
+    let mut index = process_item_insert_index(items);
     while index > 0 && (text_bytes > 0 || reasoning_bytes > 0) {
         index -= 1;
         let (text, budget) = match &mut items[index] {
@@ -852,7 +852,12 @@ mod start_user_turn_tests {
         ];
 
         assert_eq!(trailing_queue_start(&items), 2);
-        append_assistant_delta(&mut items, ":tail".into(), None);
+        append_assistant_delta(
+            &mut items,
+            ":tail".into(),
+            None,
+            crate::dto::TextContinuation::Append,
+        );
 
         assert!(matches!(
             &items[1],
@@ -880,7 +885,12 @@ mod start_user_turn_tests {
             },
         ];
 
-        append_assistant_delta(&mut items, "final answer".into(), None);
+        append_assistant_delta(
+            &mut items,
+            "final answer".into(),
+            None,
+            crate::dto::TextContinuation::First,
+        );
 
         assert!(matches!(&items[1], ChatItem::Assistant { text, .. } if text == "first status"));
         assert!(matches!(&items[3], ChatItem::Assistant { text, .. } if text == "final answer"));
@@ -1310,17 +1320,28 @@ pub(crate) fn append_assistant_delta(
     items: &mut Vec<ChatItem>,
     delta: String,
     model: Option<String>,
+    continuation: TextContinuation,
 ) {
-    let queue_start = trailing_queue_start(items);
-    if let Some(ChatItem::Assistant { text, .. }) = queue_start
-        .checked_sub(1)
-        .and_then(|idx| items.get_mut(idx))
+    let end = process_item_insert_index(items);
+    let insert_at = continuation.rejoin(
+        items,
+        end,
+        |row| matches!(row, ChatItem::Assistant { text, .. } if !text.is_empty()),
+        |row| match row {
+            ChatItem::Reasoning(text) => Some(text),
+            _ => None,
+        },
+    );
+    if let Some(ChatItem::Assistant { text, .. }) =
+        insert_at.checked_sub(1).and_then(|idx| items.get_mut(idx))
     {
-        text.push_str(&delta);
-        return;
+        if continuation != TextContinuation::First || text.is_empty() {
+            text.push_str(&delta);
+            return;
+        }
     }
     items.insert(
-        queue_start,
+        insert_at,
         ChatItem::Assistant {
             text: delta,
             model,
@@ -1329,8 +1350,8 @@ pub(crate) fn append_assistant_delta(
     );
 }
 
-/// Keep the per-turn usage line at the tail while a new tool row is inserted.
-/// Otherwise usage splits the assistant preamble from the tool it introduces.
+/// A replayed page can already have a usage footer while the turn is still
+/// streaming. Insert reply fragments and process rows before that footer.
 pub(crate) fn process_item_insert_index(items: &[ChatItem]) -> usize {
     let queue_start = trailing_queue_start(items);
     if queue_start > 0 && matches!(items[queue_start - 1], ChatItem::Usage { .. }) {
@@ -1561,15 +1582,14 @@ pub(crate) fn completed_activity_groups(
 }
 
 pub(crate) fn append_reasoning_delta(items: &mut Vec<ChatItem>, delta: String) {
-    let queue_start = trailing_queue_start(items);
-    if let Some(ChatItem::Reasoning(text)) = queue_start
-        .checked_sub(1)
-        .and_then(|idx| items.get_mut(idx))
+    let insert_at = process_item_insert_index(items);
+    if let Some(ChatItem::Reasoning(text)) =
+        insert_at.checked_sub(1).and_then(|idx| items.get_mut(idx))
     {
         text.push_str(&delta);
         return;
     }
-    items.insert(queue_start, ChatItem::Reasoning(delta));
+    items.insert(insert_at, ChatItem::Reasoning(delta));
 }
 
 /// Cap on streamed tool output kept in the transcript. Long tasks (package
@@ -1672,7 +1692,7 @@ pub(crate) fn append_stdout_chunk(items: &mut Vec<ChatItem>, chunk: String) {
 // so the signal is written at most ~20×/s regardless of token rate.
 
 pub(crate) enum PendingDelta {
-    Text(String),
+    Text(String, TextContinuation),
     Reasoning(String),
     Stdout(String),
 }
@@ -1684,7 +1704,9 @@ pub(crate) fn queue_delta(buf: &DeltaBuf, fid: String, d: PendingDelta) {
     let mut map = buf.borrow_mut();
     let q = map.entry(fid).or_default();
     match (q.last_mut(), d) {
-        (Some(PendingDelta::Text(s)), PendingDelta::Text(n)) => s.push_str(&n),
+        (Some(PendingDelta::Text(s, _)), PendingDelta::Text(n, TextContinuation::Append)) => {
+            s.push_str(&n)
+        }
         (Some(PendingDelta::Reasoning(s)), PendingDelta::Reasoning(n)) => s.push_str(&n),
         (Some(PendingDelta::Stdout(s)), PendingDelta::Stdout(n)) => s.push_str(&n),
         (_, d) => q.push(d),
@@ -1713,7 +1735,9 @@ pub(crate) fn flush_delta_buf(
         route_items(active, items, transcripts, &fid, move |v| {
             for d in deltas {
                 match d {
-                    PendingDelta::Text(s) => append_assistant_delta(v, s, model.clone()),
+                    PendingDelta::Text(s, continuation) => {
+                        append_assistant_delta(v, s, model.clone(), continuation)
+                    }
                     PendingDelta::Reasoning(s) => append_reasoning_delta(v, s),
                     PendingDelta::Stdout(s) => append_stdout_chunk(v, s),
                 }
@@ -2004,6 +2028,51 @@ mod stream_recovery_tests {
             name, ok: Some(true), input, output, started_at_ms: None, duration_ms: Some(1),
         }] if text == "go" && name == "shell" && input == "pwd" && output == "/tmp")
         );
+    }
+
+    #[test]
+    fn resumes_a_rehydrated_stream_before_usage_and_queued_rows() {
+        let mut items = vec![
+            tool(),
+            assistant("**基"),
+            ChatItem::Usage {
+                input: 1,
+                output: 1,
+                reasoning: 0,
+                cached: 0,
+                ctx_tokens: 1,
+                max_context: 10,
+                context_usage: ContextUsage::default(),
+            },
+            ChatItem::QueuedUser {
+                id: 7,
+                text: "next".into(),
+            },
+        ];
+        append_reasoning_delta(&mut items, "核对".into());
+        append_assistant_delta(
+            &mut items,
+            "本**".into(),
+            None,
+            TextContinuation::AfterReasoning {
+                has_leading_reasoning: false,
+            },
+        );
+        assert!(
+            matches!(items.as_slice(), [ChatItem::Tool { .. }, ChatItem::Reasoning(r),
+            ChatItem::Assistant { text, .. }, ChatItem::Usage { .. }, ChatItem::QueuedUser { .. }]
+            if r == "核对" && text == "**基本**")
+        );
+
+        discard_stream_draft(&mut items, "**基本**".len(), "核对".len());
+        assert!(matches!(
+            items.as_slice(),
+            [
+                ChatItem::Tool { .. },
+                ChatItem::Usage { .. },
+                ChatItem::QueuedUser { .. }
+            ]
+        ));
     }
 
     #[test]

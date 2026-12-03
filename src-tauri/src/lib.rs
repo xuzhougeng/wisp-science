@@ -1718,6 +1718,21 @@ fn discard_stream_draft_rows(
     }
 }
 
+/// Track one native model message. A channel switch belongs to that message;
+/// a committed message, tool, retry or turn boundary starts a new one.
+fn text_continuation(
+    stream: &mut wisp_dto::ReplyStream,
+    event: &AgentEvent,
+) -> Option<wisp_dto::TextContinuation> {
+    match event {
+        AgentEvent::Text { delta, .. } if !delta.is_empty() => return Some(stream.text()),
+        AgentEvent::Reasoning { delta, .. } if !delta.is_empty() => stream.reasoning(),
+        AgentEvent::Text { .. } | AgentEvent::Reasoning { .. } => {}
+        _ => *stream = Default::default(),
+    }
+    None
+}
+
 fn events_to_items(events: &[AgentEvent]) -> (Vec<UiItem>, HashMap<i64, usize>) {
     let mut items: Vec<UiItem> = Vec::new();
     let mut boundaries = HashMap::new();
@@ -1729,7 +1744,10 @@ fn events_to_items(events: &[AgentEvent]) -> (Vec<UiItem>, HashMap<i64, usize>) 
     // Automatic flags precede epoch persistence and therefore have no epoch
     // number. Several flags in one turn become one undoable epoch.
     let mut automatic_compaction_before = None;
+    let mut stream = wisp_dto::ReplyStream::default();
+    let mut stream_start = 0;
     for event in events {
+        let continuation = text_continuation(&mut stream, event);
         match event {
             AgentEvent::User { text, .. } => {
                 automatic_compaction_before = None;
@@ -1874,7 +1892,25 @@ fn events_to_items(events: &[AgentEvent]) -> (Vec<UiItem>, HashMap<i64, usize>) 
                 } else {
                     "reasoning"
                 };
-                if let Some(last) = items.last_mut().filter(|item| item.role == role) {
+                if delta.is_empty() {
+                    continue;
+                }
+                let end = items.len();
+                if let Some(placement) = continuation {
+                    placement.rejoin(
+                        &mut items,
+                        end,
+                        |row| row.role == "assistant",
+                        |row| (row.role == "reasoning").then_some(&mut row.text),
+                    );
+                }
+                if let Some(last) = items
+                    .get_mut(stream_start..)
+                    .and_then(|rows| rows.last_mut())
+                    .filter(|item| {
+                        item.role == role && continuation != Some(wisp_dto::TextContinuation::First)
+                    })
+                {
                     last.text.push_str(delta);
                 } else {
                     items.push(UiItem {
@@ -2052,6 +2088,12 @@ fn events_to_items(events: &[AgentEvent]) -> (Vec<UiItem>, HashMap<i64, usize>) 
                 }
             }
             _ => {}
+        }
+        if !matches!(
+            event,
+            AgentEvent::Text { .. } | AgentEvent::Reasoning { .. }
+        ) {
+            stream_start = items.len();
         }
     }
     if let Some((i, o, r, c, used, max, context)) = turn_usage.take() {
@@ -3474,10 +3516,10 @@ impl TauriOutput {
                     let SessionUiMessage::Event(event) = send_error.0 else {
                         unreachable!()
                     };
-                    emit_agent_event_to_surfaces_in(&self.app, event, Some(&self.project_id));
+                    emit_agent_event_to_surfaces_in(&self.app, event, Some(&self.project_id), None);
                 }
             }
-            None => emit_agent_event_to_surfaces_in(&self.app, event, Some(&self.project_id)),
+            None => emit_agent_event_to_surfaces_in(&self.app, event, Some(&self.project_id), None),
         }
     }
 
@@ -3578,7 +3620,20 @@ impl TauriOutput {
     }
 }
 
-fn emit_agent_event_to_surfaces_in(app: &AppHandle, event: AgentEvent, project_id: Option<&str>) {
+#[derive(Clone, Serialize)]
+struct LiveAgentEvent<'a> {
+    #[serde(flatten)]
+    event: &'a AgentEvent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continuation: Option<wisp_dto::TextContinuation>,
+}
+
+fn emit_agent_event_to_surfaces_in(
+    app: &AppHandle,
+    event: AgentEvent,
+    project_id: Option<&str>,
+    continuation: Option<wisp_dto::TextContinuation>,
+) {
     if !matches!(
         event,
         AgentEvent::ToolPresentation { .. } | AgentEvent::AppContextUpdate { .. }
@@ -3586,7 +3641,16 @@ fn emit_agent_event_to_surfaces_in(app: &AppHandle, event: AgentEvent, project_i
         channels::publish_agent_event(&event);
     }
     let frame_id = event.frame_id().to_string();
-    emit_to_session_surfaces(app, &frame_id, project_id, "agent", &event);
+    emit_to_session_surfaces(
+        app,
+        &frame_id,
+        project_id,
+        "agent",
+        &LiveAgentEvent {
+            event: &event,
+            continuation,
+        },
+    );
 }
 
 pub(crate) fn emit_agent_event_in(app: &AppHandle, event: AgentEvent, project_id: Option<&str>) {
@@ -3596,7 +3660,7 @@ pub(crate) fn emit_agent_event_in(app: &AppHandle, event: AgentEvent, project_id
     app.state::<AppState>()
         .device_hub
         .apply_agent_event(&event, project_id);
-    emit_agent_event_to_surfaces_in(app, event, project_id);
+    emit_agent_event_to_surfaces_in(app, event, project_id, None);
 }
 
 fn should_persist_ui_event(event: &AgentEvent) -> bool {

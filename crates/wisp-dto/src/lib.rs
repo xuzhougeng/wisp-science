@@ -47,6 +47,8 @@ mod docx_review;
 pub use docx_review::*;
 mod session_artifacts;
 pub use session_artifacts::*;
+mod reply_stream;
+pub use reply_stream::{ReplyStream, TextContinuation};
 mod session_excerpt;
 pub use session_excerpt::*;
 mod swarm;
@@ -308,6 +310,8 @@ pub enum AgentEvent {
     Text {
         frame_id: String,
         delta: String,
+        #[serde(default)]
+        continuation: TextContinuation,
     },
     Reasoning {
         frame_id: String,

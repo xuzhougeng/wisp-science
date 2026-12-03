@@ -1512,6 +1512,81 @@ fn persisted_ui_events_keep_live_step_order_and_boundaries() {
 }
 
 #[test]
+fn interleaved_reply_keeps_one_markdown_answer_per_message_live_and_on_replay() {
+    let text = |delta: &str| AgentEvent::Text {
+        frame_id: "f".into(),
+        delta: delta.into(),
+    };
+    let thought = |delta: &str| AgentEvent::Reasoning {
+        frame_id: "f".into(),
+        delta: delta.into(),
+    };
+    let boundary = |seq| AgentEvent::MessageBoundary {
+        frame_id: "f".into(),
+        seq,
+    };
+    let events = [
+        thought("核对"),
+        text("理解**基本"),
+        thought("证据"),
+        text("正确"),
+        thought("。"),
+        text("**。"),
+        boundary(1),
+        text("第二"),
+        thought("分析"),
+        text("条"),
+        boundary(2),
+    ];
+    let (rows, boundaries) = events_to_items(&events);
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.role.as_str(), r.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("reasoning", "核对证据。"),
+            ("assistant", "理解**基本正确**。"),
+            ("reasoning", "分析"),
+            ("assistant", "第二条")
+        ]
+    );
+    assert_eq!((boundaries[&1], boundaries[&2]), (2, 4));
+
+    // Exercise the same native-to-WebView wire payload used during streaming.
+    let mut stream = wisp_dto::ReplyStream::default();
+    let mut placements = Vec::new();
+    for event in &events {
+        let payload = super::LiveAgentEvent {
+            event,
+            continuation: super::text_continuation(&mut stream, event),
+        };
+        let wire = serde_json::to_value(payload).unwrap();
+        if let wisp_dto::AgentEvent::Text { continuation, .. } =
+            serde_json::from_value(wire).unwrap()
+        {
+            placements.push(continuation);
+        }
+    }
+    use wisp_dto::TextContinuation::{AfterReasoning, First};
+    assert_eq!(
+        placements,
+        [
+            First,
+            AfterReasoning {
+                has_leading_reasoning: true
+            },
+            AfterReasoning {
+                has_leading_reasoning: true
+            },
+            First,
+            AfterReasoning {
+                has_leading_reasoning: false
+            }
+        ]
+    );
+}
+
+#[test]
 fn stream_recovery_replay_drops_only_the_failed_attempts_draft() {
     let frame_id = "f".to_string();
     let recovery = |phase: &str, text: usize, reasoning: usize| AgentEvent::StreamRecovery {
@@ -1586,7 +1661,7 @@ fn stream_recovery_replay_drops_only_the_failed_attempts_draft() {
         ]
     );
 
-    // A cut after a completed text in the same bubble trims only the tail.
+    // A retry after a committed message must keep the earlier answer and its boundary.
     let events = vec![
         text("Done part. "),
         AgentEvent::MessageBoundary {
@@ -1598,8 +1673,9 @@ fn stream_recovery_replay_drops_only_the_failed_attempts_draft() {
         text("whole"),
     ];
     let (items, _) = events_to_items(&events);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].text, "Done part. whole");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].text, "Done part. ");
+    assert_eq!(items[1].text, "whole");
 
     // Counts larger than the trailing stream rows stop at the first
     // non-stream row instead of eating a tool result. (A result only fills

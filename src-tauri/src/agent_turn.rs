@@ -1802,11 +1802,18 @@ async fn send_message_inner_with_continuation(
         *rt.live_event_writer.lock().unwrap() = Some(tx.downgrade());
         let app = app.clone();
         let live_project_id = ap.id.clone();
+        let mut reply_stream = wisp_dto::ReplyStream::default();
         let handle = tokio::spawn(coalesce_live_agent_events(
             rx,
             LIVE_EVENT_FLUSH_INTERVAL,
             move |event| {
-                emit_agent_event_to_surfaces_in(&app, event, Some(live_project_id.as_str()))
+                let continuation = text_continuation(&mut reply_stream, &event);
+                emit_agent_event_to_surfaces_in(
+                    &app,
+                    event,
+                    Some(live_project_id.as_str()),
+                    continuation,
+                )
             },
         ));
         (handle, tx)

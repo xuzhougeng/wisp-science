@@ -8748,6 +8748,25 @@ test("a settled run card stops rebuilding itself on every poll (#654)", async ({
   expect(await bottomGap()).toBeLessThanOrEqual(2);
 });
 
+test("interleaved reasoning keeps one formatted reply (#1758)", async ({ page }) => {
+  await enterApp(page);
+  await composer(page).fill("INTERLEAVED_REPLY");
+  await composer(page).press("Enter");
+
+  const live = page.locator(".streaming-markdown");
+  await expect(live).toContainText("基本");
+  await page.evaluate(() => (window as any).__resumeInterleavedReply());
+  await expect(live.locator("strong")).toHaveText("基本正确");
+  await expect(page.locator(".msg.assistant")).toHaveCount(1);
+  await page.evaluate(() => (window as any).__finishInterleavedReply());
+
+  const answer = page.locator(".msg.assistant .body.md");
+  await expect(answer).toHaveCount(1);
+  await expect(answer).toHaveText("理解基本正确。");
+  await expect(answer.locator("strong")).toHaveText("基本正确");
+  await expect(page.getByRole("button", { name: "Processed" })).toHaveCount(1);
+});
+
 test("reasoning details stays open while more thinking streams in", async ({ page }) => {
   await enterApp(page);
   await composer(page).fill("RZSTREAM");
