@@ -150,11 +150,8 @@ struct ArchivedProject {
 struct ArchivedContents {
     workspace_files: u64,
     workspace_bytes: u64,
-    frames: i64,
-    messages: i64,
-    artifacts: i64,
-    runs: i64,
-    path_warnings: i64,
+    #[serde(flatten)]
+    records: wisp_store::ProjectTransferStats,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,11 +360,7 @@ fn project_manifest(
         contents: ArchivedContents {
             workspace_files,
             workspace_bytes,
-            frames: stats.frames,
-            messages: stats.messages,
-            artifacts: stats.artifacts,
-            runs: stats.runs,
-            path_warnings: stats.path_warnings,
+            records: stats.clone(),
         },
         path_policy: ArchivedPathPolicy {
             workspace_paths: "relative-forward-slash".into(),
@@ -510,16 +503,16 @@ fn read_manifest(archive_path: &Path) -> Result<ProjectArchiveManifest, String> 
     parse_manifest(&bytes)
 }
 
-/// Publish a complete, uncompressed transfer package. Never overwrite a user's
+/// Stage a complete, uncompressed transfer package. Never overwrite a user's
 /// directory, and keep staging outside the source workspace to avoid recursion.
-fn write_project_directory(
+fn stage_project_directory(
     destination: &Path,
     database: &Path,
     workspace: &Path,
     project: ArchivedProject,
     stats: &wisp_store::ProjectTransferStats,
     reporter: Option<&TransferReporter>,
-) -> Result<(), String> {
+) -> Result<(TempDir, ProjectArchiveManifest), String> {
     let parent = destination
         .parent()
         .ok_or("export directory has no parent")?;
@@ -610,7 +603,8 @@ fn write_project_directory(
     if let Some(reporter) = reporter {
         reporter.report("validating", 0, None, 0, None, None);
     }
-    let (_, exported) = read_project_directory(&staging.0)?;
+    let (manifest, exported) =
+        read_project_directory(&staging.0).map_err(package_verification_error)?;
     if exported
         .entries
         .iter()
@@ -619,16 +613,11 @@ fn write_project_directory(
         != files
         || exported.entries.iter().map(|entry| entry.size).sum::<u64>() != bytes
     {
-        return Err("project export directory does not match its manifest".into());
+        return Err(package_verification_error(
+            "project export directory does not match its manifest".into(),
+        ));
     }
-    if let Some(reporter) = reporter {
-        reporter.report("publishing", files, Some(files), bytes, Some(bytes), None);
-    }
-    if destination.exists() {
-        return Err("project export directory already exists".into());
-    }
-    std::fs::rename(&staging.0, destination)
-        .map_err(|error| format!("cannot publish project directory: {error}"))
+    Ok((staging, manifest))
 }
 
 fn require_package_path(path: &Path, directory: bool) -> Result<(), String> {
@@ -782,6 +771,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<ProjectArchiveManifest, String> {
 fn verify_project_archive(
     archive_path: &Path,
     manifest: &ProjectArchiveManifest,
+    extracted_database: &Path,
     reporter: Option<&TransferReporter>,
 ) -> Result<(), String> {
     let input = std::fs::File::open(archive_path).map_err(|error| error.to_string())?;
@@ -825,7 +815,9 @@ fn verify_project_archive(
                 return Err("project archive has invalid metadata".into());
             }
             database_found = true;
-            std::io::copy(&mut file, &mut std::io::sink()).map_err(|error| error.to_string())?;
+            let mut output =
+                std::fs::File::create(extracted_database).map_err(|error| error.to_string())?;
+            std::io::copy(&mut file, &mut output).map_err(|error| error.to_string())?;
             continue;
         }
 
@@ -1116,7 +1108,7 @@ pub(super) async fn export_project(
         .store
         .get_project_meta(&id)
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(wisp_store::project_export_source_error)?
         .ok_or("Project not found")?;
     let reporter = TransferReporter::new(app.clone(), &window, "export", Some(id.clone()));
     reporter.report("selecting_export_destination", 0, None, 0, None, None);
@@ -1183,7 +1175,7 @@ async fn ensure_project_export_idle(
         if store
             .frame_project_id(frame_id)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(wisp_store::project_export_source_error)?
             .as_deref()
             == Some(id)
         {
@@ -1195,7 +1187,7 @@ async fn ensure_project_export_idle(
     if store
         .list_active_runs()
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(wisp_store::project_export_source_error)?
         .iter()
         .any(|run| run.project_id == id)
     {
@@ -1238,7 +1230,7 @@ async fn export_project_contents(
     let (name, description, workspace_dir) = store
         .get_project_meta(id)
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(wisp_store::project_export_source_error)?
         .ok_or("Project not found")?;
     if let Some(progress) = &reporter {
         progress.report("preparing", 0, None, 0, None, None);
@@ -1247,36 +1239,66 @@ async fn export_project_contents(
     let database =
         TempFile(app_data.join(format!("project-export-{}.sqlite", uuid::Uuid::new_v4())));
     let stats = store
-        .export_project_database(id, &database.0)
+        .export_project_database_for_package(id, &database.0)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("{error:#}"))?;
     let workspace = PathBuf::from(workspace_dir);
     let project = ArchivedProject {
         id: id.to_owned(),
         name,
         description,
     };
+    publish_project_package(
+        database,
+        workspace,
+        project,
+        stats,
+        destination,
+        directory,
+        reporter,
+    )
+    .await
+}
+
+enum StagedPackage {
+    Directory(TempDir),
+    Zip {
+        archive: TempFile,
+        database: TempFile,
+    },
+}
+
+fn package_verification_error(detail: String) -> String {
+    format!("Export package verification failed. Keep the source project and retry the export.\n{detail}")
+}
+
+async fn publish_project_package(
+    database: TempFile,
+    workspace: PathBuf,
+    project: ArchivedProject,
+    stats: wisp_store::ProjectTransferStats,
+    destination: &Path,
+    directory: bool,
+    reporter: Option<TransferReporter>,
+) -> Result<(), String> {
+    let project_id = project.id.clone();
     let output = destination.to_path_buf();
     let progress = reporter.clone();
-    if directory {
-        tokio::task::spawn_blocking(move || {
-            write_project_directory(
+    let (staged, manifest) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        if directory {
+            let (dir, manifest) = stage_project_directory(
                 &output,
                 &database.0,
                 &workspace,
                 project,
                 &stats,
                 progress.as_ref(),
-            )
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-    } else {
-        let temporary = temporary_archive_path(destination)?;
-        let _temporary_archive = TempFile(temporary.clone());
-        tokio::task::spawn_blocking(move || {
+            )?;
+            Ok((StagedPackage::Directory(dir), manifest))
+        } else {
+            let archive = TempFile(temporary_archive_path(&output)?);
             write_project_archive(
-                &temporary,
+                &archive.0,
                 &database.0,
                 &workspace,
                 &output,
@@ -1284,15 +1306,43 @@ async fn export_project_contents(
                 &stats,
                 progress.as_ref(),
             )?;
-            let manifest = read_manifest(&temporary)?;
-            verify_project_archive(&temporary, &manifest, progress.as_ref())?;
-            if let Some(progress) = &progress {
-                progress.report("publishing", 0, None, 0, None, None);
+            let manifest = read_manifest(&archive.0).map_err(package_verification_error)?;
+            // Reuse the private snapshot path for the bytes actually read from the ZIP.
+            verify_project_archive(&archive.0, &manifest, &database.0, progress.as_ref())
+                .map_err(package_verification_error)?;
+            Ok((StagedPackage::Zip { archive, database }, manifest))
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let packaged_database = match &staged {
+        StagedPackage::Directory(dir) => dir.0.join(DATABASE_PATH),
+        StagedPackage::Zip { database, .. } => database.0.clone(),
+    };
+    if manifest.project.id != project_id {
+        return Err(package_verification_error(
+            "Unexpected project ID in manifest".into(),
+        ));
+    }
+    wisp_store::verify_exported_project_database(
+        &packaged_database,
+        &project_id,
+        &manifest.contents.records,
+    )
+    .await
+    .map_err(|error| package_verification_error(format!("{error:#}")))?;
+    if let Some(progress) = &reporter {
+        progress.report("publishing", 0, None, 0, None, None);
+    }
+    match staged {
+        StagedPackage::Directory(dir) => {
+            if destination.exists() {
+                return Err("project export directory already exists".into());
             }
-            publish_archive(&temporary, &output)
-        })
-        .await
-        .map_err(|error| error.to_string())??;
+            std::fs::rename(&dir.0, destination)
+                .map_err(|error| format!("cannot publish project directory: {error}"))?;
+        }
+        StagedPackage::Zip { archive, .. } => publish_archive(&archive.0, destination)?,
     }
     if let Some(progress) = &reporter {
         progress.report("complete", 0, None, 0, None, None);
@@ -1453,6 +1503,50 @@ pub(crate) async fn export_project_archive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn damaged_packaged_database_never_reaches_the_destination() {
+        let base = tempfile::tempdir().unwrap();
+        let workspace = base.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        for directory in [false, true] {
+            let database = TempFile(base.path().join("snapshot.sqlite"));
+            std::fs::write(&database.0, b"damaged SQLite payload").unwrap();
+            let destination = base
+                .path()
+                .join(if directory { "folder" } else { "project.zip" });
+            if !directory {
+                std::fs::write(&destination, b"previous export").unwrap();
+            }
+            let error = publish_project_package(
+                database,
+                workspace.clone(),
+                sample_manifest().project,
+                wisp_store::ProjectTransferStats::default(),
+                &destination,
+                directory,
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.starts_with("Export package verification failed."),
+                "{error}"
+            );
+            if directory {
+                assert!(!destination.exists());
+            } else {
+                assert_eq!(std::fs::read(&destination).unwrap(), b"previous export");
+            }
+            assert!(!std::fs::read_dir(base.path()).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with('.')
+            }));
+        }
+    }
 
     #[tokio::test]
     async fn shared_export_preserves_records_in_both_formats_and_rejects_bad_destinations() {
@@ -1632,15 +1726,9 @@ mod tests {
             description: String::new(),
         };
         let package = base.join("package");
-        write_project_directory(
-            &package,
-            &database,
-            &workspace,
-            project.clone(),
-            &stats,
-            None,
-        )
-        .unwrap();
+        export_project_contents(&source, base, "project", &package, true, None)
+            .await
+            .unwrap();
         write_project_archive(
             &base.join("project.zip"),
             &database,
@@ -1845,7 +1933,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let package = directory_fixture(base.path()).await;
         for destination in [base.path().join("source/nested"), package.clone()] {
-            assert!(write_project_directory(
+            assert!(stage_project_directory(
                 &destination,
                 &base.path().join("snapshot.sqlite"),
                 &base.path().join("source"),
@@ -1934,7 +2022,7 @@ mod tests {
         assert_eq!(manifest.source_os, std::env::consts::OS);
         assert_eq!(manifest.contents.workspace_files, 3);
         assert_eq!(manifest.contents.workspace_bytes, 21);
-        verify_project_archive(&archive, &manifest, None).unwrap();
+        verify_project_archive(&archive, &manifest, &base.join("verified.sqlite"), None).unwrap();
         std::fs::create_dir_all(&extracted).unwrap();
         extract_project_archive(&archive, &extracted, &extracted_database, &manifest, None)
             .unwrap();
@@ -2003,7 +2091,8 @@ mod tests {
 
         let manifest = read_manifest(&archive).unwrap();
         assert_eq!(
-            verify_project_archive(&archive, &manifest, None).unwrap_err(),
+            verify_project_archive(&archive, &manifest, &base.join("verified.sqlite"), None)
+                .unwrap_err(),
             "project archive workspace is incomplete or inconsistent"
         );
         let _ = std::fs::remove_dir_all(base);

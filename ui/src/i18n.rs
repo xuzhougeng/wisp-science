@@ -8286,6 +8286,14 @@ pub fn send_failed_status(locale: Locale, msg: &str) -> String {
 
 pub fn localize_backend(locale: Locale, msg: &str) -> String {
     match msg {
+        m if locale == Locale::Zh && m.starts_with("Source database verification failed.") => {
+            let detail = m.split_once('\n').map_or("", |(_, detail)| detail);
+            format!("源数据库校验失败。请保留原库，按备份恢复指南处理后再导出。https://github.com/xuzhougeng/wisp-science/blob/main/docs/upgrade-backups.zh-CN.md\n{detail}")
+        }
+        m if locale == Locale::Zh && m.starts_with("Export package verification failed.") => {
+            let detail = m.split_once('\n').map_or("", |(_, detail)| detail);
+            format!("导出产物校验失败。请保留源项目并重新导出。\n{detail}")
+        }
         m if m.starts_with("project_folder_invalid:") => {
             if locale == Locale::Zh { "所选目录缺少项目 metadata。请选择包含 .wisp/project.json 和项目数据库的项目文件夹，或包含 manifest.json、metadata/project.sqlite 和 workspace 的导出目录。".into() }
             else { m.trim_start_matches("project_folder_invalid:").trim().into() }
@@ -9324,6 +9332,24 @@ mod api_error_hint_tests {
             assert!(t(locale, "dbrecovery.restored.body").contains("{copy}"));
             assert!(!t(locale, "dbrecovery.rebuilt.body").contains("{copy}"));
         }
+    }
+
+    #[test]
+    fn export_errors_distinguish_source_recovery_from_package_failure() {
+        let source = localize_backend(
+            Locale::Zh,
+            "Source database verification failed.\nmalformed",
+        );
+        assert!(
+            source.contains("源数据库")
+                && source.contains("upgrade-backups.zh-CN.md")
+                && source.ends_with("malformed")
+        );
+        let package = localize_backend(
+            Locale::Zh,
+            "Export package verification failed.\nidentity mismatch",
+        );
+        assert!(package.contains("导出产物") && package.ends_with("identity mismatch"));
     }
 
     #[test]
