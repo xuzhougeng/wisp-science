@@ -163,10 +163,13 @@ pub fn lineage_details(lineage: &PaperLineage) -> Vec<String> {
 }
 
 /// The note on a result the project has a newer version of.
-pub fn drift_line(drift: PaperDrift) -> String {
+pub fn drift_line(drift: &PaperDrift) -> String {
     fill(
         tr("A newer result exists: bound {}; latest {}"),
-        &[&format!("v{}", drift.bound), &format!("v{}", drift.latest)],
+        &[
+            &format!("v{} · {}", drift.bound, drift.bound_id),
+            &format!("v{} · {}", drift.latest, drift.latest_id),
+        ],
     )
 }
 
@@ -191,6 +194,16 @@ pub struct PendingEvidence {
     pub name: String,
 }
 
+impl PendingEvidence {
+    pub fn from_run(run: &wisp_dto::RunRecord) -> Self {
+        Self {
+            kind: PaperSourceKind::Run,
+            id: run.id.clone(),
+            name: run.title.clone(),
+        }
+    }
+}
+
 /// Why the evidence being set cannot go on an item yet, if it cannot: no
 /// paper is shown, the shown version is finalized, or it has no item.
 pub fn pending_note(paper: Option<&Paper>) -> Option<&'static str> {
@@ -200,9 +213,6 @@ pub fn pending_note(paper: Option<&Paper>) -> Option<&'static str> {
         )),
         Some(paper) if !paper.editable => Some(tr(
             "The shown version is finalized. Start a new version to set evidence.",
-        )),
-        Some(paper) if paper.items.is_empty() => Some(tr(
-            "Add the figure, table or section it is for, then choose “Use here”.",
         )),
         Some(_) => None,
     }
@@ -377,6 +387,7 @@ mod tests {
             kind: PaperSourceKind::Run,
             name: name.into(),
             purpose: purpose.into(),
+            supported_claim: None,
             run: Some(name.into()),
             selection: PaperSelection::Selected,
             audience: PaperAudience::Private,
@@ -486,11 +497,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            drift_line(PaperDrift {
+            drift_line(&PaperDrift {
                 bound: 1,
-                latest: 3
+                latest: 3,
+                bound_id: "first".into(),
+                latest_id: "third".into(),
             }),
-            "A newer result exists: bound v1; latest v3"
+            "A newer result exists: bound v1 · first; latest v3 · third"
         );
         assert_eq!(selection_label(PaperSelection::Candidate), "Candidate");
         assert_eq!(source_kind_label(PaperSourceKind::ToolCall), "Tool result");
@@ -619,7 +632,7 @@ mod tests {
         };
         assert!(pending_note(Some(&paper)).unwrap().contains("finalized"));
         paper.editable = true;
-        assert!(pending_note(Some(&paper)).unwrap().contains("Use here"));
+        assert_eq!(pending_note(Some(&paper)), None);
         paper.items.push(item("Figure 1", vec![]));
         assert_eq!(pending_note(Some(&paper)), None);
     }

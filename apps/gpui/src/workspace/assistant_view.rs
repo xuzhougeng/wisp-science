@@ -90,6 +90,33 @@ impl Workspace {
                     .h_flex()
                     .gap_2()
                     .child(glyph("bot").text_color(muted))
+                    .child(
+                        icon_button("new-assistant-discussion", "plus", "New discussion").on_click(
+                            cx.listener(|ws, _, window, cx| {
+                                let selection = ws.state.selection();
+                                let reply = ws.backend.new_assistant_discussion();
+                                cx.spawn_in(window, async move |this, cx| {
+                                    let result = receive(reply).await;
+                                    let _ = this.update_in(cx, |ws, window, cx| {
+                                        if !ws.state.current(&selection) {
+                                            return;
+                                        }
+                                        match result {
+                                            Ok(true) => ws.start_poll(window, cx),
+                                            Ok(false) => {
+                                                ws.notice = Some(
+                                                    tr("This discussion is already empty.").into(),
+                                                )
+                                            }
+                                            Err(error) => ws.error = Some(error),
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }),
+                        ),
+                    )
                     .child(div().flex_1().text_xs().text_color(muted).child(tr(
                         "Your research assistant keeps track of every project, remembers your \
                          plan and hands work to project conversations; it does no work itself.",

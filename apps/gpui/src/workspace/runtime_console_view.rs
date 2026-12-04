@@ -68,8 +68,7 @@ impl Workspace {
     pub(super) fn show_console_run(
         &mut self,
         id: String,
-        code: &str,
-        output: wisp_server::desktop::RuntimeOutput,
+        entry: console::Entry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -79,7 +78,7 @@ impl Workspace {
         self.console_runtime = Some(id);
         // Under what is open, so Escape still closes the editor first.
         self.layers.open_beneath(Layer::RuntimeConsole);
-        console::push(&mut self.console_entries, console::Entry::new(code, output));
+        console::push(&mut self.console_entries, entry);
         self.console_scroll.scroll_to_bottom();
         self.load_console_objects(window, cx);
         self.load_status(window, cx);

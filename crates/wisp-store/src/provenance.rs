@@ -33,6 +33,16 @@ pub fn canonical_json_sha256(value: &serde_json::Value) -> (String, String) {
 }
 
 impl Store {
+    /// Hash the execution target and its package versions together so identical
+    /// libraries from different interpreters retain their own labels.
+    pub async fn record_runtime_packages(&self, environment: &wisp_dto::ProvEnv) -> Result<String> {
+        let (_, hash) = canonical_json_sha256(&serde_json::to_value(environment)?);
+        let packages = serde_json::to_string(&environment.packages)?;
+        self.record_env_snapshot(&hash, environment.name.as_deref(), &packages)
+            .await?;
+        Ok(hash)
+    }
+
     /// Next `cell_index` for a frame = count of existing rows.
     pub async fn next_cell_index(&self, frame_id: &str) -> Result<i64> {
         if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
@@ -194,8 +204,18 @@ impl Store {
         frame_id: &str,
         path: &str,
     ) -> Result<Option<ExecLog>> {
+        self.find_provenance_before(frame_id, path, None).await
+    }
+
+    /// The latest producer in the frame before the consuming cell ran.
+    pub async fn find_provenance_before(
+        &self,
+        frame_id: &str,
+        path: &str,
+        before: Option<i64>,
+    ) -> Result<Option<ExecLog>> {
         if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
-            return Box::pin(store.find_provenance_by_path(frame_id, path)).await;
+            return Box::pin(store.find_provenance_before(frame_id, path, before)).await;
         }
         // Substring prefilter pushed into SQL so we don't fetch and JSON-parse
         // every row in the frame. The needle is the path's JSON encoding
@@ -212,10 +232,11 @@ impl Store {
             "SELECT id,frame_id,cell_index,tool,language,source,stdout,stderr,exit_status,\
              wall_s,files_written,files_read,env_hash FROM execution_log \
              WHERE frame_id=? AND files_written LIKE '%' || ? || '%' ESCAPE '\\' \
-             ORDER BY created_at DESC, cell_index DESC",
+             AND (?3 IS NULL OR cell_index < ?3) ORDER BY created_at DESC, cell_index DESC",
         )
         .bind(frame_id)
         .bind(&escaped)
+        .bind(before)
         .fetch_all(&self.pool)
         .await?;
         for r in rows {
@@ -248,11 +269,20 @@ impl Store {
         &self,
         frame_id: &str,
     ) -> Result<std::collections::HashSet<String>> {
+        self.frame_written_paths_before(frame_id, None).await
+    }
+
+    pub async fn frame_written_paths_before(
+        &self,
+        frame_id: &str,
+        before: Option<i64>,
+    ) -> Result<std::collections::HashSet<String>> {
         if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
-            return Box::pin(store.frame_written_paths(frame_id)).await;
+            return Box::pin(store.frame_written_paths_before(frame_id, before)).await;
         }
-        let rows = sqlx::query("SELECT files_written FROM execution_log WHERE frame_id=?")
+        let rows = sqlx::query("SELECT files_written FROM execution_log WHERE frame_id=?1 AND (?2 IS NULL OR cell_index < ?2)")
             .bind(frame_id)
+            .bind(before)
             .fetch_all(&self.pool)
             .await?;
         let mut set = std::collections::HashSet::new();

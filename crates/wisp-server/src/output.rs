@@ -128,6 +128,7 @@ pub struct Live {
     /// found them, so rows that go after a saved message can be placed
     /// while it runs.
     pub message_seqs: Vec<i64>,
+    pub resources: Vec<wisp_store::MessageResourceLink>,
     /// The highest message seq when the turn started; what is recorded
     /// after it belongs to the running turn.
     pub saved_through: i64,
@@ -226,6 +227,13 @@ impl Default for Session {
 }
 
 impl Session {
+    pub(crate) fn update_swarm(&self, progress: wisp_dto::SwarmProgress) {
+        let mut live = self.live.lock().unwrap();
+        match &mut live.swarm {
+            Some(current) => current.merge(progress),
+            None => live.swarm = Some(progress),
+        }
+    }
     pub fn stop(&self) {
         let mut live = self.live.lock().unwrap();
         self.cancel.store(true, Ordering::Relaxed);
@@ -294,11 +302,7 @@ impl Output for ServerOutput {
         else {
             return;
         };
-        let mut live = self.session.live.lock().unwrap();
-        match &mut live.swarm {
-            Some(current) => current.merge(progress),
-            None => live.swarm = Some(progress),
-        }
+        self.session.update_swarm(progress);
     }
     fn assistant_text(&self, delta: &str) {
         let mut live = self.session.live.lock().unwrap();
@@ -355,6 +359,9 @@ impl Output for ServerOutput {
     }
     fn file_changed(&self, path: &str) {
         self.session.live.lock().unwrap().written.push(path.into());
+    }
+    fn collect_runtime_packages(&self) -> bool {
+        true
     }
     fn provenance(&self, record: &wisp_core::provenance::ProvenanceRecord) {
         let mut live = self.session.live.lock().unwrap();

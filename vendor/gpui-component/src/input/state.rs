@@ -798,6 +798,11 @@ impl InputState {
         &self.text
     }
 
+    /// The selected UTF-8 byte range in the current rope.
+    pub fn selected_byte_range(&self) -> Range<usize> {
+        self.selected_range.into()
+    }
+
     /// Return the (0-based) [`Position`] of the cursor.
     pub fn cursor_position(&self) -> Position {
         let offset = self.cursor();

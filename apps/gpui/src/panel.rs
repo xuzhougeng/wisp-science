@@ -331,6 +331,7 @@ mod tests {
     #[test]
     fn a_kept_version_says_which_how_large_and_when() {
         let version = wisp_server::desktop::ArtifactVersionRow {
+            snapshot: true,
             id: "v2".into(),
             number: 2,
             kind: "text/csv".into(),

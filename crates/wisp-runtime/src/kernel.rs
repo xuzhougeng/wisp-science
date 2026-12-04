@@ -29,6 +29,7 @@ type WorkerStderrTail = Arc<Mutex<Vec<u8>>>;
 
 #[derive(Debug, Clone, Default)]
 pub struct KernelResp {
+    pub packages: Option<std::collections::BTreeMap<String, String>>,
     pub stdout: String,
     pub stderr: String,
     pub error: Option<String>,
@@ -82,6 +83,8 @@ struct StreamChunk {
 #[derive(Deserialize, Debug, Default)]
 struct RawResp {
     id: String,
+    #[serde(default)]
+    packages: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     stdout: String,
     #[serde(default)]
@@ -262,6 +265,9 @@ impl KernelClient {
             bail!("kernel worker exited before execution request '{id}'; {detail}");
         }
         let mut request = serde_json::json!({ "type": "execute", "id": id, "code": code });
+        if output.collect_packages {
+            request["collect_packages"] = true.into();
+        }
         if let Some(source_name) = source_name {
             request["source_name"] = serde_json::Value::String(source_name.to_string());
         }
@@ -534,6 +540,7 @@ async fn read_response<R: AsyncBufRead + Unpin>(
                     );
                 }
                 return Ok(KernelResp {
+                    packages: response.packages,
                     stdout: response.stdout,
                     stderr: response.stderr,
                     error: response.error,
@@ -853,12 +860,13 @@ mod tests {
             .await
             .unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let output = RuntimeOutput::new(tx);
+        let output = RuntimeOutput::new(tx, false);
         let response = read_response(&mut BufReader::new(reader), "cell-1", &output)
             .await
             .unwrap();
         assert_eq!(response.stdout, "done\n");
         assert_eq!(response.rss_kb, 123);
+        assert!(response.packages.is_none());
         assert_eq!(response.files_written, None);
         assert!(matches!(
             rx.recv().await,
@@ -879,7 +887,7 @@ mod tests {
         let error = read_response(
             &mut BufReader::new(reader),
             "cell-1",
-            &RuntimeOutput::new(tx),
+            &RuntimeOutput::new(tx, false),
         )
         .await
         .unwrap_err();
@@ -891,7 +899,7 @@ mod tests {
         let (reader, mut writer) = duplex(2048);
         writer
             .write_all(
-                br#"{"type":"result","id":"cell-1","stdout":"","stderr":"","error":null,"files_written":["a.txt","b.txt"],"files_written_base":"project"}
+                br#"{"type":"result","id":"cell-1","stdout":"","stderr":"","error":null,"files_written":["a.txt","b.txt"],"files_written_base":"project","packages":{"Matrix":"1.2"}}
 "#,
             )
             .await
@@ -900,7 +908,7 @@ mod tests {
         let response = read_response(
             &mut BufReader::new(reader),
             "cell-1",
-            &RuntimeOutput::new(tx),
+            &RuntimeOutput::new(tx, false),
         )
         .await
         .unwrap();
@@ -909,6 +917,7 @@ mod tests {
             Some(vec!["a.txt".into(), "b.txt".into()])
         );
         assert_eq!(response.files_written_base.as_deref(), Some("project"));
+        assert_eq!(response.packages.unwrap()["Matrix"], "1.2");
     }
 
     #[tokio::test]
@@ -925,7 +934,7 @@ mod tests {
         let response = read_response(
             &mut BufReader::new(reader),
             "cell-1",
-            &RuntimeOutput::new(tx),
+            &RuntimeOutput::new(tx, false),
         )
         .await
         .unwrap();
@@ -946,7 +955,7 @@ mod tests {
         let response = read_response(
             &mut BufReader::new(reader),
             "cell-1",
-            &RuntimeOutput::new(tx),
+            &RuntimeOutput::new(tx, false),
         )
         .await
         .unwrap();
@@ -966,7 +975,7 @@ mod tests {
         let response = read_response(
             &mut BufReader::new(reader),
             "cell-1",
-            &RuntimeOutput::new(tx),
+            &RuntimeOutput::new(tx, false),
         )
         .await
         .unwrap();
@@ -986,7 +995,7 @@ mod tests {
         let response = read_response(
             &mut BufReader::new(reader),
             "cell-1",
-            &RuntimeOutput::new(tx),
+            &RuntimeOutput::new(tx, false),
         )
         .await
         .unwrap();

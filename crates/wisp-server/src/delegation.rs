@@ -48,6 +48,22 @@ pub(crate) const RESULT: &str = "get_delegated_result";
 /// The task's model: the configured subagent model, or the conversation's.
 const WORKER: &str = "worker";
 const CONVERSATION: &str = "conversation";
+const SAVED_PROFILE: &str = "profile:";
+
+// The resolved plan pins the non-secret settings used at approval. A profile
+// can be renamed or have its key renewed while other steps are still running.
+fn workflow_binding(model: Option<&str>) -> Option<(&str, &str)> {
+    model?.strip_prefix(SAVED_PROFILE)?.split_once(':')
+}
+
+fn plan_profiles(plan: &DelegationPlan) -> std::collections::BTreeSet<String> {
+    plan.steps
+        .iter()
+        .filter_map(|step| {
+            workflow_binding(step.spec.model.as_deref()).map(|(_, id)| id.to_owned())
+        })
+        .collect()
+}
 const MAX_PARALLEL: usize = 2;
 const MAX_GOAL_CHARS: usize = 2_000;
 const MAX_CONTEXT_CHARS: usize = 12_000;
@@ -105,6 +121,8 @@ struct TaskArgs {
     specialist_id: Option<String>,
     #[serde(default)]
     model_tier: Option<ModelTier>,
+    #[serde(default)]
+    profile_id: Option<String>,
     #[serde(default)]
     budget: Option<BudgetArgs>,
     #[serde(default)]
@@ -278,6 +296,7 @@ fn validate(batch: &BatchArgs) -> Result<(), String> {
                     || task.output_schema.is_some()
                     || task.isolated
                     || task.model_tier.is_some()
+                    || task.profile_id.is_some()
                     || task.budget.is_some()
                     || task.timeout_secs.is_some()
                 {
@@ -438,6 +457,22 @@ fn resolve(
                 })
             }
         };
+        let bound_model = task
+            .profile_id
+            .as_deref()
+            .map(|id| {
+                host.models
+                    .iter()
+                    .find(|model| {
+                        workflow_binding(Some(&model.id)).is_some_and(|(_, saved)| saved == id)
+                    })
+                    .map(|model| model.id.clone())
+                    .ok_or_else(|| {
+                        format!("The workflow's saved model profile '{id}' is unavailable")
+                    })
+            })
+            .transpose()?;
+        let explicit_profile = bound_model.is_some();
         let resolved = registry
             .resolve_task(
                 DelegatedTaskProposal {
@@ -454,7 +489,7 @@ fn resolve(
                     specialist,
                     output_schema: task.output_schema,
                     isolated: task.isolated,
-                    model_id: None,
+                    model_id: bound_model,
                     model_tier: task.model_tier,
                     executor: None,
                     budget: task.budget.map(|budget| AgentBudget {
@@ -468,6 +503,15 @@ fn resolve(
                 host,
             )
             .map_err(|error| error.to_string())?;
+        if !explicit_profile
+            && workflow_binding(resolved.spec().model.as_deref()).is_some()
+            && resolved.spec().model != host.default_model_id
+        {
+            return Err(format!(
+                "No eligible worker or conversation model is available for task '{}'",
+                task.id
+            ));
+        }
         steps.push(DelegationPlanStep {
             id: stored,
             spec: resolved.spec().clone(),
@@ -1407,6 +1451,16 @@ impl Server {
         &self,
         parent: &str,
     ) -> Result<(CapabilityRegistry, DelegationHostPolicy), String> {
+        self.policy_with_profiles(parent, Default::default()).await
+    }
+
+    /// Only a named workflow binding changes the policy revision. Batches
+    /// saved by previous versions retain their ordinary worker policies.
+    async fn policy_with_profiles(
+        &self,
+        parent: &str,
+        profiles: std::collections::BTreeSet<String>,
+    ) -> Result<(CapabilityRegistry, DelegationHostPolicy), String> {
         let store = &self.0.store;
         let e = |error: anyhow::Error| error.to_string();
         let own = store
@@ -1426,36 +1480,44 @@ impl Server {
         } else {
             configured
         };
-        let profile = |id: &str, choice: &str| {
-            let picked = self.0.model.read().unwrap().pick(choice);
-            match picked {
-                Ok(model) => ModelProfilePolicy {
-                    id: id.into(),
-                    features: model
-                        .supports_vision
-                        .then_some(ModelFeature::Vision)
-                        .into_iter()
-                        .collect(),
-                    external: url::Url::parse(&model.provider.base_url)
-                        .ok()
-                        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-                        .is_none_or(|host| {
-                            !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
-                        }),
-                    enabled: true,
-                },
-                Err(_) => ModelProfilePolicy {
-                    id: id.into(),
-                    features: vec![],
-                    external: true,
-                    enabled: false,
-                },
-            }
+        let profile = |id: &str, picked: anyhow::Result<crate::config::ModelConfig>| match picked {
+            Ok(model) => ModelProfilePolicy {
+                id: id.into(),
+                features: model
+                    .supports_vision
+                    .then_some(ModelFeature::Vision)
+                    .into_iter()
+                    .collect(),
+                external: url::Url::parse(&model.provider.base_url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+                    .is_none_or(|host| {
+                        !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+                    }),
+                enabled: true,
+            },
+            Err(_) => ModelProfilePolicy {
+                id: id.into(),
+                features: vec![],
+                external: true,
+                enabled: false,
+            },
         };
-        let mut models = vec![profile(WORKER, &worker)];
-        if worker != own {
-            models.push(profile(CONVERSATION, &own));
-        }
+        let models = {
+            let state = self.0.model.read().unwrap();
+            let mut models = vec![profile(WORKER, state.pick(&worker))];
+            if worker != own {
+                models.push(profile(CONVERSATION, state.pick(&own)));
+            }
+            for id in profiles {
+                let (model, fingerprint) = state.workflow_model(&id).map_err(e)?;
+                models.push(profile(
+                    &format!("{SAVED_PROFILE}{fingerprint}:{id}"),
+                    Ok(model),
+                ));
+            }
+            models
+        };
         let python = std::env::var_os("WISP_KERNEL_WORKER")
             .map(PathBuf::from)
             .or_else(wisp_runtime::bundled_worker_path)
@@ -1747,7 +1809,10 @@ fn host_policy(models: Vec<ModelProfilePolicy>, python: bool, git: bool) -> Dele
             model_ids: enabled.clone(),
             enabled: !enabled.is_empty(),
         }],
-        default_model_id: enabled.first().cloned(),
+        default_model_id: enabled
+            .iter()
+            .find(|id| workflow_binding(Some(id)).is_none())
+            .cloned(),
         inherit_model_id: inherit,
         models,
         permission_ceiling: PermissionSet {
@@ -2615,14 +2680,27 @@ impl Server {
         let inherit = request.spec.model.as_deref() == Some(CONVERSATION);
         self.prepare_child(&delegator.parent, child, inherit)
             .await?;
+        let profile = workflow_binding(request.spec.model.as_deref());
+        if let Some((_, id)) = profile {
+            store
+                .set_setting(&crate::desktop::model_choice_key(child), id)
+                .await
+                .map_err(e)?;
+        }
         let options = self.stored_options(child).await.map_err(e)?;
-        let mut model = self
-            .0
-            .model
-            .read()
-            .unwrap()
-            .pick(&options.model)
-            .map_err(e)?;
+        let mut model = {
+            let state = self.0.model.read().unwrap();
+            match profile {
+                Some((approved, id)) => {
+                    let (model, current) = state.workflow_model(id).map_err(e)?;
+                    if current != approved {
+                        return Err("The saved model profile has changed since approval; draft the workflow again".into());
+                    }
+                    Ok(model)
+                }
+                None => state.pick(&options.model)
+            }
+        }.map_err(e)?;
         self.fresh_subscription(&mut model, &self.provider_of(&options.model))
             .await
             .map_err(e)?;
@@ -2754,6 +2832,9 @@ impl Server {
         let store = &self.0.store;
         let batch: BatchArgs = serde_json::from_value(args.clone())
             .map_err(|error| format!("invalid task batch: {error}"))?;
+        if batch.tasks.iter().any(|task| task.profile_id.is_some()) {
+            return Err("A saved model profile is chosen in the workflow editor".into());
+        }
         let (_, scope) =
             crate::explorations::service::working_project_in(store, &self.0.config.data, parent)
                 .await?;
@@ -2772,7 +2853,13 @@ impl Server {
         if background && nested.is_some() {
             return Err("A delegated task cannot start a background batch; omit background to wait for the results.".into());
         }
-        let (mut registry, mut host) = self.delegation_policy(parent).await?;
+        let inherited = nested
+            .iter()
+            .filter_map(|n| {
+                workflow_binding(n.parent_spec.model.as_deref()).map(|(_, id)| id.to_owned())
+            })
+            .collect();
+        let (mut registry, mut host) = self.policy_with_profiles(parent, inherited).await?;
         if let Some(context) = &nested {
             let depth = u8::try_from(context.attempt.depth)
                 .map_err(|_| "The delegating task's depth is invalid.".to_string())?;
@@ -3047,7 +3134,7 @@ impl Server {
             .ok_or_else(|| anyhow::anyhow!("The batch has no conversation"))?;
         let plan: DelegationPlan = serde_json::from_str(&workflow.plan_json)?;
         let (registry, host) = self
-            .delegation_policy(&session)
+            .policy_with_profiles(&session, plan_profiles(&plan))
             .await
             .map_err(anyhow::Error::msg)?;
         let mut latest = HashMap::<String, AgentWorkflowAttempt>::new();
@@ -3136,7 +3223,7 @@ impl Server {
         );
         let mut plan: DelegationPlan = serde_json::from_str(&workflow.plan_json)?;
         let (registry, host) = self
-            .delegation_policy(session)
+            .policy_with_profiles(session, plan_profiles(&plan))
             .await
             .map_err(anyhow::Error::msg)?;
         let completed = successful_steps(store, batch).await?;
@@ -3216,8 +3303,13 @@ impl Server {
         let batch: BatchArgs = serde_json::from_value(args)
             .map_err(|error| anyhow::anyhow!("The workflow's tasks: {error}"))?;
         validate(&batch).map_err(anyhow::Error::msg)?;
+        let profiles = batch
+            .tasks
+            .iter()
+            .filter_map(|task| task.profile_id.clone())
+            .collect();
         let (registry, host) = self
-            .delegation_policy(session)
+            .policy_with_profiles(session, profiles)
             .await
             .map_err(anyhow::Error::msg)?;
         let workflow = uuid::Uuid::new_v4().to_string();
@@ -3251,7 +3343,7 @@ impl Server {
         let workflow = self.drafted_batch(session, batch).await?;
         let plan: DelegationPlan = serde_json::from_str(&workflow.plan_json)?;
         let (registry, host) = self
-            .delegation_policy(session)
+            .policy_with_profiles(session, plan_profiles(&plan))
             .await
             .map_err(anyhow::Error::msg)?;
         registry.validate_resolved_plan(&plan, &host).map_err(|_| {

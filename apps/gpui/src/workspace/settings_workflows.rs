@@ -799,12 +799,13 @@ impl Workspace {
                     surfaces::plain_segment(
                         ("workflow-model", index * 10 + number),
                         workflows::model_label(model),
-                        draft.agent.model == model,
+                        draft.agent.profile_id.is_none() && draft.agent.model == model,
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = this.workflow_tasks.get_mut(index) {
                             draft.agent.model = model;
+                            draft.agent.profile_id = None;
                             cx.notify();
                         }
                     }))
@@ -812,6 +813,40 @@ impl Workspace {
                 }),
             cx,
         );
+        let mut model_choices = div().v_flex().gap_1().child(models);
+        let mut found = false;
+        if let Some(settings) = self
+            .settings
+            .current()
+            .filter(|s| s.source != wisp_server::desktop::ModelSource::Environment)
+        {
+            let mut profiles = div().h_flex().flex_wrap().gap_1();
+            for profile in &settings.profiles {
+                let id = profile.id.clone();
+                let picked = draft.agent.profile_id.as_ref() == Some(&id);
+                found |= picked;
+                profiles = profiles.child(
+                    surfaces::choice_chip(
+                        SharedString::from(format!("workflow-profile-{index}-{id}")),
+                        picked,
+                        cx,
+                    )
+                    .child(profile.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.workflow_tasks.get_mut(index) {
+                            draft.agent.model = None;
+                            draft.agent.profile_id = Some(id.clone());
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            model_choices = model_choices.child(profiles);
+        }
+        if !found && let Some(id) = &draft.agent.profile_id {
+            model_choices =
+                model_choices.child(crate::i18n::fill(tr("Missing model profile: {}"), &[id]));
+        }
         let isolated = surfaces::switch(
             ("workflow-isolated", index),
             draft.agent.isolated,
@@ -825,7 +860,7 @@ impl Workspace {
         }));
         section = section
             .child(stacked_setting(tr("Done as"), "", experts, cx))
-            .child(setting(tr("Model"), "", models, cx))
+            .child(stacked_setting(tr("Model"), "", model_choices, cx))
             .child(setting(tr("Own worktree"), "", isolated, cx))
             .child(setting(
                 tr("Token budget"),

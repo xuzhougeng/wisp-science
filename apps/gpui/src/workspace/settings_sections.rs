@@ -22,6 +22,12 @@ use crate::{
     settings::{self, Section},
 };
 
+#[derive(Clone, Copy)]
+enum HelperModel {
+    Subagent,
+    Reader,
+}
+
 /// Names the General page's choices are saved under.
 const APPEARANCE: &str = "appearance";
 const LANGUAGE: &str = "language";
@@ -322,19 +328,26 @@ impl Workspace {
     }
 
     /// Chooses the model sub-agents work on and shows what was kept.
-    fn save_subagent_model(
+    fn save_helper_model(
         &mut self,
+        helper: HelperModel,
         profile: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings_error = None;
-        let reply = self.backend.set_subagent_model(profile);
+        let reply = match helper {
+            HelperModel::Subagent => self.backend.set_subagent_model(profile),
+            HelperModel::Reader => self.backend.set_reader_model(profile),
+        };
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(kept) => this.subagent_model = kept,
+                    Ok(kept) => match helper {
+                        HelperModel::Subagent => this.subagent_model = kept,
+                        HelperModel::Reader => this.reader_model = kept,
+                    },
                     Err(error) => this.settings_error = Some(error),
                 }
                 cx.notify();
@@ -398,16 +411,23 @@ impl Workspace {
             }
         })
         .detach();
-        let worker = self.backend.subagent_model();
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(worker) = receive(worker).await {
+        for (helper, reply) in [
+            (HelperModel::Subagent, self.backend.subagent_model()),
+            (HelperModel::Reader, self.backend.reader_model()),
+        ] {
+            cx.spawn_in(window, async move |this, cx| {
+                let result = receive(reply).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.subagent_model = worker;
+                    match (helper, result) {
+                        (HelperModel::Subagent, Ok(model)) => this.subagent_model = model,
+                        (HelperModel::Reader, Ok(model)) => this.reader_model = model,
+                        (_, Err(error)) => this.settings_error = Some(error),
+                    }
                     cx.notify();
                 });
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
         let reader = self.backend.picture_model();
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(reader) = receive(reader).await {
@@ -2068,7 +2088,7 @@ impl Workspace {
                 tipped(
                     "notify-tip",
                     tr(
-                        "When a turn ends or a tool waits for approval while you are in another app, post a system notification. Windows has none without an installed app, so only the sound is available there.",
+                        "Notify me when a turn ends or a tool needs approval while I am in another app. On Windows, install the MSI to receive banners.",
                     ),
                     switch("notify-banner", self.notify.banner, tr("Notify me")).on_change(
                         cx.listener(|this, _, window, cx| {
@@ -2719,8 +2739,14 @@ impl Workspace {
                     "The model that helpers the main model sends off to explore work on. A \
                  cheaper, faster model here keeps long searches off the conversation's model.",
                 ),
-                self.subagent_model_choices(cx),
+                self.helper_model_choices(HelperModel::Subagent, cx),
             ),
+            cx,
+        ))
+        .child(setting(
+            tr("Reader model"),
+            tr("Searches the projects and conversations attached to a message."),
+            self.helper_model_choices(HelperModel::Reader, cx),
             cx,
         ))
         .child(setting(
@@ -2828,8 +2854,11 @@ impl Workspace {
     }
 
     /// The conversation's own model, or one of the saved ones.
-    fn subagent_model_choices(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.subagent_model.as_str();
+    fn helper_model_choices(&self, helper: HelperModel, cx: &mut Context<Self>) -> Div {
+        let (prefix, current) = match helper {
+            HelperModel::Subagent => ("subagent-model", self.subagent_model.as_str()),
+            HelperModel::Reader => ("reader-model", self.reader_model.as_str()),
+        };
         let profiles = self
             .settings
             .current()
@@ -2838,23 +2867,23 @@ impl Workspace {
         // A profile removed since reads as the conversation's own.
         let own = !profiles.iter().any(|profile| profile.id == current);
         let mut choices = model_chips().child(
-            surfaces::choice_chip("subagent-model-own", own, cx)
+            surfaces::choice_chip(SharedString::from(format!("{prefix}-own")), own, cx)
                 .child(tr("The conversation's"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.save_subagent_model(String::new(), window, cx)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.save_helper_model(helper, String::new(), window, cx)
                 })),
         );
         for profile in profiles {
             let id = profile.id.clone();
             choices = choices.child(
                 surfaces::choice_chip(
-                    SharedString::from(format!("subagent-model-{}", profile.id)),
+                    SharedString::from(format!("{prefix}-{}", profile.id)),
                     profile.id == current,
                     cx,
                 )
                 .child(profile.name.clone())
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.save_subagent_model(id.clone(), window, cx)
+                    this.save_helper_model(helper, id.clone(), window, cx)
                 })),
             );
         }

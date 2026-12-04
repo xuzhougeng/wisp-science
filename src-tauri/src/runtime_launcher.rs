@@ -15,10 +15,10 @@ use std::{
     sync::Arc,
 };
 use tauri::State;
+pub use wisp_runs::runtime_launch::save_interpreter_config;
 use wisp_runs::runtime_launch::{
     build_attached_command, ensure_remote_worker, InterpreterLanguage,
 };
-pub use wisp_runs::runtime_launch::{preserve_interpreter_config, save_interpreter_config};
 use wisp_runtime::{
     find_rscript, KernelClient, KernelWriteScope, LaunchedRuntime, PythonEnv, RuntimeKey,
     RuntimeLanguage, RuntimeLauncher, RuntimeMetadata, PROTOCOL_VERSION,

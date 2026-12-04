@@ -1,13 +1,12 @@
 //! Telling the user that a conversation needs them while the app is in the
 //! background: a system notification and, if wanted, a sound.
 //!
-//! Each system has its own way and none of them needs a library: macOS is
-//! asked through `osascript` and `afplay`, Linux through `notify-send`.
-//! Windows has no notification that can be posted without registering the
-//! app with the system, so none is posted there; the choice in Settings
-//! still plays the system's sound. What is run is built here, apart from
-//! running it, so it is covered without posting anything.
+//! macOS uses osascript and afplay, Linux uses notify-send. Windows sends
+//! native toasts under the application ID of the MSI's Start menu shortcut.
 use crate::i18n::{Locale, tr};
+
+/// Also used by the installed Windows shortcut and GPUI's window identity.
+pub const APP_ID: &str = "science.wisp.gpui";
 
 /// Why the user is being told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,14 +332,56 @@ pub fn post_run_end(choice: Choice, sound: &str, status: &str, conversation: &st
 
 /// [`post`] with the body as it is to be shown.
 fn post_text(choice: Choice, sound: &str, title: &str, body: &str) {
+    #[cfg(windows)]
+    if choice.banner {
+        let _ = windows_toast(title, body).and_then(|toast| show_windows_toast(&toast));
+    }
     for (program, arguments) in commands_with(System::current(), choice, sound, title, body) {
-        let _ = std::process::Command::new(program)
+        let mut command = std::process::Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let _ = command
             .args(arguments)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
     }
+}
+
+#[cfg(windows)]
+fn windows_toast(
+    title: &str,
+    body: &str,
+) -> windows::core::Result<windows::UI::Notifications::ToastNotification> {
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::ToastNotification,
+        core::{HSTRING, h},
+    };
+
+    let doc = XmlDocument::new()?;
+    // The sound switch chooses a separate system sound. The banner itself is silent.
+    doc.LoadXml(h!(r#"<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual><audio silent="true"/></toast>"#))?;
+    let fields = doc.GetElementsByTagName(h!("text"))?;
+    for (index, value) in [title, body].into_iter().enumerate() {
+        let node = doc.CreateTextNode(&HSTRING::from(value))?;
+        fields.Item(index as u32)?.AppendChild(&node)?;
+    }
+    ToastNotification::CreateToastNotification(&doc)
+}
+
+#[cfg(windows)]
+fn show_windows_toast(
+    toast: &windows::UI::Notifications::ToastNotification,
+) -> windows::core::Result<()> {
+    use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
+
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?;
+    notifier.Show(toast)
 }
 
 #[cfg(test)]
@@ -533,10 +574,78 @@ mod tests {
         assert_eq!(linux[0].0, "notify-send");
         assert_eq!(linux[0].1, ["--app-name=Wisp", "--", "-t", "--body"]);
         assert_eq!(linux[1].0, "canberra-gtk-play");
-        // Windows has a sound and no banner.
+        // Windows posts its banner with WinRT. Only the optional sound launches a process.
         let windows = commands(System::Windows, BOTH, "t", "b");
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].0, "powershell.exe");
         assert!(commands(System::Windows, Choice::default(), "t", "b").is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_toast_keeps_the_saved_text_and_plays_only_the_chosen_sound() {
+        use windows::core::h;
+
+        let title = "Wisp <&> needs you";
+        let body = "中文 </text><audio silent=\"false\"/>";
+        let doc = windows_toast(title, body).unwrap().Content().unwrap();
+        let text = doc.GetElementsByTagName(h!("text")).unwrap();
+        assert_eq!(text.Length().unwrap(), 2);
+        assert_eq!(text.Item(0).unwrap().InnerText().unwrap(), title);
+        assert_eq!(text.Item(1).unwrap().InnerText().unwrap(), body);
+        let audio = doc.GetElementsByTagName(h!("audio")).unwrap();
+        assert_eq!(audio.Length().unwrap(), 1);
+        assert!(
+            audio
+                .Item(0)
+                .unwrap()
+                .GetXml()
+                .unwrap()
+                .to_string()
+                .contains("silent=\"true\"")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs the GPUI MSI installed and a desktop notification session"]
+    fn installed_windows_app_delivers_a_toast_to_its_own_history() -> windows::core::Result<()> {
+        use std::time::{Duration, Instant};
+        use windows::{
+            UI::Notifications::ToastNotificationManager,
+            core::{HSTRING, h},
+        };
+
+        let app_id = HSTRING::from(APP_ID);
+        let tag = HSTRING::from(&uuid::Uuid::new_v4().simple().to_string()[..16]);
+        let group = h!("install-test");
+        let history = ToastNotificationManager::History()?;
+        let toast = windows_toast("Wisp Science GPUI", "Checking notification delivery")?;
+        toast.SetTag(&tag)?;
+        toast.SetGroup(group)?;
+        toast.SetSuppressPopup(true)?;
+        show_windows_toast(&toast)?;
+        let delivery = (|| -> windows::core::Result<bool> {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let items = history.GetHistoryWithId(&app_id)?;
+                for i in 0..items.Size()? {
+                    let entry = items.GetAt(i)?;
+                    if entry.Tag()? == tag && entry.Group()? == *group {
+                        return Ok(true);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })();
+        history.RemoveGroupedTagWithId(&tag, group, &app_id)?;
+        assert!(
+            delivery?,
+            "Windows did not retain the tagged notification under the installed application ID"
+        );
+        Ok(())
     }
 }

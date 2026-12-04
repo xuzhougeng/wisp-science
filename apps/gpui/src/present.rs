@@ -345,14 +345,38 @@ pub fn body(item: &Item) -> String {
 }
 
 /// Whether two rows render identically, so a cached row height stays valid.
-pub fn same_row(a: &Item, b: &Item) -> bool {
-    a.role == b.role
-        && a.text == b.text
-        && a.tool_name == b.tool_name
-        && a.input == b.input
-        && a.ok == b.ok
-        && a.status == b.status
-        && a.duration_ms == b.duration_ms
+/// Reconcile the newly arrived page. Loaded history is immutable between
+/// pagination requests. Only the suffix that changed needs owned row data.
+pub fn reconcile_rows(
+    rows: &mut Vec<Item>,
+    history: &[Item],
+    latest: &[Item],
+    retained_history: Option<usize>,
+) -> Option<usize> {
+    let skip = if retained_history == Some(history.len()) {
+        history.len()
+    } else {
+        0
+    };
+    let desired = || history.iter().skip(skip).chain(latest);
+    let prefix = skip
+        + rows[skip..]
+            .iter()
+            .zip(desired())
+            .take_while(|(shown, incoming)| {
+                if incoming.is_completion_answer() {
+                    **shown == as_answer((*incoming).clone())
+                } else {
+                    *shown == *incoming
+                }
+            })
+            .count();
+    if prefix == rows.len() && prefix == history.len() + latest.len() {
+        return None;
+    }
+    rows.truncate(prefix);
+    rows.extend(desired().skip(prefix - skip).cloned().map(as_answer));
+    Some(prefix)
 }
 
 /// Pinned conversations first; the host's order is kept within each group.
@@ -987,15 +1011,37 @@ mod tests {
     #[test]
     fn row_identity_tracks_everything_rendered() {
         let a = item(json!({"status": "running", "input": "{}"}));
-        assert!(same_row(&a, &a.clone()));
+        let history = vec![item(
+            json!({"role":"assistant", "text":"an earlier answer"}),
+        )];
+        let mut rows = Vec::new();
+        assert_eq!(
+            reconcile_rows(&mut rows, &history, std::slice::from_ref(&a), None),
+            Some(0)
+        );
+        let original = rows[0].text.as_ptr();
+        assert_eq!(
+            reconcile_rows(&mut rows, &history, std::slice::from_ref(&a), Some(1)),
+            None
+        );
         for change in [
             json!({"status": "complete", "input": "{}"}),
             json!({"status": "running", "input": "{}", "ok": true}),
             json!({"status": "running", "input": "{}", "duration_ms": 3}),
             json!({"status": "running", "input": "{}", "text": "out"}),
+            json!({"status": "running", "input": "{}", "model_name": "new model label"}),
         ] {
-            assert!(!same_row(&a, &item(change)));
+            assert_eq!(
+                reconcile_rows(&mut rows, &history, &[item(change)], Some(1)),
+                Some(1)
+            );
+            assert_eq!(rows[0].text.as_ptr(), original);
         }
+        assert_eq!(
+            reconcile_rows(&mut rows, &[], std::slice::from_ref(&a), None),
+            Some(0)
+        );
+        assert_eq!(rows, [a]);
     }
 
     #[test]

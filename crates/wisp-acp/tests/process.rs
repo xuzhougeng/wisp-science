@@ -58,6 +58,20 @@ fn main() -> ExitCode {
 }
 
 async fn run_tests() -> Result<(), String> {
+    let aside = AcpSessionHandle::launch(profile("aside", vec![]))
+        .await
+        .map_err(stringify)?;
+    let answer = tokio::time::timeout(
+        Duration::from_secs(10),
+        aside.read_only_answer(&std::env::current_dir().map_err(stringify)?, "aside"),
+    )
+    .await
+    .map_err(stringify)??;
+    check(
+        answer == "beforeafter",
+        "aside reads every answer chunk and denies tools",
+    )?;
+    aside.shutdown(Duration::from_secs(1)).await;
     test_environment_propagation()
         .await
         .map_err(|error| format!("environment propagation: {error}"))?;
@@ -538,7 +552,7 @@ fn fake_agent(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        "full" | "mismatch" | "no-caps" | "terminal-auth" => {}
+        "full" | "mismatch" | "no-caps" | "terminal-auth" | "aside" => {}
         _ => return ExitCode::FAILURE,
     }
 
@@ -565,6 +579,7 @@ async fn serve_fake(scenario: &str) -> acp::Result<()> {
     let mismatch = scenario == "mismatch";
     let full_capabilities = scenario != "no-caps";
     let terminal_auth = scenario == "terminal-auth";
+    let aside = scenario == "aside";
     let state = Arc::new(FakeState::default());
     Agent
         .builder()
@@ -632,8 +647,13 @@ async fn serve_fake(scenario: &str) -> acp::Result<()> {
         .on_receive_request(
             {
                 let state = state.clone();
-                async move |_request: NewSessionRequest, responder, _cx| {
-                    if !state.authenticated.load(Ordering::Acquire) {
+                async move |request: NewSessionRequest, responder, _cx| {
+                    if aside && !request.mcp_servers.is_empty() {
+                        return responder.respond_with_error(acp::util::internal_error(
+                            "unexpected MCP bridge",
+                        ));
+                    }
+                    if !aside && !state.authenticated.load(Ordering::Acquire) {
                         return responder
                             .respond_with_error(acp::util::internal_error("auth required"));
                     }
@@ -685,6 +705,33 @@ async fn serve_fake(scenario: &str) -> acp::Result<()> {
                                 )),
                             ))?;
                             responder.respond(PromptResponse::new(StopReason::Cancelled))
+                        })?;
+                    } else if aside {
+                        let task_cx = cx.clone();
+                        cx.spawn(async move {
+                            let mut denied =
+                                permission_request(session_id.clone(), "optional-tool");
+                            denied.options.push(PermissionOption::new(
+                                "reject",
+                                "Reject once",
+                                PermissionOptionKind::RejectOnce,
+                            ));
+                            let response = task_cx.send_request(denied).block_task().await?;
+                            match response.outcome {
+                                RequestPermissionOutcome::Selected(selected)
+                                    if selected.option_id.to_string() == "reject" => {}
+                                _ => return Err(acp::util::internal_error("expected a rejection")),
+                            }
+                            let must_cancel =
+                                permission_request(session_id.clone(), "no-reject-option");
+                            check_cancelled(task_cx.send_request(must_cancel).block_task().await?)?;
+                            task_cx.send_notification(SessionNotification::new(
+                                session_id,
+                                SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                    ContentBlock::Text(TextContent::new("after")),
+                                )),
+                            ))?;
+                            responder.respond(PromptResponse::new(StopReason::EndTurn))
                         })?;
                     } else {
                         let task_cx = cx.clone();

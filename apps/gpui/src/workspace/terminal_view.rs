@@ -9,7 +9,7 @@ use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Selectable, Sizable, StyledExt,
+    ActiveTheme, Disableable, Selectable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
 };
 use wisp_dto::native_conversations::TerminalInfo;
@@ -24,7 +24,7 @@ use crate::{
     i18n::tr,
     layers::Layer,
     notify::System,
-    terminal_screen::{self, Composition, Screen},
+    terminal_screen::{self, Composition, Pointer, Screen},
 };
 
 /// The type size and line height terminals are drawn at.
@@ -60,6 +60,10 @@ pub(super) struct TerminalDock {
     origin: Rc<Cell<Point<Pixels>>>,
     /// A selection is being dragged with the mouse.
     selecting: Rc<Cell<bool>>,
+    drag_scroll: Option<Task<()>>,
+    reported_button: Option<(String, MouseButton)>,
+    menu_position: Point<Pixels>,
+    alt_press: Option<(Point<Pixels>, std::time::Instant)>,
     /// What the system's input method is composing.
     composition: Composition,
 }
@@ -78,6 +82,10 @@ impl TerminalDock {
             typed: HashMap::new(),
             origin: Rc::new(Cell::new(Point::default())),
             selecting: Rc::new(Cell::new(false)),
+            drag_scroll: None,
+            reported_button: None,
+            menu_position: Point::default(),
+            alt_press: None,
             composition: Composition::default(),
         }
     }
@@ -94,6 +102,8 @@ impl Workspace {
         if self.terminal.open {
             self.terminal.open = false;
             self.layers.close(Layer::TerminalHosts);
+            self.layers.close(Layer::TerminalMenu);
+            self.terminal.reported_button = None;
             cx.notify();
             return;
         }
@@ -262,19 +272,23 @@ impl Workspace {
 
     /// Sends `bytes` to the active terminal, after anything typed before.
     fn type_into_terminal(&mut self, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.terminal.tabs.get_mut(self.terminal.active) {
+            tab.screen.follow();
+            tab.screen.clear_selection();
+        }
+        self.send_terminal_bytes(bytes, window, cx);
+    }
+
+    fn send_terminal_bytes(&mut self, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(project), Some(tab)) = (
             self.terminal.project.clone(),
             self.terminal.tabs.get_mut(self.terminal.active),
         ) else {
             return;
         };
-        if !tab.info.running {
+        if !tab.info.running || bytes.is_empty() {
             return;
         }
-        // Typing brings the live screen back and drops the selection, as
-        // in xterm.js.
-        tab.screen.follow();
-        tab.screen.clear_selection();
         let id = tab.info.id.clone();
         self.terminal
             .typed
@@ -400,20 +414,238 @@ impl Workspace {
         (y.floor() as i64, x)
     }
 
+    fn report_pointer(
+        &mut self,
+        event: Pointer,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (row, x) = self.terminal_pointer(position);
+        let Some(tab) = self.terminal.tabs.get_mut(self.terminal.active) else {
+            return false;
+        };
+        if !tab.info.running || !tab.screen.reports_mouse() {
+            return false;
+        }
+        let flags = (u8::from(modifiers.shift) << 2)
+            | (u8::from(modifiers.alt) << 3)
+            | (u8::from(modifiers.control) << 4);
+        let bytes = tab.screen.mouse_report(event, row, x, flags);
+        self.send_terminal_bytes(bytes, window, cx);
+        true
+    }
+
+    fn terminal_pointer_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(button) = mouse_code(event.button) else {
+            return;
+        };
+        self.terminal.focus.focus(window);
+        if !event.modifiers.shift
+            && self.report_pointer(
+                Pointer::Down(button),
+                event.position,
+                event.modifiers,
+                window,
+                cx,
+            )
+        {
+            self.terminal.reported_button = self
+                .terminal
+                .tabs
+                .get(self.terminal.active)
+                .map(|tab| (tab.info.id.clone(), event.button));
+            cx.stop_propagation();
+            return;
+        }
+        match event.button {
+            MouseButton::Left => self.terminal_press(event, window, cx),
+            MouseButton::Right => {
+                if System::current() == System::Mac {
+                    let (row, x) = self.terminal_pointer(event.position);
+                    if let Some(tab) = self.terminal.tabs.get_mut(self.terminal.active)
+                        && !u16::try_from(row)
+                            .ok()
+                            .and_then(|r| tab.screen.selected_cols(r))
+                            .is_some_and(|(a, b)| (f32::from(a)..f32::from(b)).contains(&x))
+                    {
+                        tab.screen.select_from(row, x, 2);
+                    }
+                }
+                self.terminal.menu_position = event.position;
+                self.layers.close(Layer::TerminalHosts);
+                self.layers.open(Layer::TerminalMenu);
+                window.blur();
+                cx.notify();
+            }
+            #[cfg(target_os = "linux")]
+            MouseButton::Middle => {
+                if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+                    self.terminal_paste(&text, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn terminal_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.terminal.tabs.get(self.terminal.active) {
+            self.type_into_terminal(
+                terminal_screen::paste_bytes(text, tab.screen.bracketed_paste()),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn terminal_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.terminal.tabs.get(self.terminal.active);
+        let selected = tab.is_some_and(|tab| tab.screen.selection().is_some());
+        let action =
+            |id, label, icon, disabled, perform: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                Button::new(id)
+                    .label(label)
+                    .icon(glyph(icon))
+                    .small()
+                    .ghost()
+                    .disabled(disabled)
+                    .w_full()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.layers.close(Layer::TerminalMenu);
+                        this.terminal.focus.focus(window);
+                        perform(this, window, cx);
+                        cx.notify();
+                    }))
+            };
+        let menu = div()
+            .id("terminal-context-menu")
+            .v_flex()
+            .p_1()
+            .min_w(px(150.))
+            .occlude()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(surfaces::surface_border(cx))
+            .bg(cx.theme().popover)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.layers.close(Layer::TerminalMenu);
+                cx.notify();
+            }))
+            .child(action(
+                "terminal-copy",
+                tr("Copy"),
+                "copy",
+                !selected,
+                |this, _, cx| {
+                    if let Some(text) = this
+                        .terminal
+                        .tabs
+                        .get_mut(this.terminal.active)
+                        .and_then(|tab| tab.screen.selected_text(System::current()))
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                },
+            ))
+            .child(action(
+                "terminal-paste",
+                tr("Paste"),
+                "clipboard",
+                !tab.is_some_and(|tab| tab.info.running),
+                |this, window, cx| {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        this.terminal_paste(&text, window, cx);
+                    }
+                },
+            ))
+            .child(action(
+                "terminal-select-all",
+                tr("Select all"),
+                "check-square",
+                tab.is_none(),
+                |this, _, _| {
+                    if let Some(tab) = this.terminal.tabs.get_mut(this.terminal.active) {
+                        tab.screen.select_all();
+                    }
+                },
+            ));
+        deferred(
+            anchored()
+                .position_mode(AnchoredPositionMode::Window)
+                .position(self.terminal.menu_position)
+                .snap_to_window()
+                .child(menu),
+        )
+    }
+
     /// A press on the screen: a selection begins there, or, with Shift,
     /// the one there is reaches there.
-    fn terminal_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn terminal_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (row, x) = self.terminal_pointer(event.position);
         let active = self.terminal.active;
         let Some(tab) = self.terminal.tabs.get_mut(active) else {
             return;
         };
-        if event.modifiers.shift {
+        if event.modifiers.alt {
+            tab.screen.select_rectangle(row, x);
+        } else if event.modifiers.shift {
             tab.screen.select_to(row, x);
         } else {
             tab.screen.select_from(row, x, event.click_count);
         }
         self.terminal.selecting.set(true);
+        self.terminal.alt_press = event
+            .modifiers
+            .alt
+            .then(|| (event.position, std::time::Instant::now()));
+        let id = tab.info.id.clone();
+        self.terminal.drag_scroll = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let keep = this
+                    .update_in(cx, |this, window, cx| {
+                        if !this.terminal.selecting.get()
+                            || !this.terminal.open
+                            || !window.is_window_active()
+                            || !this.terminal.focus.is_focused(window)
+                        {
+                            return false;
+                        }
+                        let (row, x) = this.terminal_pointer(window.mouse_position());
+                        let active = this.terminal.active;
+                        let Some(tab) = this
+                            .terminal
+                            .tabs
+                            .get_mut(active)
+                            .filter(|tab| tab.info.id == id)
+                        else {
+                            return false;
+                        };
+                        if tab.screen.scroll_selection(row, x) {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
         cx.notify();
     }
 
@@ -728,19 +960,44 @@ impl Workspace {
             .line_height(px(LINE_HEIGHT))
             .track_focus(&self.terminal.focus)
             .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::terminal_pointer_down))
             .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.terminal.focus.focus(window);
-                    this.terminal_press(event, cx);
-                }),
+                MouseButton::Middle,
+                cx.listener(Self::terminal_pointer_down),
             )
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::terminal_pointer_down))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if !event.modifiers.shift
+                    && !this.terminal.selecting.get()
+                    && !this.layers.contains(Layer::TerminalMenu)
+                {
+                    this.report_pointer(
+                        Pointer::Move(event.pressed_button.and_then(mouse_code)),
+                        event.position,
+                        event.modifiers,
+                        window,
+                        cx,
+                    );
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.terminal_key(event, window, cx)
             }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
                 let lines = (f32::from(delta.y) / LINE_HEIGHT).round() as i32;
+                if !event.modifiers.shift
+                    && this.report_pointer(
+                        Pointer::Wheel(lines),
+                        event.position,
+                        event.modifiers,
+                        window,
+                        cx,
+                    )
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 let active = this.terminal.active;
                 if let Some(tab) = this.terminal.tabs.get_mut(active) {
                     tab.screen.scroll(lines);
@@ -799,10 +1056,59 @@ impl Workspace {
                         }
                     });
                     let released = selecting.clone();
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
-                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                            released.set(false);
+                    let weak = dragged.clone();
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
                         }
+                        let _ = weak.update(cx, |this, cx| {
+                            if event.button == MouseButton::Left && released.replace(false) {
+                                if let Some((start, time)) = this.terminal.alt_press.take()
+                                    && event.modifiers.alt
+                                    && time.elapsed() < std::time::Duration::from_millis(500)
+                                    && (start.x - event.position.x).abs() <= px(2.)
+                                    && (start.y - event.position.y).abs() <= px(2.)
+                                {
+                                    let (row, x) = this.terminal_pointer(event.position);
+                                    if let Some(tab) = this.terminal.tabs.get(this.terminal.active)
+                                        && tab.screen.selection().is_none()
+                                    {
+                                        let bytes = tab.screen.cursor_keys_to(row, x);
+                                        this.type_into_terminal(bytes, window, cx);
+                                    }
+                                }
+                                #[cfg(target_os = "linux")]
+                                if let Some(text) = this
+                                    .terminal
+                                    .tabs
+                                    .get_mut(this.terminal.active)
+                                    .and_then(|tab| tab.screen.selected_text(System::Linux))
+                                {
+                                    cx.write_to_primary(ClipboardItem::new_string(text));
+                                }
+                            }
+                            if this
+                                .terminal
+                                .reported_button
+                                .as_ref()
+                                .is_some_and(|(_, button)| *button == event.button)
+                                && let Some((id, button)) = this.terminal.reported_button.take()
+                                && this
+                                    .terminal
+                                    .tabs
+                                    .get(this.terminal.active)
+                                    .is_some_and(|tab| tab.info.id == id)
+                                && let Some(code) = mouse_code(button)
+                            {
+                                this.report_pointer(
+                                    Pointer::Up(code),
+                                    event.position,
+                                    event.modifiers,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
                     });
                 },
             )
@@ -958,8 +1264,20 @@ impl Workspace {
                 .border_color(border)
                 .bg(background)
                 .child(header)
-                .child(body),
+                .child(body)
+                .when(self.layers.contains(Layer::TerminalMenu), |dock| {
+                    dock.child(self.terminal_popup(cx))
+                }),
         )
+    }
+}
+
+fn mouse_code(button: MouseButton) -> Option<u8> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        MouseButton::Navigate(_) => None,
     }
 }
 

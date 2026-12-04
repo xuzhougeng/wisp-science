@@ -18,11 +18,16 @@ const BINARY_EXTS: &[&str] = &[
 
 /// Convert rich documents before the ordinary text/binary split. CSV stays raw:
 /// scientific workflows generally need its exact delimiter and quoting semantics.
+fn document_format(path: &std::path::Path) -> Option<anydoc::Format> {
+    anydoc::Format::from_path(path).filter(|format| *format != anydoc::Format::Csv)
+}
+
+pub fn has_document_preview(path: &std::path::Path) -> bool {
+    document_format(path).is_some()
+}
+
 pub fn document_markdown(path: &std::path::Path, bytes: &[u8]) -> Option<Result<String, String>> {
-    let format = anydoc::Format::from_path(path)?;
-    if format == anydoc::Format::Csv {
-        return None;
-    }
+    let format = document_format(path)?;
     Some(anydoc::to_markdown_bytes(bytes, format).map_err(|error| error.to_string()))
 }
 

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{Pixels, Rems, StyleRefinement, px, rems};
+use gpui::{Pixels, Rems, SharedString, StyleRefinement, px, rems};
 
 use crate::highlighter::HighlightTheme;
 
@@ -20,6 +20,8 @@ pub struct TextViewStyle {
     pub highlight_theme: Arc<HighlightTheme>,
     /// The style refinement for code blocks.
     pub code_block: StyleRefinement,
+    /// Label for a button that copies a rendered Markdown table as tab-separated text.
+    pub table_copy_label: Option<SharedString>,
     pub is_dark: bool,
 }
 
@@ -28,6 +30,7 @@ impl PartialEq for TextViewStyle {
         self.paragraph_gap == other.paragraph_gap
             && self.heading_base_font_size == other.heading_base_font_size
             && self.highlight_theme == other.highlight_theme
+            && self.table_copy_label == other.table_copy_label
     }
 }
 
@@ -39,12 +42,18 @@ impl Default for TextViewStyle {
             heading_font_size: None,
             highlight_theme: HighlightTheme::default_light().clone(),
             code_block: StyleRefinement::default(),
+            table_copy_label: None,
             is_dark: false,
         }
     }
 }
 
 impl TextViewStyle {
+    pub fn table_copy_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.table_copy_label = Some(label.into());
+        self
+    }
+
     /// Set paragraph gap, default is 1 rem.
     pub fn paragraph_gap(mut self, gap: Rems) -> Self {
         self.paragraph_gap = gap;

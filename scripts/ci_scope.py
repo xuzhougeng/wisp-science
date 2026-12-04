@@ -30,7 +30,8 @@ def scopes_for_path(path):
     if path.startswith("apps/android/") or path == ".github/workflows/android.yml":
         return set()  # android.yml has its own path filters.
     if path in {".github/workflows/release-gpui.yml", "scripts/package_gpui.py",
-                "scripts/test_package_gpui.py"}:
+                "scripts/test_package_gpui.py", "scripts/gpui-windows.wxs",
+                "scripts/gpui_windows_msi.py", "scripts/test_gpui_windows_msi.py"}:
         return set()  # release-gpui.yml has its own path filters.
     if path.startswith("crates/wisp-sync/cloudflare/"):
         return {"relay_worker"}

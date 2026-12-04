@@ -168,8 +168,7 @@ pub(crate) fn profile(agent: &AcpAgent) -> AcpAgentProfile {
     )
 }
 
-/// Starts the agent, reads how it introduces itself, and stops it.
-pub(crate) async fn test(store: &Store, id: &str) -> Result<AcpAgentReport> {
+pub(crate) async fn launch(store: &Store, id: &str) -> Result<AcpSessionHandle> {
     let agent = list(store)
         .await
         .into_iter()
@@ -179,10 +178,15 @@ pub(crate) async fn test(store: &Store, id: &str) -> Result<AcpAgentReport> {
         found(&agent.command),
         "The agent's program was not found on this computer"
     );
-    let handle = tokio::time::timeout(TEST_TIMEOUT, AcpSessionHandle::launch(profile(&agent)))
+    tokio::time::timeout(TEST_TIMEOUT, AcpSessionHandle::launch(profile(&agent)))
         .await
         .context("The agent did not answer within 30 seconds")?
-        .map_err(|error| anyhow::anyhow!("The agent could not be started: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("The agent could not be started: {error}"))
+}
+
+/// Starts the agent, reads how it introduces itself, and stops it.
+pub(crate) async fn test(store: &Store, id: &str) -> Result<AcpAgentReport> {
+    let handle = launch(store, id).await?;
     let info = handle.info().clone();
     handle.shutdown(Duration::from_secs(2)).await;
     let (name, version) = info

@@ -135,6 +135,24 @@ impl Workspace {
             // A passage selected in the text can be asked about aside, as
             // the WebView quotes a selection into its side chat.
             if self.preview_text_selectable() {
+                if self.state.session.is_some() && self.read_only().is_none() {
+                    menu = menu.child(item(
+                        "file-quote-chat",
+                        "quote",
+                        "Add to chat",
+                        Box::new(|this, window, cx| this.quote_file_into_chat(window, cx)),
+                        cx,
+                    ));
+                }
+                if self.state.session.is_some() {
+                    menu = menu.child(item(
+                        "file-highlight-selection",
+                        "star",
+                        "Save highlight",
+                        Box::new(|this, window, cx| this.save_file_highlight(window, cx)),
+                        cx,
+                    ));
+                }
                 menu = menu.child(item(
                     "file-quote-aside",
                     "bubble",
@@ -667,6 +685,8 @@ impl Workspace {
         let Some(ticket) = self.files.begin_preview(&path) else {
             return;
         };
+        self.file_origin_request = self.file_origin_request.wrapping_add(1);
+        self.file_origin = None;
         self.reset_picture(same_file);
         // An edit of the file shown before stays as its draft.
         self.file_edit = None;
@@ -676,6 +696,7 @@ impl Workspace {
         }
         self.file_image = None;
         self.file_document = None;
+        self.docx_review = None;
         self.file_pages = None;
         self.file_sequences = None;
         self.file_structure = None;
@@ -687,44 +708,19 @@ impl Workspace {
                 .backend
                 .project_pdf(ticket.project.clone(), path.clone());
             let wanted = path.clone();
+            let ticket_pdf = ticket.clone();
             cx.spawn_in(window, async move |this, cx| {
-                let drawn = match receive(reply).await {
-                    Ok(bytes) => {
-                        cx.background_executor()
-                            .spawn(async move {
-                                crate::pdf_pages::draw(
-                                    bytes,
-                                    crate::pdf_pages::SHOWN,
-                                    crate::pdf_pages::SCALE,
-                                )
-                            })
-                            .await
-                    }
-                    Err(error) => Err(error),
-                };
+                let result = receive(reply).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.files.preview_path.as_deref() != Some(wanted.as_str()) {
+                    if !this.files.current(&ticket_pdf)
+                        || this.files.preview_path.as_deref() != Some(wanted.as_str())
+                    {
                         return;
                     }
-                    let pages = drawn.map(|drawn| {
-                        let note = crate::pdf_pages::note(&drawn);
-                        let images = drawn
-                            .pages
-                            .into_iter()
-                            .map(|png| {
-                                let ratio = crate::pdf_pages::png_size(&png)
-                                    .map_or(1.414, |(width, height)| {
-                                        height as f32 / width.max(1) as f32
-                                    });
-                                (
-                                    std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, png)),
-                                    ratio,
-                                )
-                            })
-                            .collect();
-                        (images, note)
-                    });
-                    this.file_pages = Some((wanted, pages));
+                    this.file_pages = Some((
+                        wanted,
+                        result.map(|bytes| super::pdf_reader::Reader::open(bytes, cx)),
+                    ));
                     cx.notify();
                 });
             })
@@ -819,9 +815,10 @@ impl Workspace {
                             Some(Ok(script)) => {
                                 editing = Some((script, content.path.clone(), text))
                             }
-                            _ => this
-                                .file_view
-                                .update(cx, |input, cx| input.set_value(text, window, cx)),
+                            _ => this.file_view.update(cx, |input, cx| {
+                                input.set_highlighter("text", cx);
+                                input.set_value(text, window, cx);
+                            }),
                         }
                     }
                 }
@@ -976,7 +973,7 @@ impl Workspace {
                 None => message(tr("Loading preview…")),
             };
         };
-        match files::preview_mode(content) {
+        let preview = match files::preview_mode(content) {
             PreviewMode::Binary if crate::favorites::is_image(&content.path) => {
                 match &self.file_problem {
                     Some(problem) => div()
@@ -1101,6 +1098,14 @@ impl Workspace {
                     None => self.render_text_preview(),
                 }
             }
+        };
+        if std::path::Path::new(&content.path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+        {
+            self.with_docx_review(&content.path, preview, cx)
+        } else {
+            preview
         }
     }
 
@@ -1545,7 +1550,6 @@ impl Workspace {
 
     /// A PDF's first pages, drawn, with a switch to its text.
     fn render_pdf_pages(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let switch = Button::new("file-pdf-switch")
             .label(tr("Show the text"))
             .xsmall()
@@ -1559,86 +1563,21 @@ impl Workspace {
             .as_ref()
             .filter(|(shown, _)| shown == path)
             .map(|(_, pages)| pages);
-        let (images, note) = match pages {
-            None => {
-                return surfaces::panel_empty(tr("Drawing the pages…"), cx).into_any_element();
-            }
-            Some(Err(problem)) => {
-                return div()
-                    .v_flex()
-                    .gap_2()
-                    .p_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                            .child(crate::i18n::host(problem)),
-                    )
-                    .child(div().child(switch))
-                    .into_any_element();
-            }
-            Some(Ok(drawn)) => drawn,
+        let body = match pages {
+            None => surfaces::panel_empty(tr("Drawing the pages…"), cx).into_any_element(),
+            Some(Err(error)) => div()
+                .text_color(cx.theme().danger)
+                .p_3()
+                .child(crate::i18n::host(error))
+                .into_any_element(),
+            Some(Ok(reader)) => reader.clone().into_any_element(),
         };
-        let mut list = div()
-            .id("file-pdf-pages")
-            .v_flex()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
-            .p_3()
-            .overflow_y_scroll();
-        for (index, (image, ratio)) in images.iter().enumerate() {
-            list = list.child(
-                div()
-                    .v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        // As wide as the panel and as tall as the page is
-                        // for that width: padding in a fraction of the width.
-                        div()
-                            .w_full()
-                            .relative()
-                            .pb(relative(*ratio))
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                img(image.clone())
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(crate::i18n::fill(tr("Page {}"), &[&(index + 1)])),
-                    ),
-            );
-        }
         div()
             .v_flex()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(note.clone()),
-                    )
-                    .child(switch),
-            )
-            .child(list)
+            .child(div().h_flex().justify_end().child(switch))
+            .child(body)
             .into_any_element()
     }
 
@@ -1807,17 +1746,74 @@ impl Workspace {
         let reply = self
             .backend
             .file_origin(project, self.state.session.clone(), path.clone());
+        self.receive_file_origin(path, reply, window, cx);
+    }
+
+    fn receive_file_origin(
+        &mut self,
+        path: String,
+        reply: Reply<Option<wisp_server::desktop::FileOrigin>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        self.file_origin_request = self.file_origin_request.wrapping_add(1);
+        let request = self.file_origin_request;
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
-                // Another file may be in the preview by now.
-                if this.files.preview_path.as_deref() == Some(path.as_str()) {
+                if this.file_origin_request == request
+                    && this.state.current(&selection)
+                    && this.files.preview_path.as_deref() == Some(path.as_str())
+                {
                     this.file_origin = Some((path, result));
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// Links to the producing call at the time each generated input was read.
+    pub(super) fn upstream_inputs(
+        &self,
+        origin: &wisp_server::desktop::FileOrigin,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let project = self.state.project.as_ref()?;
+        if origin.upstream.is_empty() {
+            return None;
+        }
+        let mut group = div().v_flex().items_start().gap_1().child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("Earlier producing calls")),
+        );
+        for (index, path) in origin.upstream.iter().enumerate() {
+            let project = project.clone();
+            let path = path.clone();
+            let session = origin.session.clone();
+            let before = origin.cell_index;
+            group = group.child(
+                Button::new(("origin-input", index))
+                    .label(path.clone())
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_panel_tab(PanelTab::Files, window, cx);
+                        this.open_file(path.clone(), window, cx);
+                        let reply = this.backend.upstream_file_origin(
+                            project.clone(),
+                            session.clone(),
+                            path.clone(),
+                            before,
+                        );
+                        this.receive_file_origin(path.clone(), reply, window, cx);
+                    })),
+            );
+        }
+        Some(group)
     }
 
     /// Where the previewed file came from, once it was asked.
@@ -1853,12 +1849,17 @@ impl Workspace {
                     let detail = files::origin_detail(origin);
                     if !detail.is_empty() {
                         block = block.child(
-                            div().max_h(px(220.)).overflow_hidden().child(
-                                surfaces::markdown("file-origin-detail", detail, window, cx)
-                                    .selectable(true),
-                            ),
+                            div()
+                                .id("file-origin-scroll")
+                                .max_h(px(220.))
+                                .overflow_y_scroll()
+                                .child(
+                                    surfaces::markdown("file-origin-detail", detail, window, cx)
+                                        .selectable(true),
+                                ),
                         );
                     }
+                    block = block.children(self.upstream_inputs(origin, cx));
                     if let Some(project) = self.state.project.clone() {
                         let session = origin.session.clone();
                         block = block.child(

@@ -2262,21 +2262,7 @@ async fn persist_and_emit_terminal_event(
     }
 }
 
-/// Keep the raw terminal records intact for support bundles. Historical
-/// archives may have no such records because older builds did not persist
-/// Done/Error; an empty list is therefore valid and backward-compatible.
-fn terminal_ui_events(events: &[String]) -> Vec<serde_json::Value> {
-    events
-        .iter()
-        .filter_map(|event| serde_json::from_str::<serde_json::Value>(event).ok())
-        .filter(|event| {
-            matches!(
-                event.get("kind").and_then(serde_json::Value::as_str),
-                Some("Done" | "Error")
-            )
-        })
-        .collect()
-}
+use wisp_app::session_export::terminal_ui_events;
 
 pub(crate) enum SessionUiMessage {
     Event(AgentEvent),
@@ -4083,6 +4069,9 @@ impl Output for TauriOutput {
         }
         *self.queue_id.lock().unwrap() = queue_id;
         self.on_message(msg);
+    }
+    fn collect_runtime_packages(&self) -> bool {
+        self.prov.is_some()
     }
     fn provenance(&self, rec: &wisp_core::ProvenanceRecord) {
         for path in provenance_ui_file_changes(rec) {

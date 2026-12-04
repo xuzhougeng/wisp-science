@@ -1071,7 +1071,7 @@ impl FastMode {
         }
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TranscriptRun {
     pub id: String,
     pub status: String,
@@ -1079,7 +1079,7 @@ pub struct TranscriptRun {
     pub owner_index: Option<usize>,
     pub needs_review: bool,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<crate::MessageResource>,
@@ -1143,7 +1143,7 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PlanProposal {
     pub entries: Vec<crate::PlanEntry>,
     pub source: crate::PlanSource,

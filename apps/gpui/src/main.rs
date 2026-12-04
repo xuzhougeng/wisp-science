@@ -135,12 +135,16 @@ fn open_window_noting(
             window_min_size: Some(size(px(820.), px(540.))),
             // macOS: the page draws the bar, the traffic lights inside it.
             titlebar: Some(workspace::window_titlebar()),
-            app_id: Some("science.wisp.gpui".into()),
+            app_id: Some(notify::APP_ID.into()),
             ..Default::default()
         },
         |window, cx| {
             let keeper = backend.clone();
             let workspace = cx.new(|cx| workspace::Workspace::new(backend, window, cx));
+            #[cfg(feature = "window-benchmark")]
+            if workspace::window_benchmark::requested() {
+                workspace.update(cx, |workspace, cx| workspace.measure_window(window, cx));
+            }
             let guard = workspace.downgrade();
             let leaving = project.clone();
             if let Some(project) = project {
@@ -241,6 +245,10 @@ fn main() -> anyhow::Result<()> {
     // A release package carries its skills and workers beside the executable.
     resources::install();
     let runtime = Arc::new(tokio::runtime::Runtime::new()?);
+    #[cfg(feature = "window-benchmark")]
+    if workspace::window_benchmark::requested() {
+        runtime.block_on(workspace::window_benchmark::seed())?;
+    }
     let backend = backend::Backend::new(runtime.clone());
     let ui_backend = backend.clone();
     let quit_backend = backend.clone();
@@ -249,6 +257,7 @@ fn main() -> anyhow::Result<()> {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
+            files::register_script_grammars();
             // Source Serif 4 for titles, IBM Plex Mono for facts.
             assets::register_fonts(cx);
             theme::install(cx);

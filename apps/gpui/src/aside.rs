@@ -20,6 +20,8 @@ pub struct Entry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Thread {
     pub entries: Vec<Entry>,
+    pub agent: Option<String>,
+    pub generation: u64,
     /// The question that is with the model now.
     pub asking: Option<String>,
 }
@@ -33,6 +35,7 @@ impl Thread {
             return None;
         }
         self.asking = Some(question.to_owned());
+        self.generation = self.generation.wrapping_add(1);
         // A question that failed taught the model nothing.
         Some(
             self.entries
@@ -78,7 +81,8 @@ impl Thread {
 
     /// Forgets the thread. An answer still on its way is dropped.
     pub fn clear(&mut self) {
-        *self = Thread::default();
+        self.entries.clear();
+        self.asking = None;
     }
 
     pub fn is_empty(&self) -> bool {

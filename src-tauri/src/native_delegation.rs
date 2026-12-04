@@ -152,6 +152,9 @@ impl Output for NativeOutput<'_> {
         let _ = self.messages.send(message.clone());
     }
 
+    fn collect_runtime_packages(&self) -> bool {
+        true
+    }
     fn provenance(&self, record: &wisp_core::ProvenanceRecord) {
         let _ = self.provenance.send(record.clone());
     }
@@ -268,6 +271,14 @@ pub(crate) async fn run_native_agent_with_approval(
     let provenance_frame_id = child_frame_id.to_string();
     let provenance_task = tokio::spawn(async move {
         while let Some(record) = provenance_rx.recv().await {
+            let env_hash = match &record.environment {
+                Some(environment) => Some(
+                    provenance_store
+                        .record_runtime_packages(environment)
+                        .await?,
+                ),
+                None => None,
+            };
             let log = ExecLog {
                 id: uuid::Uuid::new_v4().to_string(),
                 frame_id: provenance_frame_id.clone(),
@@ -287,7 +298,7 @@ pub(crate) async fn run_native_agent_with_approval(
                 wall_s: None,
                 files_written: record.files_written,
                 files_read: record.files_read,
-                env_hash: None,
+                env_hash,
             };
             provenance_store.insert_execution_log(&log).await?;
         }

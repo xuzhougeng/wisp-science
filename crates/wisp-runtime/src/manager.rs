@@ -229,11 +229,15 @@ pub enum RuntimeEvent {
 #[derive(Clone)]
 pub struct RuntimeOutput {
     tx: mpsc::UnboundedSender<RuntimeEvent>,
+    pub(crate) collect_packages: bool,
 }
 
 impl RuntimeOutput {
-    pub(crate) fn new(tx: mpsc::UnboundedSender<RuntimeEvent>) -> Self {
-        Self { tx }
+    pub(crate) fn new(tx: mpsc::UnboundedSender<RuntimeEvent>, collect_packages: bool) -> Self {
+        Self {
+            tx,
+            collect_packages,
+        }
     }
 
     pub fn stdout(&self, chunk: impl Into<String>) {
@@ -267,6 +271,8 @@ impl RuntimeExecution {
 /// Empty/default options preserve the original lazy-starting cell behavior.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeExecutionOptions {
+    /// Include installed package versions in the host's provenance event.
+    pub collect_packages: bool,
     /// Project-relative source filename used in interpreter diagnostics.
     pub source_name: Option<String>,
     /// Bindings that must already exist before any source is evaluated.
@@ -521,7 +527,7 @@ impl RuntimeManager {
             code: code.into(),
             source_name: options.source_name,
             required_objects: options.required_objects,
-            output: RuntimeOutput::new(tx),
+            output: RuntimeOutput::new(tx, options.collect_packages),
         };
         session
             .requests

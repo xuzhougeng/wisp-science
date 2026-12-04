@@ -112,7 +112,7 @@ pub use schedules::{
 };
 pub use server_turns::ServerTurn;
 pub use session_artifacts::SessionFamilyArtifacts;
-pub use session_imports::RecoveredWorkspaceSession;
+pub use session_imports::{project_import_key, RecoveredWorkspaceSession, SessionArchiveHistory};
 pub use sessions::{
     branch_state_is_frozen, is_compaction_checkpoint, MessageLogCursor, MessageLogDelta,
     ModelTokenUsage, ProjectTokenUsage, SessionBranchDeltaMessage, SessionBranchLink,
@@ -286,8 +286,13 @@ impl Store {
     /// journal mode. Switching a database out of WAL needs an exclusive lock
     /// that ignores `busy_timeout` and fails with SQLITE_BUSY immediately, so
     /// portable single-file snapshots must never enter WAL to begin with.
-    pub(crate) async fn open_snapshot(path: &Path) -> Result<Self> {
+    pub async fn open_snapshot(path: &Path) -> Result<Self> {
         Self::open_with_journal(path, false).await
+    }
+
+    /// Release a private transfer snapshot before its owner removes the file.
+    pub async fn close_snapshot(self) {
+        Self::close_pool(&self.pool).await;
     }
 
     async fn open_with_journal(path: &Path, wal: bool) -> Result<Self> {

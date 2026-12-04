@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,45 @@ def _c_level_writer_available():
 
 
 class KernelWorkerTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript is not installed")
+    def test_r_package_inventory_uses_the_active_library(self):
+        with tempfile.TemporaryDirectory() as root:
+            program = Path(__file__).resolve().parents[1] / "r" / "kernel_worker.R"
+            with subprocess.Popen(
+                [shutil.which("Rscript"), "--vanilla", str(program)], cwd=root,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            ) as worker:
+                try:
+                    ready = json.loads(worker.stdout.readline())
+                    if ready.get("type") == "startup_error" and "jsonlite" in ready.get("error", ""):
+                        self.skipTest("R worker requires jsonlite")
+                    self.assertEqual(ready["type"], "ready")
+                    plain = self._exec(worker, "cat(42)")
+                    self.assertNotIn("packages", plain)
+                    observed = self._exec(worker, 'cat(as.character(packageVersion("jsonlite")))', collect_packages=True)
+                    self.assertEqual(observed["packages"]["jsonlite"], observed["stdout"].strip())
+                finally:
+                    worker.stdin.close()
+                    worker.wait(timeout=10)
+
+    def test_package_inventory_uses_the_worker_environment_only_when_requested(self):
+        with tempfile.TemporaryDirectory() as root:
+            dist = Path(root) / "wisp_fixture-4.7.dist-info"
+            dist.mkdir()
+            (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: wisp-fixture\nVersion: 4.7\n")
+            worker = self._spawn(cwd=root)
+            try:
+                plain = self._exec(worker, f"import sys; sys.path.insert(0, {root!r})")
+                self.assertNotIn("packages", plain)
+                observed = self._exec(worker, "print(42)", collect_packages=True)
+                self.assertEqual(observed["packages"]["wisp-fixture"], "4.7")
+                self.assertEqual(observed["stdout"].strip(), "42")
+                (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: wisp-fixture\nVersion: 4.8\n")
+                changed = self._exec(worker, "pass", collect_packages=True)
+                self.assertEqual(changed["packages"]["wisp-fixture"], "4.8")
+            finally:
+                self._close(worker)
+
     def _spawn(self, cwd=None):
         worker = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name("kernel_worker.py"))],

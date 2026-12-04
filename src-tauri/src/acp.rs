@@ -456,7 +456,7 @@ pub(crate) async fn acp_read_only_once(
         .await
         .map_err(|error| error.to_string())?;
     let result = await_read_only_result(
-        acp_read_only_turn(&handle, cwd, prompt_text),
+        handle.read_only_answer(cwd, prompt_text),
         ACP_READ_ONLY_TIMEOUT,
         cancel,
     )
@@ -509,65 +509,6 @@ async fn await_session_start<T>(
         biased;
         _ = wait_for_cancel(cancel) => Ok(None),
         result = future => result.map(Some),
-    }
-}
-
-async fn acp_read_only_turn(
-    handle: &AcpSessionHandle,
-    cwd: &Path,
-    prompt_text: &str,
-) -> Result<String, String> {
-    let start = handle
-        .new_session(cwd, vec![])
-        .await
-        .map_err(|error| error.to_string())?;
-    let content = vec![ContentBlock::Text(TextContent::new(
-        prompt_text.to_string(),
-    ))];
-    let prompt = handle.prompt(start.session_id, content);
-    tokio::pin!(prompt);
-    let mut answer = String::new();
-    loop {
-        tokio::select! {
-            result = &mut prompt => {
-                result.map_err(|error| error.to_string())?;
-                break;
-            }
-            event = handle.next_event() => match event {
-                Some(AcpSessionEvent::Update { kind, payload, .. }) => {
-                    if kind == AcpUpdateKind::AgentMessage {
-                        if let Some(text) = text_from_payload(&payload) {
-                            answer.push_str(text);
-                        }
-                    }
-                }
-                Some(AcpSessionEvent::Permission(request)) => {
-                    // Read-only session: reject the tool without cancelling the
-                    // turn when the agent offers a reject option; else cancel.
-                    let reject = request
-                        .options
-                        .iter()
-                        .find(|option| {
-                            matches!(
-                                option.kind,
-                                AcpPermissionKind::RejectOnce | AcpPermissionKind::RejectAlways
-                            )
-                        })
-                        .map(|option| option.id.clone());
-                    let _ = handle.respond_permission(request.request_id, reject);
-                }
-                Some(AcpSessionEvent::Exited { error }) => {
-                    return Err(error.unwrap_or_else(|| "ACP Agent exited.".into()));
-                }
-                None => return Err("ACP Agent event stream closed.".into()),
-            }
-        }
-    }
-    let answer = answer.trim();
-    if answer.is_empty() {
-        Err("The ACP Agent returned no answer.".into())
-    } else {
-        Ok(answer.to_string())
     }
 }
 

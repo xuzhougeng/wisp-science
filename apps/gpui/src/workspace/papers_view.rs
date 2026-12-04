@@ -335,12 +335,18 @@ impl Workspace {
     }
 
     /// Opens the form that says why the evidence being set supports `item`.
-    fn open_paper_sources(&mut self, item: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_paper_sources(
+        &mut self,
+        item: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.paper_pending.is_none() {
             return;
         }
         self.close_paper_forms();
-        self.paper_source_item = Some(item);
+        self.paper_source_item = item;
+        self.paper_supported_claim = None;
         // As the WebView's binding step starts: selected, private.
         self.paper_source_selection = PaperSelection::default();
         self.paper_source_audience = PaperAudience::default();
@@ -356,19 +362,19 @@ impl Workspace {
     /// Binds the evidence being set to the item of the form, at the content
     /// it has now, with the reason and the two choices of the form.
     fn bind_paper_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), Some(paper), Some(item), Some(pending)) = (
-            self.state.project.clone(),
-            &self.paper,
-            self.paper_source_item.clone(),
-            &self.paper_pending,
-        ) else {
+        let (Some(project), Some(paper), Some(pending)) =
+            (self.state.project.clone(), &self.paper, &self.paper_pending)
+        else {
             return;
         };
         let purpose = self.paper_source_field.read(cx).value().to_string();
         let reply = self.backend.bind_paper_source(
             project,
             paper.shown.clone(),
-            item,
+            wisp_server::desktop::PaperEvidenceTarget {
+                item: self.paper_source_item.clone(),
+                supported_claim: self.paper_supported_claim.clone(),
+            },
             pending.kind,
             pending.id.clone(),
             purpose,
@@ -836,6 +842,19 @@ impl Workspace {
             .border_1()
             .border_color(cx.theme().border)
             .child(words)
+            .when(
+                self.paper.as_ref().is_some_and(|paper| paper.editable),
+                |banner| {
+                    banner.child(
+                        Button::new("paper-pending-version")
+                            .label(tr("Keep with this version"))
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_paper_sources(None, window, cx)
+                            })),
+                    )
+                },
+            )
             .child(
                 Button::new("paper-pending-cancel")
                     .label(tr("Cancel"))
@@ -858,7 +877,38 @@ impl Workspace {
             .zip(self.paper_source_item.as_ref())
             .and_then(|(paper, id)| paper.items.iter().find(|item| &item.id == id))
             .map(|item| item.title.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| tr("Whole version").to_owned());
+        let mut claims = div().h_flex().flex_wrap().gap_1().child(
+            Button::new("paper-source-no-claim")
+                .label(tr("No claim"))
+                .small()
+                .selected(self.paper_supported_claim.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.paper_supported_claim = None;
+                    cx.notify();
+                })),
+        );
+        let mut has_claims = false;
+        if let Some(paper) = &self.paper {
+            for claim in paper
+                .items
+                .iter()
+                .filter(|item| item.kind == PaperItemKind::Claim)
+            {
+                has_claims = true;
+                let id = claim.id.clone();
+                claims = claims.child(
+                    Button::new(SharedString::from(format!("paper-source-claim-{id}")))
+                        .label(claim.title.clone())
+                        .small()
+                        .selected(self.paper_supported_claim.as_ref() == Some(&id))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.paper_supported_claim = Some(id.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+        }
         self.form_frame(tr("Set as evidence"), cx)
             .child(
                 div()
@@ -870,6 +920,10 @@ impl Workspace {
                  changes do not alter it.",
             )))
             .child(super::surfaces::input(&self.paper_source_field, cx).small())
+            .when(has_claims, |form| {
+                form.child(div().text_xs().child(tr("Supported claim")))
+                    .child(claims)
+            })
             .child(self.paper_standing_choices(
                 "paper-source",
                 self.paper_source_selection,
@@ -1380,7 +1434,17 @@ impl Workspace {
             line = line.child(verify);
         }
         let mut entry = div().v_flex().gap_1().child(line);
-        if let Some(drift) = source.drift {
+        if let Some(claim) = source
+            .supported_claim
+            .as_ref()
+            .and_then(|id| paper.items.iter().find(|item| &item.id == id))
+        {
+            entry = entry.child(div().pl(px(28.)).text_xs().child(crate::i18n::fill(
+                tr("Supported claim: {}"),
+                &[&claim.title],
+            )));
+        }
+        if let Some(drift) = &source.drift {
             entry = entry.child(
                 div()
                     .pl(px(28.))
@@ -1493,7 +1557,7 @@ impl Workspace {
                         .small()
                         .primary()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_paper_sources(source_item.clone(), window, cx)
+                            this.open_paper_sources(Some(source_item.clone()), window, cx)
                         })),
                 );
             }

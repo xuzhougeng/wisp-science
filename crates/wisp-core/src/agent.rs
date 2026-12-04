@@ -836,14 +836,16 @@ impl<'a> AgentLoop<'a> {
         // Drain even for non-producing calls so a stale kernel report
         // cannot leak into the next call's provenance record.
         let reported = env.take_reported_writes();
+        let environment = env.take_environment();
         let control = result.control;
         hash_tool_result(observation, &result);
         let duration_ms = t0.elapsed().as_millis() as u64;
         if let Some(capture) = capture {
-            if let Some(record) = capture
+            if let Some(mut record) = capture
                 .finish(name, &result.content, result.success, &reported)
                 .await
             {
+                record.environment = environment;
                 self.output.provenance(&record);
             }
         }
@@ -5295,6 +5297,10 @@ mod tests {
 
         async fn run(&self, _args: &serde_json::Value, env: &dyn ToolEnv) -> ToolResult {
             env.report_written_paths(&self.paths);
+            env.report_runtime_packages(
+                "r (ssh:test)".into(),
+                [("fixture-package".into(), "1.2".into())].into(),
+            );
             ToolResult::ok("ran")
         }
     }
@@ -5385,6 +5391,13 @@ mod tests {
         assert_eq!(records.len(), 1, "the fold-in must produce one record");
         assert_eq!(records[0].tool, "python");
         assert_eq!(records[0].files_written, vec!["notes.txt".to_string()]);
+        assert_eq!(
+            records[0].environment.as_ref().unwrap().packages[0].version,
+            "1.2"
+        );
+        assert!(!serde_json::to_string(&ctx.messages)
+            .unwrap()
+            .contains("fixture-package"));
         drop(records);
         std::fs::remove_dir_all(&root).ok();
     }

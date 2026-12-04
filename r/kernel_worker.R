@@ -365,5 +365,18 @@ repeat {
     # I() keeps a single snapshot serialized as a JSON array, not a string.
     frame$plots <- I(result$plots)
   }
+  if (isTRUE(request$collect_packages)) {
+    frame$packages <- tryCatch({
+      # Follow the running interpreter's library order. installed.packages()
+      # can omit a readable user library on Windows.
+      paths <- unlist(lapply(.libPaths(), function(lib) {
+        file.path(lib, .packages(all.available = TRUE, lib.loc = lib), "DESCRIPTION")
+      }), use.names = FALSE)
+      paths <- paths[file.exists(paths)]
+      names(paths) <- basename(dirname(paths))
+      paths <- paths[!duplicated(names(paths))]
+      as.list(vapply(paths, function(path) read.dcf(path, fields = "Version")[1L], character(1)))
+    }, error = function(condition) NULL)
+  }
   emit_frame(frame)
 }

@@ -143,6 +143,21 @@ impl Workspace {
             .map_or(&[][..], |status| status.runtimes.as_slice());
         let now = [
             (
+                Section::Projects,
+                self.projects
+                    .iter()
+                    .find(|row| {
+                        row.id == project && !crate::assistant::is_assistant_project(Some(&project))
+                    })
+                    .map(|row| {
+                        vec![Entry::Project {
+                            id: row.id.clone(),
+                            name: row.name.clone(),
+                            path: row.workspace_dir.clone(),
+                        }]
+                    }),
+            ),
+            (
                 Section::Runtimes,
                 Some(palette::runtime_entries(&[], runtimes)),
             ),
@@ -152,6 +167,9 @@ impl Workspace {
                     self.environments
                         .as_ref()
                         .map_or(&[][..], |view| view.hosts.as_slice()),
+                    self.environments
+                        .as_ref()
+                        .map_or(&[][..], |view| view.wsl.as_slice()),
                 )),
             ),
             (
@@ -195,7 +213,7 @@ impl Workspace {
                     offer(
                         this,
                         Section::Environments,
-                        palette::environment_entries(&view.hosts),
+                        palette::environment_entries(&view.hosts, &view.wsl),
                     );
                 }
                 cx.notify();

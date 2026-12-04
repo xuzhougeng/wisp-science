@@ -224,6 +224,31 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_journey_snapshot(
+        &mut self,
+        name: String,
+        version: String,
+        frame: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_journey(window, cx);
+        if self.state.session.is_none()
+            && let Some(project) = self.state.project.clone()
+        {
+            self.open_session(project, frame, window, cx);
+        }
+        self.open_snapshot(
+            crate::centre::Snapshot {
+                name,
+                version,
+                binding: None,
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Leaves the page for one of the project's conversations.
     fn open_journey_conversation(
         &mut self,
@@ -985,8 +1010,25 @@ impl Workspace {
                 }
                 for (index, input) in found.source.inputs.iter().enumerate() {
                     let path = found.input_paths.get(index).cloned().flatten();
-                    let name: AnyElement = match path {
-                        Some(path) => Button::new(("journey-input", index))
+                    let saved = found.input_snapshots.get(index).cloned().flatten();
+                    let title = input.title.clone();
+                    let name: AnyElement = match (saved, path) {
+                        (Some((version, frame)), _) => Button::new(("journey-input", index))
+                            .label(title.clone())
+                            .xsmall()
+                            .ghost()
+                            .tooltip(tr("Snapshot"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_journey_snapshot(
+                                    title.clone(),
+                                    version.clone(),
+                                    frame.clone(),
+                                    window,
+                                    cx,
+                                )
+                            }))
+                            .into_any_element(),
+                        (_, Some(path)) => Button::new(("journey-input", index))
                             .label(input.title.clone())
                             .xsmall()
                             .ghost()
@@ -995,7 +1037,7 @@ impl Workspace {
                                 this.open_journey_file(path.clone(), window, cx)
                             }))
                             .into_any_element(),
-                        None => div()
+                        _ => div()
                             .text_xs()
                             .truncate()
                             .child(input.title.clone())
@@ -1030,19 +1072,30 @@ impl Workspace {
                     );
                 }
                 let path = found.path.clone().filter(|_| !output.source_discarded);
+                let saved = found.snapshot.clone().filter(|_| !output.source_discarded);
+                let available = saved.is_some() || path.is_some();
+                let title = output.title.clone();
                 panel = panel.child(
                     Button::new("journey-open-output")
                         .icon(glyph("external-link"))
-                        .label(if path.is_some() {
+                        .label(if available {
                             tr("Open output")
                         } else {
                             tr("Source unavailable")
                         })
                         .xsmall()
                         .ghost()
-                        .disabled(path.is_none())
+                        .disabled(!available)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(path) = path.clone() {
+                            if let Some((version, frame)) = saved.clone() {
+                                this.open_journey_snapshot(
+                                    title.clone(),
+                                    version,
+                                    frame,
+                                    window,
+                                    cx,
+                                )
+                            } else if let Some(path) = path.clone() {
                                 this.open_journey_file(path, window, cx)
                             }
                         })),

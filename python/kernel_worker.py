@@ -561,6 +561,19 @@ def _execute_script(code: str, source_name: str, namespace: dict) -> None:
             namespace["__file__"] = previous_file
 
 
+def _installed_packages():
+    """Installed versions in this interpreter, respecting sys.path precedence."""
+    from importlib.metadata import distributions
+
+    packages = {}
+    for distribution in distributions():
+        metadata = distribution.metadata
+        name, version = metadata.get("Name"), metadata.get("Version")
+        if name and version:
+            packages.setdefault(name, version)
+    return packages
+
+
 def main():
     import threading
 
@@ -775,6 +788,12 @@ def main():
                 resp["files_written_base"] = _WRITE_OBSERVER.report_base
         if plots:
             resp["plots"] = plots
+        if req.get("collect_packages") is True:
+            try:
+                resp["packages"] = _installed_packages()
+            except Exception:
+                # An unreadable distribution must not lose the cell's result.
+                pass
         with protocol_lock:
             protocol_out.write(json.dumps(resp) + "\n")
             protocol_out.flush()

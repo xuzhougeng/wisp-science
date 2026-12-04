@@ -806,7 +806,7 @@ impl Workspace {
             let mut import = Self::menu_item(
                 "import-conversations",
                 "conversation-import",
-                tr("Import from Codex or Claude Code"),
+                tr("Import conversations"),
                 cx,
             );
             import = if disabled {

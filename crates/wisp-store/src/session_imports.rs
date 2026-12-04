@@ -20,7 +20,112 @@ pub struct RecoveredWorkspaceSession {
     pub updated_at: i64,
 }
 
+/// History and origin of a single exported conversation.
+pub struct SessionArchiveHistory<'a> {
+    pub source_session_id: &'a str,
+    pub source_path: &'a str,
+    pub messages: &'a [Message],
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub fn project_import_key(project: &str, source: &str) -> String {
+    format!("project:{}:{project}:{source}", project.len())
+}
+
 impl Store {
+    /// Preserve message identities on a fast-forward. The folder, frame, new
+    /// messages and source mapping all commit together, including on a retry.
+    pub async fn import_session_history(
+        &self,
+        project: &str,
+        model: &str,
+        archive: &SessionArchiveHistory<'_>,
+    ) -> Result<(String, &'static str)> {
+        if let Some(store) = self.route_project(project).await? {
+            return Box::pin(store.import_session_history(project, model, archive)).await;
+        }
+        anyhow::ensure!(!archive.messages.is_empty(), "The archive has no messages");
+        let key = project_import_key(project, archive.source_session_id);
+        let mut tx = self.begin_write().await?;
+        let existing: Option<(String, i64)> = sqlx::query_as(
+            "SELECT f.id,f.head_epoch FROM frames f JOIN session_imports i ON i.frame_id=f.id \
+             WHERE f.project_id=? AND i.source_session_id IN (?,?) \
+             ORDER BY (i.source_session_id=?) DESC LIMIT 1",
+        )
+        .bind(project)
+        .bind(&key)
+        .bind(archive.source_session_id)
+        .bind(&key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let now = chrono::Utc::now().timestamp();
+        let (id, kept, mut sequence, status) = if let Some((frame, epoch)) = existing {
+            let rows =
+                sqlx::query("SELECT * FROM messages WHERE frame_id=? AND epoch=? ORDER BY seq")
+                    .bind(&frame)
+                    .bind(epoch)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            if rows.len() >= archive.messages.len() {
+                return Ok((frame, "skipped"));
+            }
+            anyhow::ensure!(
+                epoch == 0,
+                "This conversation's context changed after import"
+            );
+            let mut last = 0;
+            for (row, incoming) in rows.iter().zip(archive.messages) {
+                let (seq, saved) = super::sessions::message_from_row(row)?;
+                anyhow::ensure!(
+                    serde_json::to_vec(&saved)? == serde_json::to_vec(incoming)?,
+                    "The archive and this conversation have different histories. Local messages were kept."
+                );
+                last = seq;
+            }
+            (frame, rows.len(), last, "updated")
+        } else {
+            let folder: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM folders WHERE project_id=? AND name='imported' COLLATE NOCASE LIMIT 1"
+            ).bind(project).fetch_optional(&mut *tx).await?;
+            let folder = match folder {
+                Some(id) => id,
+                None => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    sqlx::query("INSERT INTO folders(id,project_id,name,created_at,updated_at) VALUES(?,?,'imported',?,?)")
+                        .bind(&id).bind(project).bind(now).bind(now).execute(&mut *tx).await?;
+                    id
+                }
+            };
+            let frame = uuid::Uuid::new_v4().to_string();
+            sqlx::query("INSERT INTO frames(id,parent_frame_id,root_frame_id,agent_name,status,project_id,folder_id,model,input_tokens,output_tokens,created_at,updated_at) VALUES(?,?,?,'OPERON','running',?,?,?,0,0,?,?)")
+                .bind(&frame).bind(&frame).bind(&frame).bind(project).bind(folder).bind(model)
+                .bind(archive.created_at).bind(archive.updated_at).execute(&mut *tx).await?;
+            (frame, 0, 0, "imported")
+        };
+        for message in &archive.messages[kept..] {
+            sequence += 1;
+            super::sessions::insert_message_row(&mut *tx, &id, sequence, message).await?;
+        }
+        if status == "updated" {
+            sqlx::query("UPDATE frames SET created_at=?,updated_at=? WHERE id=?")
+                .bind(archive.created_at)
+                .bind(archive.updated_at)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let mapping = sqlx::query("INSERT INTO session_imports(source_session_id,frame_id,source_path,created_at,updated_at) VALUES(?,?,?,?,?) \
+                     ON CONFLICT(source_session_id) DO UPDATE SET source_path=excluded.source_path,updated_at=excluded.updated_at WHERE session_imports.frame_id=excluded.frame_id")
+            .bind(key).bind(&id).bind(archive.source_path).bind(now).bind(now).execute(&mut *tx).await?;
+        anyhow::ensure!(
+            mapping.rows_affected() == 1,
+            "This archive's source is already mapped to another conversation"
+        );
+        tx.commit().await?;
+        Ok((id, status))
+    }
+
     /// Register an existing workspace and import all recovered conversations
     /// in one transaction. A failed frame/message/provenance insert leaves no
     /// half-created project in the live database.
@@ -195,6 +300,42 @@ impl Store {
 mod tests {
     use super::*;
     use crate::SESSION_IMPORTS_MIGRATION;
+
+    #[tokio::test]
+    async fn an_archive_write_failure_rolls_back_and_retry_imports_once() {
+        let store = Store::open(std::path::Path::new(":memory:")).await.unwrap();
+        store.create_project("p", "Project", "").await.unwrap();
+        let history = SessionArchiveHistory {
+            source_session_id: "s",
+            source_path: "s.zip",
+            messages: &[Message::user("sample")],
+            created_at: 1,
+            updated_at: 1,
+        };
+        sqlx::query("CREATE TRIGGER unavailable_mapping BEFORE INSERT ON session_imports BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+            .execute(&store.pool).await.unwrap();
+        assert!(store
+            .import_session_history("p", "m", &history)
+            .await
+            .is_err());
+        assert!(store.list_folders("p").await.unwrap().is_empty());
+        assert!(store.list_project_frame_ids("p").await.unwrap().is_empty());
+        sqlx::query("DROP TRIGGER unavailable_mapping")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let (first, second) = tokio::join!(
+            store.import_session_history("p", "m", &history),
+            store.import_session_history("p", "m", &history)
+        );
+        let ((a, first), (b, second)) = (first.unwrap(), second.unwrap());
+        assert_eq!(a, b);
+        assert!(matches!(
+            (first, second),
+            ("imported", "skipped") | ("skipped", "imported")
+        ));
+        assert_eq!(store.list_project_frame_ids("p").await.unwrap(), [a]);
+    }
 
     async fn store_with_frame() -> (Store, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(

@@ -191,7 +191,7 @@ fn snapshot_item(item: crate::UiItem) -> dto::Item {
         Vec::new()
     };
     dto::Item {
-        resources: item.resources.into_iter().map(Into::into).collect(),
+        resources: item.resources,
         proposal: (item.role == "plan")
             .then(|| dto::PlanProposal::from_text(&item.text))
             .flatten(),

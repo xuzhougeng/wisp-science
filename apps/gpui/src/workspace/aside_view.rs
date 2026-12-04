@@ -36,9 +36,22 @@ impl Workspace {
     /// next side question and opens the tab, as the WebView's "Quote in
     /// side chat" does with a selection. With nothing selected it says so.
     pub(super) fn quote_selection_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.files.preview_path.clone() else {
+        let Some((path, text)) = self.selected_file_passage(window, cx) else {
             return;
         };
+        if let Some(quote) = aside::Quote::of_selection(&path, &text) {
+            self.aside_quotes.push(quote);
+            self.open_aside(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn selected_file_passage(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, String)> {
+        let path = self.files.preview_path.clone()?;
         // UTF-16 offsets, as the input gives them.
         let selected = self.file_view.update(cx, |input, cx| {
             let range = input.selected_text_range(false, window, cx)?.range;
@@ -47,15 +60,40 @@ impl Workspace {
             }
             input.text_for_range(range, &mut None, window, cx)
         });
-        match selected.and_then(|text| aside::Quote::of_selection(&path, &text)) {
-            Some(quote) => {
-                self.file_notice = None;
-                self.aside_quotes.push(quote);
-                self.open_aside(window, cx);
-            }
-            None => self.file_notice = Some(tr("Select a passage of the text first.").into()),
+        if let Some(text) = selected.filter(|s| !s.trim().is_empty()) {
+            self.file_notice = None;
+            return Some((path, text));
         }
+        self.file_notice = Some(tr("Select a passage of the text first.").into());
         cx.notify();
+        None
+    }
+
+    pub(super) fn quote_file_into_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only().is_some() || self.state.session.is_none() {
+            return;
+        }
+        let Some((path, text)) = self.selected_file_passage(window, cx) else {
+            return;
+        };
+        let draft =
+            crate::compose::with_file_passage(&self.composer.read(cx).value(), &path, &text);
+        self.state.save_draft(draft.clone());
+        self.keep_conversation_beside(window, cx);
+        self.fill_composer(draft, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn save_file_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, session)) = self.state.project.clone().zip(self.state.session.clone())
+        else {
+            return;
+        };
+        let Some((path, text)) = self.selected_file_passage(window, cx) else {
+            return;
+        };
+        let reply = self.backend.star_file_passage(project, session, path, text);
+        self.change_favorites(reply, |_, _, _, _| {}, window, cx);
     }
 
     /// Asks what is in the question field about the open conversation,
@@ -72,23 +110,28 @@ impl Workspace {
         let Some(earlier) = thread.ask(&question) else {
             return;
         };
+        let agent = thread.agent.clone();
+        let generation = thread.generation;
         self.aside_quotes.clear();
         self.aside_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        let reply = match self.aside_run.clone() {
-            Some((run, _)) => {
-                self.backend
-                    .ask_aside_about_run(project, session.clone(), run, earlier, question)
-            }
-            None => self
-                .backend
-                .ask_aside(project, session.clone(), earlier, question),
-        };
+        let reply = self.backend.ask_aside(
+            project,
+            session.clone(),
+            self.aside_run.as_ref().map(|(run, _)| run.clone()),
+            agent,
+            earlier,
+            question,
+        );
         cx.spawn_in(window, async move |this, cx| {
             let answer = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
                 // Filed with its own conversation, whichever is open now.
-                if let Some(thread) = this.asides.get_mut(&session) {
+                if let Some(thread) = this
+                    .asides
+                    .get_mut(&session)
+                    .filter(|thread| thread.generation == generation && thread.asking.is_some())
+                {
                     thread.answered_with(answer);
                 }
                 cx.notify();
@@ -104,6 +147,40 @@ impl Workspace {
         let session = self.state.session.clone();
         let thread = session.as_ref().and_then(|id| self.asides.get(id));
         let asking = thread.is_some_and(|thread| thread.asking.is_some());
+        let selected = thread.and_then(|thread| thread.agent.as_deref());
+        let agents = self.acp_agents.as_deref().unwrap_or_default();
+        let mut responders = div().h_flex().flex_wrap().gap_1();
+        if let Some(frame) = &session
+            && (!agents.is_empty() || selected.is_some())
+        {
+            let choices = std::iter::once((None, tr("This conversation's model").to_owned()))
+                .chain(
+                    agents
+                        .iter()
+                        .map(|row| (Some(row.agent.id.clone()), row.agent.label.clone())),
+                );
+            for (index, (id, label)) in choices.enumerate() {
+                let frame = frame.clone();
+                responders = responders.child(
+                    surfaces::choice_chip(
+                        ("aside-responder", index),
+                        selected == id.as_deref(),
+                        cx,
+                    )
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.asides.entry(frame.clone()).or_default().agent = id.clone();
+                        cx.notify();
+                    })),
+                );
+            }
+            if selected.is_some_and(|id| !agents.iter().any(|row| row.agent.id == id)) {
+                responders = responders.child(surfaces::panel_note(
+                    tr("The selected ACP agent is no longer available."),
+                    cx,
+                ));
+            }
+        }
         // Before anything is asked the hint is what the tab has to say.
         let hint = aside::hint(session.is_some());
         let mut list = div()
@@ -279,6 +356,9 @@ impl Workspace {
                 .border_color(border)
                 .children(about)
                 .children(quotes)
+                .when(!agents.is_empty() || selected.is_some(), |v| {
+                    v.child(responders)
+                })
                 .child(super::surfaces::input(&self.aside_input, cx).small())
                 .child(actions),
         )

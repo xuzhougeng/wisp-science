@@ -31,12 +31,23 @@ pub const SPLIT_MIN: f32 = CHAT_MIN + DIVIDER + DOCUMENT_MIN;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     pub path: String,
+    pub snapshot: Option<Snapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub name: String,
+    pub version: String,
+    /// Sequence and resource link id for a snapshot opened from an answer.
+    pub binding: Option<(i64, String)>,
 }
 
 impl Document {
     /// What its tab says: the file's name.
     pub fn name(&self) -> &str {
-        crate::files::file_name(&self.path)
+        self.snapshot
+            .as_ref()
+            .map_or_else(|| crate::files::file_name(&self.path), |s| s.name.as_str())
     }
 }
 
@@ -64,9 +75,27 @@ impl Documents {
         if !self.tabs.iter().any(|tab| tab.path == path) {
             self.tabs.push(Document {
                 path: path.to_owned(),
+                snapshot: None,
             });
         }
         self.shown = Some(path.to_owned());
+    }
+
+    pub fn open_snapshot(&mut self, snapshot: Snapshot) {
+        // NUL cannot occur in a project path on any supported platform.
+        let key = format!("\0snapshot:{}", snapshot.version);
+        self.open(&key);
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == key) {
+            tab.snapshot = Some(snapshot);
+        }
+    }
+
+    pub fn shown_snapshot(&self) -> Option<&Snapshot> {
+        self.tabs
+            .iter()
+            .find(|tab| Some(tab.path.as_str()) == self.shown())?
+            .snapshot
+            .as_ref()
     }
 
     /// Shows the document at `path` when it has a tab, or the conversation
@@ -204,6 +233,26 @@ pub fn split_widths(width: f32, chat_width: Option<f32>) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_snapshots_of_one_path_have_independent_immutable_tabs() {
+        let mut docs = Documents::default();
+        docs.open("figures/plot.png");
+        for version in ["first", "second"] {
+            docs.open_snapshot(Snapshot {
+                name: "plot.png".into(),
+                version: version.into(),
+                binding: None,
+            });
+        }
+        docs.renamed("figures", "updated");
+        assert_eq!(docs.tabs().len(), 3);
+        assert_eq!(docs.tabs()[0].path, "updated/plot.png");
+        assert_eq!(docs.shown_snapshot().unwrap().version, "second");
+        let first = docs.tabs()[1].path.clone();
+        assert!(docs.show(Some(&first)));
+        assert_eq!(docs.shown_snapshot().unwrap().version, "first");
+    }
 
     fn paths(documents: &Documents) -> Vec<&str> {
         documents

@@ -5,7 +5,7 @@
 use crate::i18n::{fill, tr};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Sizable, StyledExt,
+    ActiveTheme, Disableable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
 };
 use wisp_server::desktop::DelegatedBatch;
@@ -14,6 +14,179 @@ use super::{Workspace, chip, shell::icon_button, surfaces, tone_color};
 use crate::{agents, backend::receive, layers::Layer, panel::PanelTab, present::Tone};
 
 impl Workspace {
+    pub(super) fn load_swarm(
+        &mut self,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        let reply = self.backend.swarm_progress(project, session, restore);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(progress)) = receive(reply).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.state.current(&selection) || this.swarm.as_ref() == Some(&progress) {
+                    return;
+                }
+                match &mut this.swarm {
+                    Some(current) => current.merge(progress),
+                    None => this.swarm = Some(progress),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn retry_reader(
+        &mut self,
+        batch: String,
+        task: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        if self.read_only().is_some()
+            || !agents::begin_reader_retry(&mut self.reader_retries, &session, &mut self.error)
+        {
+            return;
+        }
+        self.dismissed_swarms.remove(&session);
+        let reply = self
+            .backend
+            .retry_reader_tasks(project, session.clone(), batch, task);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reader_retries.remove(&session);
+                if this.state.current(&selection) {
+                    if let Err(error) = result {
+                        this.error = Some(error);
+                    }
+                    this.load_swarm(true, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reader_action(
+        &self,
+        progress: &wisp_dto::SwarmProgress,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let session = self.state.session.as_ref()?;
+        let action = agents::reader_action(
+            progress,
+            self.read_only().is_none(),
+            self.state.snapshot.as_ref().is_some_and(|s| s.running),
+        )?;
+        let batch = progress.id.clone();
+        if action == agents::ReaderAction::Stop {
+            let project = self.state.project.clone()?;
+            let session = session.clone();
+            return Some(
+                Button::new(id)
+                    .xsmall()
+                    .ghost()
+                    .label(tr("Stop Reader"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let reply = this.backend.cancel_reader_retry(
+                            project.clone(),
+                            session.clone(),
+                            batch.clone(),
+                        );
+                        let selection = this.state.selection();
+                        cx.spawn_in(window, async move |this, cx| {
+                            let result = receive(reply).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.state.current(&selection) {
+                                    if let Err(error) = result {
+                                        this.error = Some(error);
+                                    }
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    })),
+            );
+        }
+        Some(
+            Button::new(id)
+                .xsmall()
+                .outline()
+                .label(tr("Retry failed parts"))
+                .disabled(self.reader_retries.contains(session))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.retry_reader(batch.clone(), None, window, cx)
+                })),
+        )
+    }
+
+    pub(super) fn render_swarm_dock(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let session = self.state.session.as_ref()?;
+        let progress = self.swarm.as_ref()?;
+        if !agents::swarm_dock_visible(progress, self.dismissed_swarms.get(session)) {
+            return None;
+        }
+        let (phase, tone) = agents::swarm_phase(progress.phase);
+        let heading = if progress.source == "reader" {
+            tr("Reader")
+        } else {
+            tr("Parallel work")
+        };
+        let mut dock = surfaces::bar("swarm-dock", cx)
+            .h_flex()
+            .gap_2()
+            .child(heading)
+            .child(surfaces::status(phase, tone, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .truncate()
+                    .child(agents::swarm_line(progress)),
+            )
+            .child(
+                Button::new("swarm-details")
+                    .label(tr("Agents"))
+                    .ghost()
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_panel_tab(PanelTab::Agents, window, cx)
+                    })),
+            );
+        dock = dock.children(self.reader_action(progress, "swarm-dock-retry", cx));
+        if progress.phase.terminal() {
+            let session = session.clone();
+            let id = progress.id.clone();
+            dock = dock.child(
+                icon_button("swarm-hide", "close", "Hide finished progress").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dismissed_swarms.insert(session.clone(), id.clone());
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        Some(dock)
+    }
+
     /// Whether the Agents tab is showing.
     pub(super) fn agents_visible(&self) -> bool {
         self.layers.contains(Layer::FilesPanel) && self.panel_tab == PanelTab::Agents
@@ -45,16 +218,13 @@ impl Workspace {
         };
         self.batches_request += 1;
         let request = self.batches_request;
-        let swarm = self.backend.swarm_progress(session.clone());
         let reply = self.backend.delegated_batches(project, session.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
-            let swarm = receive(swarm).await.ok().flatten();
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.state.current(&selection) || this.batches_request != request {
                     return;
                 }
-                this.swarm = swarm;
                 // A batch that cannot be read is left out, not an error of
                 // the conversation's.
                 this.batches = result.unwrap_or_default();
@@ -63,13 +233,7 @@ impl Workspace {
                 this.place_agent_cards();
                 // A batch may run on after the turn: look again while one
                 // does and the tab or a card in the transcript shows it.
-                let swarming = this
-                    .swarm
-                    .as_ref()
-                    .is_some_and(|swarm| !swarm.phase.terminal());
-                if this.agents_wanted()
-                    && (swarming || this.batches.iter().any(DelegatedBatch::running))
-                {
+                if this.agents_wanted() && this.batches.iter().any(DelegatedBatch::running) {
                     cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor()
                             .timer(std::time::Duration::from_secs(2))
@@ -289,7 +453,17 @@ impl Workspace {
                     .text_color(muted)
                     .child(agents::swarm_line(progress)),
             );
-        for task in progress.tasks.iter().take(50) {
+        card = card.children(self.reader_action(progress, "swarm-panel-retry", cx));
+        let can_retry_batch = agents::reader_action(
+            progress,
+            self.read_only().is_none(),
+            self.state.snapshot.as_ref().is_some_and(|s| s.running),
+        ) == Some(agents::ReaderAction::Retry);
+        for (index, task) in progress.tasks.iter().enumerate() {
+            let can_retry = can_retry_batch && task.status == wisp_dto::SwarmTaskStatus::Failed;
+            if index >= 50 && !can_retry {
+                continue;
+            }
             let (status, tone) = agents::swarm_task(task.status);
             card = card.child(
                 div()
@@ -303,7 +477,25 @@ impl Workspace {
                             .truncate()
                             .text_xs()
                             .child(task.title.clone()),
-                    ),
+                    )
+                    .when(can_retry, |row| {
+                        let (batch, id) = (progress.id.clone(), task.id.clone());
+                        row.child(
+                            Button::new(("reader-task-retry", index))
+                                .xsmall()
+                                .ghost()
+                                .label(tr("Retry"))
+                                .disabled(
+                                    self.state
+                                        .session
+                                        .as_ref()
+                                        .is_some_and(|id| self.reader_retries.contains(id)),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.retry_reader(batch.clone(), Some(id.clone()), window, cx)
+                                })),
+                        )
+                    }),
             );
         }
         if !progress.summary.is_empty() {

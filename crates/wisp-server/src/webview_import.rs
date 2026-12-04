@@ -112,7 +112,7 @@ pub enum WebViewHold {
     Activity,
     /// One of its tasks is bound to skills.
     Skills,
-    /// One of its tasks runs on a model of its own.
+    /// A task's named model was not available to this import.
     NamedModel,
     /// One of its tasks is done by an ACP or other outside agent.
     Executor,
@@ -903,6 +903,7 @@ struct WebViewBudget {
 fn workflow_of(
     template: WebViewTemplate,
     experts: &HashSet<String>,
+    profiles: &HashSet<String>,
 ) -> std::result::Result<Workflow, WebViewHold> {
     let proposal = template.proposal;
     let tasks = &proposal.tasks;
@@ -916,7 +917,7 @@ fn workflow_of(
         if task
             .model_id
             .as_deref()
-            .is_some_and(|model| !model.trim().is_empty())
+            .is_some_and(|model| !model.trim().is_empty() && !profiles.contains(model.trim()))
         {
             return Err(WebViewHold::NamedModel);
         }
@@ -998,7 +999,19 @@ fn workflow_of(
                         .map(str::trim)
                         .filter(|expert| !expert.is_empty())
                         .map(str::to_owned),
-                    model: task.model_tier,
+                    model: task.model_tier.filter(|_| {
+                        task.model_id
+                            .as_deref()
+                            .unwrap_or_default()
+                            .trim()
+                            .is_empty()
+                    }),
+                    profile_id: task
+                        .model_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
                     output_schema: task.output_schema.clone(),
                     isolated: task.isolated,
                     max_tokens: task.budget.as_ref().and_then(|budget| budget.max_tokens),
@@ -1028,6 +1041,7 @@ fn plan_workflows(
     raw: Option<&String>,
     here: &[Workflow],
     experts: &HashSet<String>,
+    profiles: &HashSet<String>,
 ) -> Planned<Workflow> {
     let mut plan = Planned::new("workflows");
     let ids: HashSet<&str> = here.iter().map(|workflow| workflow.id.as_str()).collect();
@@ -1045,7 +1059,7 @@ fn plan_workflows(
         if template.builtin || BUILT_IN_WORKFLOWS.contains(&template.id.trim()) {
             continue;
         }
-        let workflow = match workflow_of(template, experts) {
+        let workflow = match workflow_of(template, experts, profiles) {
             Ok(workflow) => workflow,
             Err(why) => {
                 plan.hold(name, why);
@@ -1242,6 +1256,7 @@ impl Server {
         &self,
         values: &HashMap<String, String>,
         settings: &[String],
+        profiles: &HashSet<String>,
         library: &Path,
     ) -> Result<Vec<WebViewGroup>> {
         let store = &self.0.store;
@@ -1270,7 +1285,7 @@ impl Server {
             if settings.iter().any(|group| group == "experts") {
                 experts.extend(webview_experts(values));
             }
-            let plan = plan_workflows(values.get(WEBVIEW_WORKFLOWS), &here, &experts);
+            let plan = plan_workflows(values.get(WEBVIEW_WORKFLOWS), &here, &experts, profiles);
             workflows.extend(plan.items.iter().map(|(_, workflow)| workflow.id.clone()));
             if !plan.is_empty() {
                 groups.push(plan.shown());
@@ -1367,7 +1382,14 @@ impl Server {
         if picked("workflows") && store.get_setting(crate::workflows::KEY).await?.is_none() {
             let mut here = crate::workflows::list(store).await;
             let experts = self.expert_ids().await;
-            let plan = plan_workflows(values.get(WEBVIEW_WORKFLOWS), &here, &experts);
+            let profiles = self
+                .model_settings()
+                .await?
+                .profiles
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            let plan = plan_workflows(values.get(WEBVIEW_WORKFLOWS), &here, &experts, &profiles);
             if !plan.is_empty() {
                 let shown = plan.shown();
                 if !plan.items.is_empty() {
@@ -1451,6 +1473,8 @@ impl Server {
             .into_iter()
             .map(|profile| profile.id)
             .collect();
+        let mut available_profiles = here.clone();
+        available_profiles.extend(profiles.iter().map(|profile| profile.id.clone()));
         let models = profiles
             .into_iter()
             .map(|profile| WebViewModel {
@@ -1473,7 +1497,12 @@ impl Server {
             .collect();
         let settings = offered(&self.0.store, &values).await?;
         let groups = self
-            .webview_lists(&values, &settings, &database.with_file_name(LIBRARY))
+            .webview_lists(
+                &values,
+                &settings,
+                &available_profiles,
+                &database.with_file_name(LIBRARY),
+            )
             .await?;
         Ok(WebViewData {
             projects,
@@ -1510,75 +1539,18 @@ impl Server {
             !self.0.shutting_down.load(Ordering::Relaxed),
             "Host is shutting down"
         );
-        let data = &self.0.config.data;
-        let scratch = data.join(SCRATCH);
-        // What an earlier import could not remove goes first.
-        let _ = std::fs::remove_dir_all(&scratch);
-        std::fs::create_dir_all(&scratch)?;
-        let copy = scratch.join("wisp.sqlite");
-        let pool = read_only(database).await?;
-        let copied = sqlx::query("VACUUM INTO ?")
-            .bind(copy.to_string_lossy().as_ref())
-            .execute(&pool)
+        let (done, values, (profiles, active)) = if ids.is_empty() {
+            let pool = read_only(database).await?;
+            let lists = async {
+                anyhow::Ok((setting_values(&pool).await?, webview_profiles(&pool).await?))
+            }
             .await;
-        pool.close().await;
-        copied.context("Cannot copy the WebView's database")?;
-
-        // The copy forgets where projects keep their own databases, so
-        // nothing read from it reaches into their folders.
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(&copy))
-            .await?;
-        let listed = async {
-            let found = projects(&pool).await?;
-            if has_table(&pool, "project_locations").await? {
-                sqlx::query("DELETE FROM project_locations")
-                    .execute(&pool)
-                    .await?;
-            }
-            anyhow::Ok((
-                found,
-                setting_values(&pool).await?,
-                webview_profiles(&pool).await?,
-            ))
-        }
-        .await;
-        let (found, values, (profiles, active)) = match listed {
-            Ok(listed) => listed,
-            Err(error) => {
-                pool.close().await;
-                return Err(error);
-            }
+            pool.close().await;
+            let (values, profiles) = lists?;
+            (Vec::new(), values, profiles)
+        } else {
+            copy_webview_projects(&self.0.store, &self.0.config.data, database, ids).await?
         };
-        let records = match wisp_store::Store::open(&copy).await {
-            Ok(records) => records,
-            Err(error) => {
-                pool.close().await;
-                return Err(error.context("Cannot read the copy of the WebView's database"));
-            }
-        };
-
-        let mut done = Vec::with_capacity(ids.len());
-        for id in ids {
-            let Some(project) = found.iter().find(|project| &project.id == id) else {
-                done.push(WebViewImport {
-                    id: id.clone(),
-                    name: String::new(),
-                    error: Some("The WebView has no such project".into()),
-                });
-                continue;
-            };
-            let result = bring(&self.0.store, &records, &pool, data, &scratch, project).await;
-            done.push(WebViewImport {
-                id: project.id.clone(),
-                name: project.name.clone(),
-                error: result.err().map(|error| format!("{error:#}")),
-            });
-        }
-        pool.close().await;
-        drop(records);
-        let _ = std::fs::remove_dir_all(&scratch);
 
         let offered = offered(&self.0.store, &values).await?;
         let mut brought = Vec::new();
@@ -1594,10 +1566,6 @@ impl Server {
             }
             brought.push((*group).to_owned());
         }
-        let groups = self
-            .bring_lists(&values, settings, &database.with_file_name(LIBRARY))
-            .await?;
-
         let chosen: Vec<_> = profiles
             .iter()
             .filter(|profile| models.contains(&profile.id))
@@ -1621,6 +1589,9 @@ impl Server {
             self.adopt_model_profiles(chosen, Some(active.as_str()))
                 .await?
         };
+        let groups = self
+            .bring_lists(&values, settings, &database.with_file_name(LIBRARY))
+            .await?;
         Ok(WebViewOutcome {
             projects: done,
             models,
@@ -1628,4 +1599,88 @@ impl Server {
             groups,
         })
     }
+}
+
+/// Project imports migrate a private snapshot. A settings-only import reads the
+/// source directly and never copies project conversations into staging.
+async fn copy_webview_projects(
+    store: &wisp_store::Store,
+    data: &Path,
+    database: &Path,
+    ids: &[String],
+) -> Result<(
+    Vec<WebViewImport>,
+    HashMap<String, String>,
+    (Vec<WebViewProfile>, String),
+)> {
+    let scratch = data.join(SCRATCH);
+    // What an earlier import could not remove goes first.
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch)?;
+    let copy = scratch.join("wisp.sqlite");
+    let pool = read_only(database).await?;
+    let copied = sqlx::query("VACUUM INTO ?")
+        .bind(copy.to_string_lossy().as_ref())
+        .execute(&pool)
+        .await;
+    pool.close().await;
+    copied.context("Cannot copy the WebView's database")?;
+
+    // The copy forgets where projects keep their own databases, so
+    // nothing read from it reaches into their folders.
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&copy))
+        .await?;
+    let listed = async {
+        let found = projects(&pool).await?;
+        if has_table(&pool, "project_locations").await? {
+            sqlx::query("DELETE FROM project_locations")
+                .execute(&pool)
+                .await?;
+        }
+        anyhow::Ok((
+            found,
+            setting_values(&pool).await?,
+            webview_profiles(&pool).await?,
+        ))
+    }
+    .await;
+    let (found, values, (profiles, active)) = match listed {
+        Ok(listed) => listed,
+        Err(error) => {
+            pool.close().await;
+            return Err(error);
+        }
+    };
+    let records = match wisp_store::Store::open_snapshot(&copy).await {
+        Ok(records) => records,
+        Err(error) => {
+            pool.close().await;
+            return Err(error.context("Cannot read the copy of the WebView's database"));
+        }
+    };
+
+    let mut done = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some(project) = found.iter().find(|project| &project.id == id) else {
+            done.push(WebViewImport {
+                id: id.clone(),
+                name: String::new(),
+                error: Some("The WebView has no such project".into()),
+            });
+            continue;
+        };
+        let result = bring(store, &records, &pool, data, &scratch, project).await;
+        done.push(WebViewImport {
+            id: project.id.clone(),
+            name: project.name.clone(),
+            error: result.err().map(|error| format!("{error:#}")),
+        });
+    }
+    pool.close().await;
+    records.close_snapshot().await;
+    let _ = std::fs::remove_dir_all(&scratch);
+
+    Ok((done, values, (profiles, active)))
 }

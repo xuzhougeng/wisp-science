@@ -27,6 +27,11 @@ pub struct FileOrigin {
     pub source: String,
     /// Project files the call read, as far as it said.
     pub read: Vec<String>,
+    /// Inputs an earlier cell of this same conversation wrote.
+    pub upstream: Vec<String>,
+    pub cell_index: i64,
+    /// Package inventory attached to this particular call, if recorded.
+    pub environment: Option<wisp_dto::ProvEnv>,
     /// What the call printed, as much as is kept: the WebView's Log of the
     /// file's provenance.
     pub output: String,
@@ -90,6 +95,10 @@ pub(crate) async fn record(
         if record.source.trim().is_empty() && files_written.is_empty() {
             continue;
         }
+        let env_hash = match &record.environment {
+            Some(environment) => Some(store.record_runtime_packages(environment).await?),
+            None => None,
+        };
         store
             .insert_execution_log(&ExecLog {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -104,7 +113,7 @@ pub(crate) async fn record(
                 wall_s: None,
                 files_written,
                 files_read: named(&record.files_read),
-                env_hash: None,
+                env_hash,
             })
             .await?;
         cell += 1;
@@ -118,16 +127,40 @@ pub(crate) async fn find(
     store: &Store,
     frames: &[String],
     path: &str,
+    before: Option<i64>,
 ) -> anyhow::Result<Option<FileOrigin>> {
     for frame in frames {
         // A file a failed call left behind is still that call's doing.
-        if let Some(found) = store.find_provenance_by_path(frame, path).await? {
+        if let Some(found) = store.find_provenance_before(frame, path, before).await? {
+            let environment = match found.env_hash.as_deref() {
+                Some(hash) => store.get_env_snapshot(hash).await?.and_then(|(name, raw)| {
+                    let packages = serde_json::from_str(&raw).ok()?;
+                    Some(wisp_dto::ProvEnv { name, packages })
+                }),
+                None => None,
+            };
+            let mut upstream = Vec::new();
+            if !found.files_read.is_empty() {
+                let written = store
+                    .frame_written_paths_before(frame, Some(found.cell_index))
+                    .await?;
+                upstream.extend(
+                    found
+                        .files_read
+                        .iter()
+                        .filter(|p| written.contains(*p))
+                        .cloned(),
+                );
+            }
             return Ok(Some(FileOrigin {
                 session: frame.clone(),
                 title: store.session_title(frame).await?.unwrap_or_default(),
                 tool: found.tool,
                 language: found.language,
                 source: found.source,
+                upstream,
+                cell_index: found.cell_index,
+                environment,
                 read: found.files_read,
                 output: found.stdout,
             }));

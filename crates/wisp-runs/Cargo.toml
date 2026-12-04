@@ -16,12 +16,14 @@ glob = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 hex = { workspace = true }
+pulldown-cmark = { version = "0.12", default-features = false }
 walkdir = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 wisp-llm = { workspace = true }
 wisp-store = { workspace = true }
@@ -31,3 +33,6 @@ wisp-tools = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 wisp-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"

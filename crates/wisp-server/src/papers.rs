@@ -251,10 +251,12 @@ impl PaperLineage {
 
 /// A result bound at one version when the project has a newer one; the
 /// binding keeps the version it was bound at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaperDrift {
     pub bound: i64,
     pub latest: i64,
+    pub bound_id: String,
+    pub latest_id: String,
 }
 
 /// One result, run or passage a figure, table or claim rests on.
@@ -268,6 +270,7 @@ pub struct PaperSource {
     pub name: String,
     /// Why it was chosen.
     pub purpose: String,
+    pub supported_claim: Option<String>,
     /// The run a clean rerun of a finalized version repeats for this
     /// evidence: the run itself, or the one that made the result.
     pub run: Option<String>,
@@ -277,6 +280,13 @@ pub struct PaperSource {
     pub lineage: PaperLineage,
     /// For a result the project has a newer version of.
     pub drift: Option<PaperDrift>,
+}
+
+/// The outline item that owns a binding and the claim it supports are independent.
+#[derive(Clone, Debug, Default)]
+pub struct PaperEvidenceTarget {
+    pub item: Option<String>,
+    pub supported_claim: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -605,6 +615,7 @@ async fn source(
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| binding.source_kind.as_str().replace('_', " ")),
         purpose: binding.purpose,
+        supported_claim: binding.supported_claim_item_id,
         run,
         selection: PaperSelection::of(binding.selection_state),
         audience: PaperAudience::of(binding.visibility),
@@ -615,6 +626,8 @@ async fn source(
             .map(|found| PaperDrift {
                 bound: found.bound_version_number,
                 latest: found.latest_version_number,
+                bound_id: found.bound_version_id.clone(),
+                latest_id: found.latest_version_id.clone(),
             }),
         id: binding.id,
     })
@@ -917,7 +930,7 @@ pub(crate) async fn bind(
     store: &Store,
     project: &str,
     version: &str,
-    item: &str,
+    target: PaperEvidenceTarget,
     kind: PaperSourceKind,
     source: &str,
     purpose: &str,
@@ -925,14 +938,21 @@ pub(crate) async fn bind(
     audience: PaperAudience,
 ) -> Result<()> {
     draft(store, project, version).await?;
-    ensure!(
-        store
-            .list_publication_items(version)
-            .await?
-            .iter()
-            .any(|found| found.id == item),
-        "That item is not in this version"
-    );
+    let items = store.list_publication_items(version).await?;
+    if let Some(item) = &target.item {
+        ensure!(
+            items.iter().any(|found| &found.id == item),
+            "That item is not in this version"
+        );
+    }
+    if let Some(claim) = &target.supported_claim {
+        ensure!(
+            items
+                .iter()
+                .any(|found| &found.id == claim && found.kind == PublicationItemKind::Claim),
+            "Choose a claim in this version"
+        );
+    }
     let mut source = source.to_owned();
     let source_kind = match kind {
         PaperSourceKind::Result => {
@@ -969,11 +989,11 @@ pub(crate) async fn bind(
         .save_evidence_binding(&EvidenceBindingDraft {
             id: uuid::Uuid::new_v4().to_string(),
             revision_id: version.to_owned(),
-            item_id: Some(item.to_owned()),
+            item_id: target.item,
             source_kind,
             source_id: source,
             purpose: note(purpose)?,
-            supported_claim_item_id: None,
+            supported_claim_item_id: target.supported_claim,
             selection_state: selection.stored(),
             visibility: audience.stored(),
         })

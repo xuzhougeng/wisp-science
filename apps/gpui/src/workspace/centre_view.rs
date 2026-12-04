@@ -50,6 +50,7 @@ impl Workspace {
     /// file's draft.
     pub(super) fn drop_preview(&mut self) {
         self.file_edit = None;
+        self.snapshot_preview = None;
         self.files.close_preview();
         self.file_image = None;
         self.file_document = None;
@@ -107,12 +108,17 @@ impl Workspace {
     /// gives its preview up and goes back to its list; the file it was
     /// previewing, when it is this one, moves over as it is (its zoom, its
     /// edit). Anything else is read.
-    fn show_centre_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_centre_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.centre_document().map(str::to_owned) else {
             return;
         };
         let held = self.files.preview_path.as_deref() == Some(path.as_str());
         self.layers.close(Layer::FilePreview);
+        if let Some(snapshot) = self.shown_snapshot().cloned() {
+            self.drop_preview();
+            self.load_snapshot(snapshot, window, cx);
+            return;
+        }
         if !held {
             self.load_file(path, false, window, cx);
         }
@@ -278,7 +284,11 @@ impl Workspace {
                 document.path.clone(),
                 document.path.clone(),
             );
-            let full = SharedString::from(document.path.clone());
+            let full = SharedString::from(if document.snapshot.is_some() {
+                format!("{} · {}", tr("Snapshot"), document.name())
+            } else {
+                document.path.clone()
+            });
             let mut tab = surfaces::window_tab(
                 ("centre-tab", index),
                 "doc",
@@ -394,6 +404,9 @@ impl Workspace {
         let split = icon_button("centre-split", "split", "Chat beside the document")
             .selected(self.centre.split)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx)));
+        if let Some(snapshot) = self.shown_snapshot() {
+            return self.render_snapshot(snapshot, split.into_any_element(), window, cx);
+        }
         div()
             .v_flex()
             .flex_1()

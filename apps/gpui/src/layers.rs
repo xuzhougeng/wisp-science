@@ -267,6 +267,7 @@ pub enum Layer {
     WorkflowFromSkills,
     /// The SSH hosts a terminal can be opened on, over the terminal dock.
     TerminalHosts,
+    TerminalMenu,
     /// A skill's tags being changed, on the Skills page of Settings.
     SkillTags,
     /// The address of skills on GitHub, on the Skills page of Settings.
@@ -1116,6 +1117,9 @@ mod tests {
         assert!(stack.close(Layer::Settings));
         // The terminal's host menu stands on its own: Escape closes it.
         stack.open(Layer::TerminalHosts);
+        stack.open(Layer::TerminalMenu);
+        assert_eq!(stack.dismiss_top(), Some(Layer::TerminalMenu));
+        assert!(stack.contains(Layer::TerminalHosts));
         assert_eq!(stack.dismiss_top(), Some(Layer::TerminalHosts));
         // A terminal with focus keeps Escape and, off macOS, Ctrl chords;
         // Cmd shortcuts on macOS stay the window's.

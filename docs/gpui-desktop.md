@@ -18,15 +18,17 @@ continue to work.
 
 ## Preview downloads
 
-From the first release after v1.25.0, the
-[release page](https://github.com/xuzhougeng/wisp-science/releases) has one
-archive of this desktop per platform beside the WebView installers:
+Releases since v1.26.0 include GPUI archives alongside the WebView installers.
+The Windows MSI is available from local builds of this branch and is included
+in the release workflow for future tags. See the
+[release page](https://github.com/xuzhougeng/wisp-science/releases).
 
 | Platform | File | Inside |
 | --- | --- | --- |
 | macOS, Apple Silicon | `wisp-science-gpui_<version>_aarch64.app.zip` | `wisp-science-gpui.app` |
 | macOS, Intel | `wisp-science-gpui_<version>_x64.app.zip` | `wisp-science-gpui.app` |
 | Windows, x64 | `wisp-science-gpui_<version>_x64.zip` | a `wisp-science-gpui` folder with `wisp-gpui.exe` and `resources` |
+| Windows, x64, starting with the next release | `wisp-science-gpui_<version>_x64_en-US.msi` | a per-user installer with a Start menu entry and Windows notification identity |
 | Linux, x64 | `wisp-science-gpui_<version>_amd64.tar.gz` | a `wisp-science-gpui` folder with `wisp-gpui` and `resources` |
 
 The names follow the WebView installers' `wisp-science_<version>_<suffix>`
@@ -41,6 +43,13 @@ app carries the same folders in `Contents/Resources`. Linux needs a working
 Vulkan driver and an X11 or Wayland session; the binary is built on Ubuntu
 22.04.
 
+On Windows, open the MSI and choose **Install**. Start **Wisp Science GPUI**
+from the Start menu. A newer MSI upgrades that installation and removes
+retired bundled resources. Windows Settings → Apps → Installed apps removes
+the program and its shortcut. Projects and the GPUI data directory are kept.
+The program lives in `%LOCALAPPDATA%\Wisp Science GPUI`. The portable ZIP
+is also available. It does not register a notification identity.
+
 What to expect:
 
 - It is a preview. The [parity ledger](gpui-parity.md) says what it does not do
@@ -50,17 +59,20 @@ What to expect:
   macOS bundle identifier (`science.wisp-science.gpui`) and its own
   data folder (`wisp-science-gpui`, see below). Bring over on its home page
   copies projects from the WebView desktop.
-- It does not update itself. Its update check opens the release page, where
-  the newer archive is downloaded by hand. The signed updater manifest
-  (`latest.json`) lists WebView builds only.
+- The update check opens the release page for a manual download. Windows
+  users can run a newer GPUI MSI over their current installation. The signed
+  updater manifest (`latest.json`) lists WebView builds only.
 - The macOS app is signed with the same Developer ID as the WebView desktop
-  and notarized; the Windows executable is Authenticode-signed with the same
-  eSigner certificate. The Linux archive is not signed.
-- There is no Linux arm64 archive, no `.dmg`, no Windows installer and no
+  and notarized. Windows releases sign the executable before packaging, then
+  sign the MSI and verify both Authenticode signatures. The Linux archive is unsigned.
+- There is no Linux arm64 archive, no `.dmg` and no
   `.deb` or AppImage yet.
 
 The archives are built by `.github/workflows/release-gpui.yml` (GPUI
-Release) with `scripts/package_gpui.py`. Like the other platform workflows it
+Release) with `scripts/package_gpui.py`. On Windows the job also runs
+`python scripts/gpui_windows_msi.py --repo . --out dist` on the staged files.
+This requires WiX 3.14. Pass `--wix-bin` to use a local WiX installation.
+Like the other platform workflows it
 runs on the release tag, waits for the GitHub release and only attaches files.
 To rebuild one tag, dispatch it from `main`; `publish=false` is a dry run that
 still signs and keeps the archives as workflow artifacts:
@@ -87,6 +99,143 @@ python3 scripts/package_gpui.py archive --os macos --arch aarch64 --out dist
 `--os` is `macos`, `windows` or `linux` and `--arch` is `aarch64` or `x64`;
 they name the layout and the file, the executable is whatever `--binary`
 points at. A local package is unsigned.
+
+## Windows long-conversation measurements
+
+On 2026-12-04 the same Windows release executable loaded two temporary
+projects in succession, first 2,000 messages and then 200. Each conversation
+was fully loaded and visible before timing began. The questions contain Chinese
+text and the answers contain Markdown tables. Each measurement starts when
+the benchmark dispatches the action and ends at a canvas paint callback in
+the GPUI window. Physical keyboard input, monitor presentation and live model
+latency are outside that interval.
+
+| Operation | 200 messages, median | 200 messages, p95 | 2,000 messages, median | 2,000 messages, p95 |
+| --- | ---: | ---: | ---: | ---: |
+| IME composition and commit | 9.86 ms | 18.72 ms | 9.48 ms | 19.87 ms |
+| Scroll to a message | 11.75 ms | 20.28 ms | 12.60 ms | 21.94 ms |
+| Simulated streaming answer plus IME | 11.29 ms | 19.02 ms | 10.75 ms | 19.49 ms |
+| Win32 mouse wheel | 10.05 ms | 18.61 ms | 10.19 ms | 18.05 ms |
+
+Every row has 80 samples per project, all with the window active. Both
+scroll operations moved the list on all 80 attempts at each size. The IME
+events enter through the native text input interface. Wheel events are posted
+as `WM_MOUSEWHEEL` to the window at the transcript. Applying a simulated
+streaming update took 0.06 ms at p95 for 200 messages and 0.09 ms for 2,000
+(20 updates each). The JSON also reports dispatch-to-root-render and
+root-render-to-marker times. Each percentile is calculated independently.
+Adding the two stage percentiles does not give the end-to-end p95.
+
+The machine ran Windows 11 Pro build 26200 on an Intel Core i9-13900K
+(32 logical processors). The window measured 1180 × 780 logical pixels at
+150% scale. Windows enumerated an RTX 4090 and several DisplayLink or virtual
+adapters. The benchmark did not identify the active display adapter. The
+largest p95 increase across the two sizes was 1.66 ms for scrolling to a
+message. This was one run per size, with synthetic input and no WebView run
+on the same machine.
+
+The initial debug fixture left Settings covering the chat, with a 0 × 0
+transcript viewport and 0/80 wheel events moving the list. Its results were
+discarded. The corrected fixture dismisses first-run screens, checks the
+viewport and excludes stationary scroll samples. A separate corrected debug
+run at 2,000 messages gave 237–242 ms p95 across the four operations.
+
+To reproduce in PowerShell from the repository root, build once and run both
+sizes with separate, new data and workspace paths.
+
+```powershell
+cargo build --release --locked --manifest-path apps/gpui/Cargo.toml --features window-benchmark
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+$exe = (Resolve-Path 'apps/gpui/target/release/wisp-gpui.exe').Path
+foreach ($size in @('long', 'short')) {
+    $fixture = Join-Path ([IO.Path]::GetTempPath()) ("wisp-$size-" + [guid]::NewGuid())
+    $env:WISP_GPUI_DATA = Join-Path $fixture 'data'
+    $env:WISP_GPUI_WORKSPACE = Join-Path $fixture 'workspace'
+    $options = @('--measure-long-chat')
+    if ($size -eq 'short') { $options += '--short-control' }
+    & $exe @options | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Benchmark failed' }
+    Get-Content (Join-Path $env:WISP_GPUI_DATA 'window-benchmark.json')
+}
+```
+
+## Project history and document review
+
+The conversation agent can register decisions, data assets and papers and link
+them to runs or artifacts through the shared research graph tool. Its writes
+use the current mainline or exploration scope. Use **Set as paper evidence**
+on a Run card, a run in the Runs tab, or a file under Artifacts. Choose
+**Use here** on a paper item or **Keep with this version** for evidence
+that applies to the whole draft. The form can independently record the
+claim it supports. A bound result with newer content shows both version IDs.
+
+With a Magpie connection, the conversation's effort menu offers the levels
+advertised for the connected model. **Default** uses the gateway's default.
+
+In **Settings → Conversation → Reader model**, choose the profile that reads
+`#project` and `#conversation` sources. The selection uses the same specialist
+record as the WebView desktop. With no saved Reader profile, GPUI uses the
+conversation model. A connected Magpie gateway still handles the requests.
+A progress card above the composer shows Reader and parallel task counts. Choose **Agents** on the card to see individual tasks. A finished card can be hidden for this window. Its details remain in Agents.
+After reopening the app, the tab restores the most recent saved state. An interrupted
+read appears paused. Choose **Retry failed parts** above the composer or in
+Agents to reread the failed chunks. Each failed task also has its own **Retry**
+button. Its successful excerpts join the next message in that conversation,
+including after a restart. **Stop Reader** cancels a manual retry. For old
+records without chunk numbers, or when the number of chunks has changed, the
+Reader rereads the selected source conversation.
+
+A Windows acceptance run on 2026-12-04 reopened a saved partial batch in a
+temporary project. After the source conversation became available, **Retry
+failed parts** completed the one failed item. A local model fixture recorded
+the source text in the Reader request and the recovered excerpt in the next
+chat request. The reply appeared in the native transcript.
+
+Use **Copy table** above a Markdown table to paste its header and cells into
+a spreadsheet as tab-separated text.
+
+Saved chat excerpts are marked in the rendered transcript when a conversation
+reopens. In **Highlights**, use **Show in conversation** to reveal the first
+message containing the selected words. It includes earlier pages and handles
+text spanning Markdown formatting and table cells. A long question expands.
+New excerpts from a local file have **Open source file**. The library keeps
+their text if the original file changes or is removed. Older file excerpts
+saved without a source path still appear as text.
+
+In **Files**, choose a checked SSH host and enter a folder path. Press Enter or the arrow to open it. An empty path or `~` opens the remote home directory. The host expands the path after listing it.
+
+Local R and Python scripts use native syntax highlighting in the Files panel and centre editor. Selecting text shows its source line or line range in the toolbar. A selection ending immediately after a newline includes the line that owns the newline.
+
+The Files panel and the centre reader show a local or SSH PDF in groups of
+twelve pages. A PDF opened from a saved answer uses the same reader on the
+recorded bytes. Remote Office previews show extracted text and tables. The
+remote host enforces a 32 MB limit for PDF, image and document previews.
+For a local DOCX, choose **Review tracked changes**. Each decision checks the
+source fingerprint and saves a copy under `.wisp/docx-review`. Use **Refresh**
+after another application edits the file. SSH previews and saved versions are
+read-only.
+
+Opening a project with a recovered database shows the recovery outcome, its
+date, the path of the damaged copy and the backup location when available.
+Acknowledge each notice after reading it. Wisp keeps it across restarts.
+
+In the research assistant, **New discussion** starts a fresh model context in
+the same conversation. Earlier messages stay visible above the divider. Finish
+any active or queued turn first.
+
+In a chat answer, click a saved file link to open the captured version. A
+website link shows its address for confirmation. Drag across the rendered
+text of a question or answer and use the bar above the composer to quote the
+passage, ask a side question, or save it to Highlights.
+The menu of a selectable local text preview offers the same actions. A
+passage added to chat carries the file path and keeps the existing draft.
+
+Use **Share conversation** or `/share` to pick individual messages. Saved thinking rows start unchecked. Optional
+keywords separated by commas are masked in the preview, exported text, title
+and suggested filename. The PNG lays out the selected text with system fonts
+on a 900-pixel-wide page in the current light or dark theme. Select fewer
+messages if the image would exceed 16,000 pixels in height, or choose **Paged PNGs (ZIP)** to save numbered images. Each page holds up to 48 lines of shaped text; wrapping continues across pages. HTML retains
+Markdown formatting and can accommodate longer conversations.
 
 ## Lessons from quiet-md
 
@@ -242,7 +391,7 @@ desktop can hold them as they are.
 | Privacy mode | ⌘⇧H (or the palette's Privacy mode) chooses projects to hide while the screen is recorded or shared: their cards, their conversations in the recent list and their rows in the palette are left out until Restore all. The choice is the WebView's, kept in the store, so both desktops honour it |
 | Pictures in answers | When an answer shows a picture of the project with Markdown image syntax, the picture is drawn under the answer, and so are the pictures its turn wrote with `write` or `edit` or recorded as artifacts (code the model ran included) that it does not show, under the turn's last answer, each once; clicking one opens it in the Files tab |
 | Generated files | Under the last answer of a turn that recorded artifacts, a folded Generated · N (已生成 · N) line opens to the files the turn recorded under their folders, each folder folded with its file count; a file opens in the Files tab, and one a later answer wrote again is greyed and labelled Updated. The list scrolls past a set height. Tab reaches the line, each folder and each file, and Enter or Space opens it; what is open stays open while the conversation does |
-| WebView projects | Bring over on the home page (or the palette's command) lists the WebView desktop's projects from its database, found where the WebView keeps it or chosen, and read without being changed: each with its folder and its conversations, the ones already here or whose folder is gone held back. The ticked ones come in one press, and a line says how many came and why any did not: one kept in the WebView's database is copied with its conversations and goes on using its folder where it is, one that keeps its own database in its folder is opened there, so both desktops share it; a starred one stays starred, and a copied one keeps its own settings and its conversations'. Under Settings the WebView's own settings that mean the same here are offered by group (network routes, skills switched off and tags, experts, ACP agents, command hooks, your credentials' names and more), each only while none of it is set here, so nothing made here is replaced. Under Saved models the WebView's models are listed with their model ids and whether their key comes: one brought over keeps its endpoint, limits and route, its key goes from the keychain to the keychain under this desktop's name, and the WebView's everyday model becomes the default while there is none (not while `WISP_*` variables set the model). Under More from the WebView its lists are offered, each only while this desktop has none of its own, with how many come, which need a key or value entered again, and what is left behind and why: its MCP servers (their header and variable values from the keychain to the keychain; one whose value the keychain does not give comes without it, and Settings, Connections names it to enter again; a program started in a folder of its own or a server signed in to with OAuth stays), the decision model with each service's key, its own workflows whose tasks need nothing agents here lack (no run activities, skills bound to tasks, models of their own, ACP or outside executors, tool-call or cost limits, or experts not here; their descriptions stay), the quick actions that start those workflows, started here on what is typed in the composer, and its favorites from the library beside its database, with their versions and pictures, a link to a conversation that is not here dropped (bring its project in the same go to keep it). The WebView's database and library are only read |
+| WebView projects | Bring over on the home page (or the palette's command) lists the WebView desktop's projects from its database, found where the WebView keeps it or chosen, and read without being changed: each with its folder and its conversations, the ones already here or whose folder is gone held back. The ticked ones come in one press, and a line says how many came and why any did not: one kept in the WebView's database is copied with its conversations and goes on using its folder where it is, one that keeps its own database in its folder is opened there, so both desktops share it; a starred one stays starred, and a copied one keeps its own settings and its conversations'. Under Settings the WebView's own settings that mean the same here are offered by group (network routes, skills switched off and tags, experts, ACP agents, command hooks, your credentials' names and more), each only while none of it is set here, so nothing made here is replaced. Under Saved models the WebView's models are listed with their model ids and whether their key comes: one brought over keeps its endpoint, limits and route, its key goes from the keychain to the keychain under this desktop's name, and the WebView's everyday model becomes the default while there is none (not while `WISP_*` variables set the model). Under More from the WebView its lists are offered, each only while this desktop has none of its own, with how many come, which need a key or value entered again, and what is left behind and why: its MCP servers (their header and variable values from the keychain to the keychain; one whose value the keychain does not give comes without it, and Settings, Connections names it to enter again; a program started in a folder of its own or a server signed in to with OAuth stays), the decision model with each service's key, its own workflows whose tasks need nothing agents here lack (no run activities, skills bound to tasks, missing model profiles, ACP or outside executors, tool-call or cost limits, or experts not here; their descriptions stay), the quick actions that start those workflows, started here on what is typed in the composer, and its favorites from the library beside its database, with their versions and pictures, a link to a conversation that is not here dropped (bring its project in the same go to keep it). The WebView's database and library are only read |
 | Project archives | Export on a project's card writes the project, its records and its files, as one zip; its folder-package button writes them as a folder another computer opens in place, in a new folder named after the project. Import on the home page takes either: a zip is put in a folder you choose, a folder package is opened where it is. While either runs, a line on the home page says the step, the files and bytes done of all, and the file it is at |
 | Project sync | Project settings, Sync: Sync now publishes the project through a relay or a shared folder (set in Settings, Remote access) or brings in another device's changes, Copy device code, and after a conflict Use the other device's copy or Keep this device's copy, each asked first; a project in a cloud-drive folder can save itself there instead. Join a project from another device on the home page takes a device code and a folder |
 | Capabilities | A dialog for the open project: how many skills, connectors, MCP servers and SSH hosts are on or usable, the state of memory, and which command-line tools were found on this computer |
@@ -268,7 +417,7 @@ desktop can hold them as they are.
 | Undo a turn | Going back to the latest message can also undo its files: a file the turn edited gets its earlier content, a file it created goes to the project's trash, and a file changed again since is left and named |
 | Table preview | A `.csv` or `.tsv` file is previewed as a grid of its first 200 rows and 30 columns, with a switch to its text |
 | File actions | A previewed file's path can be copied, the file attached to the message, shown in the file manager or opened with the system's own application |
-| Script editor | An R (`.R`, `.r`) or Python (`.py`, `.pyw`) script previewed in the Files tab, or shown in the centre, is edited where it is shown (one editor and one draft per file, wherever it is drawn; a run from the centre puts the conversation beside it, so its console shows), with line numbers, as in the WebView's source editor: Save (or Cmd/Ctrl+S in the editor) writes it over the file, keeping the file's line endings and final newline, and appears with "Not saved" under the name while there is something to save; Run (Cmd/Ctrl+Return) runs the selection, or the whole statement under the caret and then moves to the next one, and Run script (Cmd/Ctrl+Shift+Return) saves and runs the saved file whole, both in the open conversation's interpreter for the script's language (started on the first run), with the output and plots in the console above the composer. A save is refused when the file changed on disk after the edit began, and a dialog offers Keep editing, Reload from disk or Overwrite. Unsaved edits stay per file while the window is open, through switching files, closing the preview and changing conversation; closing the window over them asks first |
+| Script editor | An R (`.R`, `.r`) or Python (`.py`, `.pyw`) script previewed in the Files tab, or shown in the centre, is edited where it is shown (one editor and one draft per file, wherever it is drawn; a run from the centre puts the conversation beside it, so its console shows), with line numbers, as in the WebView's source editor: Save (or Cmd/Ctrl+S in the editor) writes it over the file, keeping the file's line endings and final newline, and appears with "Not saved" under the name while there is something to save; Run (Cmd/Ctrl+Return) runs the selection, or the whole statement under the caret and then moves to the next one, and Run script (Cmd/Ctrl+Shift+Return) saves and runs the saved file whole, both in the open conversation's interpreter for the script's language (started on the first run), with the output and plots in the console above the composer. Below the editor, **Script output** shows the most recent runs first. **Plots** shows one figure at a time with previous, next and clear controls. The window keeps up to 20 runs and 20 plots per script, conversation and execution target for the 20 most recently used combinations. A save is refused when the file changed on disk after the edit began, and a dialog offers Keep editing, Reload from disk or Overwrite. Unsaved edits stay per file while the window is open, through switching files, closing the preview and changing conversation; closing the window over them asks first |
 | Slash commands | A message that is only a command does something instead of being sent: `/review`, `/trajectory`, `/context`, `/btw <question>`, `/plan`, `/save-as-skill`, `/skills`, `/files`, `/upload`, `/memo`, `/remember`, `/archive`, `/compact`, `/timer 30m <prompt>`, `/fork`, `/rewind`, `/permission`, `/share`, `/help`; typing "/" where a word starts, or the composer's "/" button, lists them with the project's skills, narrowing as you type |
 | Browser | Settings, Browser, switches on a bridge to the Wisp extension in your own Chrome or Chromium; conversations can then open a tab, read it, run a script in it and look at it (a screenshot), only in tabs they opened themselves, and hosts can be blocked or preferred. Open browser automatically starts your browser when a tool finds the extension away; Automatically close browser tabs closes a turn's tabs when it ends, and otherwise a dialog asks which to close. A page that asks for a human shows a dialog to complete the challenge in the browser, and the conversation goes on when you confirm; an extension older than the app's own gets a bar above the composer that updates it |
 | Workflows | Settings, Workflows, keeps templates of a goal broken into tasks, each saying which earlier tasks it needs and what it may do as an agent, with an approval policy; Run starts a conversation in the open project and gives the model the tasks stage by stage, and Run as agents drafts them as a batch of agents in a new conversation, approved or discarded in its Agents tab |
@@ -283,7 +432,7 @@ desktop can hold them as they are.
 | Save as skill | Save as skill in a conversation's More menu (or the command palette) puts a request in the composer that asks Wisp to distill the conversation into a reusable skill; you send it, changed or not |
 | Trajectory | A conversation's Trajectory button (or the command palette) shows every turn's steps in the order they happened: what you asked, what the model said, each tool with how it went and how long it took, and each model call with its tokens; the totals are at the top |
 | Windows | New Window (the app menu, Cmd/Ctrl+Shift+N, or the command palette) opens another window on the same projects, each with its own page and conversation; a project's card or palette row opens it in a window of its own, which opens again at the next start until it is closed |
-| Export | Export in a conversation's More menu saves the whole of it as a Markdown file where you choose; Share as HTML (or `/share`) lists what was said one message to a row, every one ticked, with Select all and Clear selection, and Export HTML saves the ticked ones as one page to open in any browser (the WebView's long image is not there: GPUI cannot draw into an image) |
+| Export | **Export Markdown** saves a readable transcript. **Export Wisp session archive** saves the current model context, tool calls, terminal events, registered artifacts and their available provenance in a ZIP. Missing files are listed after export. **Share conversation** or `/share` lets you pick user and assistant messages, mask keywords, and save HTML, a long PNG, or a ZIP of paged PNGs. |
 | Notebook | A tab of the side panel: the conversation's code as cells, with what each run returned; copy, save to favorites, or show it in the conversation |
 | Research calendar | A page across every project: a month as a grid with how many records each day holds, and the chosen day's records; projects can be left out |
 | Scheduled tasks | A page across projects (the clock on the home page, or the command palette): a prompt is sent into a new conversation of its project every few hours, daily or weekly at a time, while the app is open; each task can be run now, switched off or deleted, and its latest firing opens the conversation it made |
@@ -310,11 +459,11 @@ desktop can hold them as they are.
 | Favorites | A star under any message saves it as it reads now; an image in Artifacts can be saved as a figure. Highlights lists what this conversation saved; the Favorites page lists everything from every project, with search, a kind filter, the item in full, its source conversation and removal after a confirmation; saved code has versions, is edited into a new one, and is inserted into the open conversation as a request to run it again |
 | Memory | One switch; habits the model is shown in every project; this project's notes by day, which the model can search; add, edit and delete either, and save any message to one or the other, or press Suggest for the reviewer model's draft of what is worth keeping from its turn (the WebView's `turn_memory` prompt), with where it suggests keeping it; a weekly tidy that proposes merging or retiring habits for you to apply or dismiss; Clear all under the notes deletes every note of this project's memory after a question that names them (habits and other projects' notes stay) |
 | Memos | Your own notes per project: add, edit, pin, copy, delete after a confirmation, and put one into the message box; a search field narrows the list to the memos whose title or text holds what is typed. `/memo`, typed or picked from the "/" menu, opens a picker of the project's memos, filtered by any words after it, that puts the one picked into the message after what is written there (one row opens the Memos tab when the project has none). The model is never shown them |
-| Files | Project file browser, available before the first conversation, with a field that finds the project's files by name and Upload, which copies files you pick into the folder shown (never over a file that is there: a taken name gets `_1`, `_2`…); read-only text and Markdown preview, pictures (PNG, JPEG, GIF, WebP, SVG, BMP) with the WebView's zoom (a bar under the preview's header: zoom out, the zoom, which a click puts back to the preview's width, and zoom in, 25% to 400% in steps of 25; the wheel zooms about the pointer, and a drag moves a picture larger than the preview; each picture opens as wide as the preview) and its notes on regions (Select a region to ask about, drag over the picture, write a note: a numbered marker that follows the zoom; Send for AI revision puts the numbered notes with their regions in fractions of the picture as a quote in front of the message; Add to chat cuts the region out into `uploads/region_<time>.png` and attaches it, except from an SVG; in marking a click on a marker removes it; notes last while the window is open; only in a conversation that can be written to), and Jupyter notebooks as their cells with what each printed or returned (a figure is named, not drawn; Show as text gives the file itself); a PDF as its first twelve pages, drawn on the CPU by `hayro` (pure Rust, the same on macOS and Windows; a protected PDF is opened with the system's application), with Show the text for its text and tables; an alignment (Clustal, Stockholm, aligned FASTA) or a FASTA file as its sequences, one per row, residues coloured by kind (amino acids by property, nucleotides by base), a hundred columns at a time, with Show as text; a molecule (MOL, SDF, MOL2, a crystal's CIF with its asymmetric unit placed in its cell, or SMILES laid out flat from the notation, implicit hydrogens left out) as its bonds, double, triple and aromatic ones drawn as such, with its heteroatoms coloured, its name, and which of the file's molecules it is, and a structure (PDB or mmCIF) as the trace of its chains through their Cα (or P) atoms, each chain its own colour, turned by dragging, with Face on and Show as text; Word, Excel, PowerPoint, OpenDocument, RTF and EPUB documents as their text and tables, without their layout or pictures; an HTML page laid out as a document (its text, headings, lists, tables and links; no scripts run and no styles or pictures are loaded, as the app has no network client) with Show the source; new folder, new file, rename, and move to the project's trash; listed by name, newest first or largest first, folders first, in the order last chosen; as rows or as tiles, a picture of at most 16 MB as itself, the first 400 entries of a folder, remembered across launches |
+| Files | Project file browser, available before the first conversation, with a field that finds the project's files by name and Upload, which copies files you pick into the folder shown (never over a file that is there: a taken name gets `_1`, `_2`…); read-only text and Markdown preview, pictures (PNG, JPEG, GIF, WebP, SVG, BMP) with the WebView's zoom (a bar under the preview's header: zoom out, the zoom, which a click puts back to the preview's width, and zoom in, 25% to 400% in steps of 25; the wheel zooms about the pointer, and a drag moves a picture larger than the preview; each picture opens as wide as the preview) and its notes on regions (Select a region to ask about, drag over the picture, write a note: a numbered marker that follows the zoom; Send for AI revision puts the numbered notes with their regions in fractions of the picture as a quote in front of the message; Add to chat cuts the region out into `uploads/region_<time>.png` and attaches it, except from an SVG; in marking a click on a marker removes it; notes last while the window is open; only in a conversation that can be written to), and Jupyter notebooks as their cells with what each printed or returned (a figure is named, not drawn; Show as text gives the file itself); a PDF as batches of up to twelve pages, drawn on the CPU by `hayro` (pure Rust, the same on macOS and Windows; a protected PDF is opened with the system's application), with Show the text for its text and tables; an alignment (Clustal, Stockholm, aligned FASTA) or a FASTA file as its sequences, one per row, residues coloured by kind (amino acids by property, nucleotides by base), a hundred columns at a time, with Show as text; a molecule (MOL, SDF, MOL2, a crystal's CIF with its asymmetric unit placed in its cell, or SMILES laid out flat from the notation, implicit hydrogens left out) as its bonds, double, triple and aromatic ones drawn as such, with its heteroatoms coloured, its name, and which of the file's molecules it is, and a structure (PDB or mmCIF) as the trace of its chains through their Cα (or P) atoms, each chain its own colour, turned by dragging, with Face on and Show as text; Word, Excel, PowerPoint, OpenDocument, RTF and EPUB documents as their text and tables, without their layout or pictures; an HTML page laid out as a document (its text, headings, lists, tables and links; no scripts run and no styles or pictures are loaded, as the app has no network client) with Show the source; new folder, new file, rename, and move to the project's trash; listed by name, newest first or largest first, folders first, in the order last chosen; as rows or as tiles, a picture of at most 16 MB as itself, the first 400 entries of a folder, remembered across launches |
 | Composer | Native multiline input. Return sends and Shift+Return starts a new line, or, with the other choice in Settings, General, Return starts a new line and Cmd/Ctrl+Return sends; Cmd/Ctrl+Return always sends. While an input method is composing, Return goes to it. While a turn runs the same key queues the message: it is sent when the turn ends, or given to the running turn at once with the queue's lightning button |
 | Plan first | The model investigates and submits a plan as a card; nothing is changed until you approve it, which leaves plan mode and starts the work |
 | First-run guide | On a first run a dialog walks through four steps: welcome, what Wisp can do, a model (a DeepSeek key sets up deepseek-v4-flash as the default and deepseek-v4-pro beside it, or a link to Settings, Models for another provider), and the tools on this computer (install Python with uv). Get started or Escape puts it away for good, in this desktop and the WebView one |
-| Import from Codex or Claude Code | The import button in the conversation list's header lists the conversations Codex CLI (`~/.codex/sessions`) and Claude Code (`~/.claude/projects`) keep on this computer, newest first, with the first thing asked and the folder it was had in. Import brings one into the project in a group named `codex` or `claude`, with its messages and tool calls; importing it again brings in only what was added since, and leaves a conversation continued here alone. Only this computer is looked at, not SSH or WSL hosts |
+| Import conversations | The import button in the conversation list's header lists the conversations Codex CLI (`~/.codex/sessions`) and Claude Code (`~/.claude/projects`) keep on this computer, newest first, with the first thing asked and the folder it was had in. Import brings one into the project in a group named `codex` or `claude`, with its messages and tool calls; importing it again brings in only what was added since, and leaves a conversation continued here alone. SSH and WSL history sources are still open. **Choose Wisp session archive** opens a saved session ZIP for review. **Import this archive** brings its messages and available files into the selected project. **Open it** opens the imported conversation. |
 | Delegated tasks | The model can hand a batch of dependent tasks to temporary agents and wait for their results; a plan card asks first when a task can change files, run code or use a remote model. Each task works in a watch-only conversation under the one that started it. The Agents tab lists the batches with each task's status, summary and conversation, and stops a running one |
 | Subagents | The model can start a subagent: a conversation of its own for one focused task, listed under the conversation that started it; in its composer's place a card says it is watched and offers Open the parent. When it ends, a report is added to the parent, whose agent goes on to handle it |
 | Read-only conversations | A conversation that cannot be written to shows, in place of the message box, one card in the composer's column that says why and offers the way on: a subagent's (Open the parent), one whose research is archived (View the archive / Continue research, which opens the research archive), the source of an exploration round that is not settled, an exploration that no longer runs (the bar over the conversation keeps the round's own actions), and a branch frozen as read-only history because it was brought back or its source lost the turn it split from ("This branch is frozen as read-only history", with Open the source conversation while the project's list names it). Send, the send key, Queue, typed and menu commands that write, attaching, dropping and pasting files and the add-context box all do nothing there. Its messages offer no Edit and send again; a branch, frozen or not, offers no Branch from here; a frozen branch offers no Review (this turn or from the menu) and only Copy to another project, never Move |
@@ -598,13 +747,11 @@ Limits of this slice:
   no artifact version, as in the WebView. A file of mixed line endings is
   saved with the more common one. Drafts live in the window: quitting the
   app (Cmd/Ctrl+Q) does not ask and they are lost, as they are in the
-  WebView. Running needs an open conversation: its interpreter on this
-  computer runs the code. Run script reads the file from the project
+  WebView. Running needs an open conversation. The editor offers this
+  computer and registered SSH or WSL targets. Run script reads the file from the project
   folder, so it is refused in an exploration's conversation, whose
   interpreter works in the exploration's copy; Run still sends the code.
-  There is no runtime binding to an SSH or WSL context as the WebView's
-  editor has, and no external editor (the WebView has none either: its
-  "Open in editor" opens a chat snapshot's source in its own editor).
+  Both Run and Run script use the target selected in the editor.
 - The window has one file preview, drawn in the Files tab or in the centre.
   Previewing a file in the Files tab while a document is shown in the
   centre puts the centre back on the conversation, the document's tab kept;
@@ -612,15 +759,14 @@ Limits of this slice:
   to its list. The WebView previews a Files-tab file in a modal over its
   centre document instead. A conversation that comes back while the Files
   tab is previewing shows itself rather than the document it showed.
-  Documents open in the centre only from the Files tab's and the Artifacts
-  tab's rows (the WebView also offers it on file links in answers, from a
-  right-click menu GPUI does not have), and only beside a conversation.
-  Chat snapshots (a bound reference of an answer opened as an immutable
-  `artifact-version:` tab with Open in editor) are not ported: this host
-  never binds an answer's file links to stored versions (the Tauri
-  desktop does it as it saves each answer, in
-  `src-tauri/src/resource_refs.rs`, with a Markdown parser no crate this
-  desktop builds has), so its answers carry no bound references to open.
+  A supported local file linked in a new answer is captured when the host
+  saves the message. Click the file below the answer to open its read-only
+  snapshot in the centre. Bound pictures use that version inline as well.
+  **Open workspace file** opens the current project file in another tab.
+  The Artifacts version list and a captured Journey output or input open
+  the stored version even after the working file changes. Earlier messages
+  imported with bindings keep them. Messages without bindings retain the
+  older path-based behaviour.
   Escape does not end a drag of the divider.
 - The palette finds files by name, not content. Each project is walked
   breadth-first for at most 20,000 entries, skipping links, dot-folders,
@@ -654,7 +800,9 @@ Limits of this slice:
   names are saved with the server; their values are kept together in the
   keychain (`desktop.mcp.<key>.<server>.extra`) and are never shown again: a
   name written with no value keeps the saved one, and a name left out is
-  forgotten. OAuth and per-server proxies are not ported. Connections are
+  forgotten. An HTTP server's **Route** can inherit the connector route,
+  use a proxy URL or use `none` for a direct connection. OAuth sign-in
+  remains open. Connections are
   kept between turns and closed when a server is changed, switched off or
   removed, and when the app quits. The model calls a tool as
   `<server>__<tool>`; every such tool asks before it runs, and that question
@@ -708,7 +856,9 @@ Limits of this slice:
   GPUs, scheduler and the Python and R it found, which is also what the
   model is told about the host; a check that fails records why, and the
   model is told not to try the host. The check is the WebView's probe
-  (`wisp_runs::context_probe`). WSL is not ported; a host's interpreter
+  (`wisp_runs::context_probe`). On Windows use **Find installed distributions**
+  to register WSL distributions, then probe the distribution to discover
+  its tools. A remote host's interpreter
   paths and its storage locations are in the side panel's Environments tab. Removing a host keeps the
   records of runs made on it and puts new work back on this computer if it
   was the default.
@@ -751,7 +901,7 @@ Limits of this slice:
   check found; its worker is copied once per checksum to
   `~/.wisp-science/runtime/` there and run over `ssh` with the host's own
   settings, in its working folder. The shell and the file tools stay on
-  this computer, as in the WebView. WSL distros are not offered. The model
+  this computer, as in the WebView. Registered WSL distributions are also available. The model
   can keep a host's Python or Rscript path with the WebView's
   `set_runtime_interpreter` (`wisp_runs::runtime_config_tool`), which
   restarts the conversation's interpreter there if one is kept; for
@@ -839,10 +989,12 @@ Limits of this slice:
   Ctrl chord, for its shell rather than the window. The host keeps the
   last 4 MB each wrote, so a terminal shown again is redrawn; closing a tab
   stops its terminal, and all stop when the app quits. What is typed there
-  is yours: the model does not see it. Not ported: the right-click menu,
-  column selection, Alt+click to move the cursor, scrolling while a drag
-  leaves the screen, mouse reporting to programs, and middle-click paste on
-  Linux.
+  is yours: the model does not see it. Right-click for Copy, Paste and Select all. Alt+drag selects a rectangle;
+  Alt+click sends cursor keys. Hold a drag past the top or bottom edge to scroll.
+  Programs that request mouse events receive presses, releases, wheel or motion
+  according to the mode they enable. Hold Shift to select text or open the
+  menu while a program uses the mouse. On Linux, selecting text sets the
+  primary selection, and middle-click pastes it.
 - Whole log reads `stdout.log` and `stderr.log` from the run's own
   folder (`~/.wisp-science/runs/<id>`), the last 512 KB of each, when it
   is asked for; it does not follow a run that is still writing, so press
@@ -864,9 +1016,7 @@ Limits of this slice:
   name and nothing about you or your work), over the system's proxy
   settings, and gives up after eight seconds. Nothing is downloaded or
   installed: Open releases opens the project's release page in your
-  browser, and only that page, whatever the answer contained. This
-  desktop has no installer of its own yet, so the release found is the
-  WebView desktop's.
+  browser. That release lists the GPUI packages alongside the WebView packages.
 - Tabs belong to the window and are not saved: a new window, or the app
   after a restart, starts with none, and the strip shows from the second
   conversation on. A window keeps twelve; one more closes the tab that
@@ -882,8 +1032,9 @@ Limits of this slice:
   through `osascript` (so the banner is filed under Script Editor, and
   the first one may ask for permission) and `afplay`; on Linux through
   `notify-send` and `canberra-gtk-play`, silently doing nothing when
-  those are missing. Windows gets the sound only. The sound cannot be
-  chosen.
+  those are missing. The Windows MSI registers **Wisp Science GPUI** for
+  native notifications. The banner follows Windows notification settings.
+  The separate sound switch plays the selected system sound.
 - When a run moved to the background ends and its conversation has had
   its message, the host tells the desktop
   (`Server::background_run_endings`), and one notification is posted for
@@ -1216,8 +1367,7 @@ Limits of this slice:
   failure (`error_kind` in the conversation's snapshot, which the phone
   and web clients ignore), so the bar also shows after a restart, until
   the next turn. Continue in a new conversation attaches the old
-  conversation the way a referenced conversation is read here, its latest
-  messages as an excerpt, where the WebView has a Reader summarise it.
+  conversation through the same Reader used by # mentions.
   Pause conversation lasts while the window is open.
 - A slash command is read only when it is the first word of the message
   and one of the known ones, so a message that starts with a path is
@@ -1226,8 +1376,7 @@ Limits of this slice:
   going back to the latest message, `/permission` switches full access
   (asking first when it turns it on), `/memo [words]` opens the memo
   picker filtered by the words, and `/share` opens the share dialog, as
-  Share as HTML does: the messages picked are saved as an HTML page
-  rather than published anywhere (the WebView has no share link either).
+  **Share conversation** does. Choose HTML, a long PNG or a ZIP of paged PNGs and a local destination.
 - The browser bridge is off until it is switched on, and then listens
   on this computer only, on the port the extension dials
   (127.0.0.1:18765), so it and the WebView desktop cannot both hold it.
@@ -1288,7 +1437,7 @@ Limits of this slice:
   task is its own agent, given only the capabilities the template grants
   it (think only, read the project, change it, run code, review work;
   none given is reading the project) and, under Agent settings, the
-  expert it works as, the sub-agent model or the conversation's own, a
+  expert it works as, the fast model, the conversation's model or a saved model profile, a
   Git worktree of its own, a token budget, a time limit and the JSON
   Schema its result must match; and the tasks are drafted as a
   delegated batch in a new conversation named after the workflow. The
@@ -1298,15 +1447,14 @@ Limits of this slice:
   nothing and runs no code starts at once. It then runs in the background
   like a delegated batch (Stop and Run again included) and its result is
   delivered to the conversation, whose model sums it up. Run as agents
-  takes at most 8 tasks, the delegation limit. Not ported: ACP executors
-  and a named model profile per task (a task picks the sub-agent model or
-  the conversation's), because this host's delegation cannot run them: it
-  offers its tasks only those two models and one native executor, and
-  runs every task's turn natively on one of the two, so the editor does
-  not offer them and Bring over still leaves such WebView templates
-  behind; tool-call and cost budgets,
-  skills that bring scripts of their own as conversion sources, and literature and web research
-  capabilities.
+  takes at most 8 tasks, the delegation limit. A named profile is bound by ID. Renaming it preserves the binding.
+  Changing its endpoint, model or other non-secret settings requires a fresh
+  draft. Removing it prevents the task from starting. Bring over can import
+  the profile and its workflow together. Magpie takes over native model
+  routing while connected, so a workflow bound to a saved profile requires
+  disconnecting Magpie. The editor picker still needs native window acceptance.
+  Remaining gaps include ACP executors, tool-call and cost budgets,
+  conversion from skills with scripts, and literature and web research capabilities.
   A task can only need tasks listed before it; besides the numbered
   After task buttons, the form shows the workflow as a map, each task in
   the column of its stage with an edge to each task that needs it. As on
@@ -1574,9 +1722,11 @@ Limits of this slice:
   text and the viewers keep their selection inside gpui-component, and
   there is no selection popup or right-click menu, only the preview's
   button. A quoted passage is named a workspace file to the model even
-  where the WebView, by the file's kind, would name it a reference. The
-  WebView's side chat can also be answered by an ACP agent; this one
-  cannot. The thread is kept per conversation in the window
+  where the WebView, by the file's kind, would name it a reference. The responder picker also offers configured ACP agents. Each ACP question
+  starts a temporary agent session, using the question's own words to retrieve
+  passages. It receives the quoted context and previous side answers. Wisp
+  supplies no MCP servers and rejects ACP permission requests. This route
+  works without a configured native model. The thread is kept per conversation in the window
   that asked, until the app closes; nothing is written to the database,
   and the tokens are not in the usage statistics or the trajectory.
 - Follow-up questions cost one more, short model request after every turn
@@ -1770,8 +1920,8 @@ Limits of this slice:
   parent goes last among its new siblings; removing an item removes the
   items under it); like the WebView, items cannot be reordered. Reviews,
   supersession notes and item links are not shown: nothing in either
-  desktop writes them. Evidence of the version as a whole and the
-  supported claim are not chosen here.
+  desktop writes them. Evidence can also belong to the entire version and
+  independently identify a claim in it.
 - A finalized version's clean rerun and capsule are the WebView host's
   own code, moved into `wisp_runs::publication_reproduction` and
   `wisp_runs::publication_capsule` and called by both hosts. Verify in a
@@ -1886,13 +2036,11 @@ Limits of this slice:
   what it returned, each cut to about four thousand bytes. It is read from
   what is saved, the whole conversation and not only the loaded part; a
   turn that is still running is in it only as far as it has been saved.
-  Pictures are not embedded. Share as HTML writes one page instead, with
+  Pictures are not embedded. The HTML option in **Share conversation** uses
   the WebView's share stylesheet (copied into `apps/gpui/assets`, a test
   keeping it equal while the WebView sources exist): your messages and the
-  answers, light or dark as the window is, without tool calls or
-  reasoning. Answers are rendered from Markdown with raw HTML shown as
-  text and links that could run code dropped. It shares the whole
-  conversation; there is no picking messages, long image or share link.
+  answers, light or dark as the window is, with reasoning only when selected. Answers are rendered from Markdown with raw HTML shown as
+  text and links that could run code dropped. Select the messages to include before exporting.
 - The notebook is a reading of the transcript, as in the WebView, not
   something saved: every `python`, `r` and `shell` call with its output,
   and every code block an answer shows; code that was shown and then run
@@ -1988,9 +2136,8 @@ Limits of this slice:
   "runtime"; by the WebView's rule, Python and R on this computer and on
   each saved SSH host whose interpreter is known, either a path kept on it
   or one its check found, Python always on this computer and R there until
-  a check finds none, plus any the conversation already has; a WSL
-  distro's are not offered, as this host starts Python and R only on this
-  computer and SSH hosts), the workflow library and the memos. These are told to the model the way
+  a check finds none, plus any the conversation already has and known
+  interpreters in registered WSL distributions), the workflow library and the memos. These are told to the model the way
   the WebView tells them: an artifact as its name and where its file is
   now, an environment as its context id and kind (a saved host is also
   attached to the conversation, so its runs may go there), a runtime as the
@@ -2007,8 +2154,7 @@ Limits of this slice:
   project folders (decentralized storage) both refuse it as unavailable,
   since the store looks for it in the open project's database. Inside an
   exploration no other project's artifacts are offered, where the WebView
-  refuses the search. A conversation is not read by the WebView's
-  reader agent, and `#project` is not offered. Paste,
+  refuses the search. Select a conversation or the current project for a Reader search. The shared Reader retrieves evidence from saved sessions and grounds quotes in their message sequences. Paste,
   drag and drop work, and typing `@` or `#` where a word starts opens the
   add-context picker (the character is taken back out). A slash command
   runs when it is the whole message. Typing `/` where a word starts opens
@@ -2075,9 +2221,11 @@ Limits of this slice:
   desktops would agree on the same database. Files outside the project, and
   under `.wisp` or `.git`, are not recorded. Each says which tool call wrote
   it, in which conversation, with the code it ran, what it printed and the
-  files it read (the WebView's Code, Log and Inputs). The WebView's
-  Environment (the kernel's package list) is not recorded by this host, and
-  its Inputs open a file another call wrote; here they are a list.
+  files it read. **Earlier producing calls** opens the input file with the
+  generating call that preceded the read in the same conversation. Its code
+  and output come from the execution log. The file preview shows the current
+  workspace copy. An existing package snapshot appears under **Recorded
+  environment**. New native calls still need package collection.
 - Status refreshes every two seconds while any turn is running and once more
   when the last one stops; it is not pushed by the host.
 - General has the language, appearance, send key, notifications, sound,
@@ -2105,22 +2253,29 @@ Escape is intercepted for the window before key dispatch, so it does not depend
 on which element has focus. `apps/gpui/src/layers.rs` owns the order; a new
 dismissible surface must be added there rather than handling the key itself.
 
+Agent-produced R and Python files show the package names and versions
+reported by the worker at the end of the producing call. The environment label
+identifies the language, available interpreter version and execution context.
+These records are stored alongside the execution log. Old workers and historical
+calls can have no inventory. Local Python and R workers were exercised on
+Windows. SSH and WSL targets still need live acceptance.
+
 ## Remaining replacement work
 
-1. Move additional Tauri-bound use cases into shared Rust services, reusing DTOs.
-2. Safely import existing desktop data/settings; add the remaining settings
-   (model profiles and per-conversation selection, network, hooks, MCP,
-   skills), account login and ACP.
-3. Port artifacts, contexts, run control, literature, notebook, search, attachments,
-   terminal/runtime panels and scientific previews in bounded changes. Extend
-   Files with project-level access, search, transfers and rich previews.
-4. Finish localization, accessibility, platform menus,
-   window restoration and input/scroll acceptance on all three platforms.
-   Every new dismissible layer must participate in one Escape stack.
-5. Add installers, signing, updates and recovery (preview archives, signed on
-   macOS and Windows, are attached to each release; installers and in-app
-   updates remain). Verify feature/data parity before making GPUI default or
-   removing `ui/` and `src-tauri/`.
+The [migration audit](gpui-parity.md#2026-12-0304-migration-audit) records the
+remaining user-visible differences and the source that owns each one. For
+desktop replacement, the outstanding work includes:
+
+1. Complete settings and credential migration, SSH and WSL history imports,
+   and in-app installation of updates.
+2. Support ACP execution per workflow task and generation of scientific images and videos.
+3. Complete MCP OAuth, interactive MCP Apps and browser extension
+   interactions. Individual HTTP MCP servers already have a Route field.
+4. Add equation typesetting, positioning at an excerpt inside a long message
+   and full Office layout.
+5. Verify platform menus, accessibility, window restoration and interactive
+   performance on all supported systems. On Windows, current long-chat
+   measurements cover synthetic input and streaming.
 
 ## Verification
 
@@ -2429,6 +2584,12 @@ from Codex and Claude Code on this computer are listed; Import one, and it
 appears in a group named after the tool, reads as it did there, and is not
 listed under Needs you; press the row's button to open it. Import it again:
 it says there is nothing new.
+Click **Choose Wisp session archive** and select a session ZIP exported from Wisp.
+Check the title, message count and archived file count, then choose **Import
+this archive**. It appears in the project's `imported` folder. A later
+archive with the same history appends the new messages. A local continuation
+with different content is preserved. The dialog reports any files it could
+not restore. Import reads archives up to 256 MiB, with up to 512 MiB expanded and 64 MiB per required JSON text entry. It restores files on the first import. Subsequent imports update the messages. After context compaction the ZIP contains the current model context. A project ZIP belongs in the home page's project importer.
 Branch a conversation from an answer, send a message in the branch, then
 press Bring back: the dialog says how many messages the branch added; Write
 the summary fills the field with the model's summary, which can be changed;
@@ -2465,7 +2626,7 @@ SSH host, once it has ended its card has a folder button that opens the run
 review dialog; Escape closes it.
 Open a PDF in the Files tab: after a moment its pages show as they look,
 each labelled, under a line that says how many there are (a long one says
-only the first twelve are drawn); Show the text gives its text and tables,
+which twelve pages are shown, with Next pages and Previous pages); Show the text gives its text and tables,
 and Show the pages brings the pages back. Open a Clustal `.aln` file:
 its sequences show one per row with their names, residues coloured by
 kind, under a line with how many sequences and columns there are; the
@@ -3133,7 +3294,7 @@ Press Cmd/Ctrl+Shift+N: a second window opens a little down and to the
 right of the first, on the home page, with the same projects. Open a
 different conversation in each, send a message in one and confirm the other
 is undisturbed; close one and confirm the other stays.
-Press Export on a conversation, choose a place, and open the file: it has
+Press **Export Markdown** on a conversation, choose a place, and open the file: it has
 the title, every message in order and each tool call; cancel the dialog and
 confirm nothing is written.
 In a conversation where the model ran commands open the Notebook tab of the

@@ -16,8 +16,6 @@ use wisp_runs::remote_file::{
 /// What a text preview reads of a file: its first megabyte, as the
 /// WebView's text, code and table previews do.
 pub const TEXT_HEAD: u64 = 1024 * 1024;
-/// The largest picture fetched, as the WebView's image preview.
-pub const PICTURE_LIMIT: u64 = REMOTE_FILE_MAX_BYTES;
 
 /// A file of a host, as far as it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,14 +30,21 @@ pub struct RemoteFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteFileBody {
     /// Text, cut to its first megabyte when `truncated`.
-    Text { text: String, truncated: bool },
+    Text {
+        text: String,
+        truncated: bool,
+    },
+    Pdf(Vec<u8>),
+    Document(String),
     /// A picture, whole.
     Picture {
         content_type: String,
         bytes: Vec<u8>,
     },
     /// A picture larger than a preview fetches; nothing was fetched.
-    TooLarge { limit: u64 },
+    TooLarge {
+        limit: u64,
+    },
     /// Not text and not a picture: copy it here to look at it.
     NotShown,
 }
@@ -49,6 +54,8 @@ pub enum RemoteFileBody {
 pub(crate) enum Plan {
     /// The whole picture, of this content type.
     Picture(&'static str),
+    Pdf,
+    Document,
     /// Nothing: the picture is larger than this.
     TooLarge(u64),
     /// Its first megabyte, to see whether it is text.
@@ -62,15 +69,30 @@ pub(crate) enum Plan {
 /// never text (a PDF, an Office file, an archive by its name) is not
 /// fetched at all; anything else has its head read.
 pub(crate) fn plan(path: &str, listed_size: Option<u64>) -> Plan {
-    if let Some(kind) = crate::desktop::image_type(Path::new(path)) {
+    let path = Path::new(path);
+    let mime = mime_for_path(path);
+    let whole = if let Some(kind) = crate::desktop::image_type(path) {
+        Some(Plan::Picture(kind))
+    } else if mime == "application/pdf" {
+        Some(Plan::Pdf)
+    } else if wisp_tools::read::has_document_preview(path) {
+        Some(Plan::Document)
+    } else {
+        None
+    };
+    if let Some(whole) = whole {
         return match listed_size {
-            Some(size) if size > PICTURE_LIMIT => Plan::TooLarge(PICTURE_LIMIT),
-            _ => Plan::Picture(kind),
+            Some(size) if size > REMOTE_FILE_MAX_BYTES => Plan::TooLarge(REMOTE_FILE_MAX_BYTES),
+            _ => whole,
         };
     }
     // A text kind is text whatever its bytes; an unnamed one is when its
     // bytes are UTF-8, which the empty head is.
-    if is_text_preview_bytes(mime_for_path(Path::new(path)), b"") {
+    if is_text_preview_bytes(mime, b"")
+        && !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
         Plan::Head
     } else {
         Plan::NotShown
@@ -89,15 +111,23 @@ pub(crate) fn fetch(
     let (size, body) = match plan(path, listed_size) {
         Plan::NotShown => (listed_size, RemoteFileBody::NotShown),
         Plan::TooLarge(limit) => (listed_size, RemoteFileBody::TooLarge { limit }),
-        Plan::Picture(content_type) => {
-            let bytes = read_remote_file_whole(context, path, PICTURE_LIMIT, runner)?;
-            (
-                Some(bytes.len() as u64),
-                RemoteFileBody::Picture {
+        whole @ (Plan::Picture(_) | Plan::Pdf | Plan::Document) => {
+            let bytes = read_remote_file_whole(context, path, REMOTE_FILE_MAX_BYTES, runner)?;
+            let size = bytes.len() as u64;
+            let body = match whole {
+                Plan::Pdf => RemoteFileBody::Pdf(bytes),
+                Plan::Document => RemoteFileBody::Document(
+                    crate::Server::document_text(Path::new(path), &bytes)
+                        .map_err(|error| error.to_string())?
+                        .ok_or("Unsupported document format")?,
+                ),
+                Plan::Picture(content_type) => RemoteFileBody::Picture {
                     content_type: content_type.to_owned(),
                     bytes,
                 },
-            )
+                _ => unreachable!(),
+            };
+            (Some(size), body)
         }
         Plan::Head => {
             let (head, total) = read_remote_text_head(context, path, TEXT_HEAD, runner)?;
@@ -172,11 +202,11 @@ mod tests {
         assert_eq!(plan("/p/a.png", Some(10)), Plan::Picture("image/png"));
         assert_eq!(plan("/p/a.SVG", None), Plan::Picture("image/svg+xml"));
         assert_eq!(
-            plan("/p/huge.tif.jpg", Some(PICTURE_LIMIT + 1)),
-            Plan::TooLarge(PICTURE_LIMIT)
+            plan("/p/huge.tif.jpg", Some(REMOTE_FILE_MAX_BYTES + 1)),
+            Plan::TooLarge(REMOTE_FILE_MAX_BYTES)
         );
         assert_eq!(
-            plan("/p/exact.jpg", Some(PICTURE_LIMIT)),
+            plan("/p/exact.jpg", Some(REMOTE_FILE_MAX_BYTES)),
             Plan::Picture("image/jpeg")
         );
         for text in [
@@ -189,9 +219,18 @@ mod tests {
         ] {
             assert_eq!(plan(text, Some(u64::MAX)), Plan::Head, "{text}");
         }
-        for never in ["/p/paper.pdf", "/p/t.docx", "/p/s.xlsx"] {
-            assert_eq!(plan(never, Some(10)), Plan::NotShown, "{never}");
+        for (path, expected) in [
+            ("/p/paper.PDF", Plan::Pdf),
+            ("/p/t.docx", Plan::Document),
+            ("/p/s.xlsx", Plan::Document),
+        ] {
+            assert_eq!(plan(path, Some(10)), expected, "{path}");
+            assert_eq!(
+                plan(path, Some(REMOTE_FILE_MAX_BYTES + 1)),
+                Plan::TooLarge(REMOTE_FILE_MAX_BYTES)
+            );
         }
+        assert_eq!(plan("/p/data.zip", None), Plan::NotShown);
     }
 
     #[test]
@@ -258,7 +297,7 @@ mod tests {
         );
         assert_eq!(
             runner.asked[0].args.last().unwrap(),
-            &remote_file_script("/fig/a b.png", PICTURE_LIMIT).unwrap()
+            &remote_file_script("/fig/a b.png", REMOTE_FILE_MAX_BYTES).unwrap()
         );
         // Over the cap by the listing: nothing is asked.
         let mut idle = Answers {
@@ -269,20 +308,31 @@ mod tests {
             "gpu",
             &context,
             "/fig/big.png",
-            Some(PICTURE_LIMIT + 1),
+            Some(REMOTE_FILE_MAX_BYTES + 1),
             &mut idle,
         )
         .unwrap();
         assert_eq!(
             file.body,
             RemoteFileBody::TooLarge {
-                limit: PICTURE_LIMIT
+                limit: REMOTE_FILE_MAX_BYTES
             }
         );
         // Nor for a kind that is never shown.
-        let file = fetch("gpu", &context, "/p/paper.pdf", Some(9), &mut idle).unwrap();
+        let file = fetch("gpu", &context, "/p/data.zip", Some(9), &mut idle).unwrap();
         assert_eq!(file.body, RemoteFileBody::NotShown);
         assert!(idle.asked.is_empty());
+        let mut pdf = answering(b"WISP_REMOTE_FILE_V1\0%PDF-1.4");
+        let result = fetch("gpu", &context, "/p/paper.pdf", None, &mut pdf).unwrap();
+        assert_eq!(result.body, RemoteFileBody::Pdf(b"%PDF-1.4".to_vec()));
+        let mut document = answering(br"WISP_REMOTE_FILE_V1");
+        document.outputs[0]
+            .stdout
+            .extend_from_slice(b"\0{\\rtf1 Hello}");
+        let result = fetch("gpu", &context, "/p/test.rtf", None, &mut document).unwrap();
+        assert!(
+            matches!(result.body, RemoteFileBody::Document(ref text) if text.contains("Hello"))
+        );
         // The host refusing it (it grew since the listing) is an error.
         let mut refused = Answers {
             outputs: vec![RemoteOutput {

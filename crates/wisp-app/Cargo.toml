@@ -6,18 +6,25 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+tempfile = "3"
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
+dunce = { workspace = true }
+futures-util = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+hex = { workspace = true }
+same-file = { workspace = true }
+sha2 = { workspace = true }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 tokio = { workspace = true }
 uuid = { workspace = true }
 wisp-tools = { workspace = true }
+wisp-core = { workspace = true }
 wisp-dto = { workspace = true }
 wisp-store = { workspace = true }
 wisp-llm = { workspace = true }
 
 [dev-dependencies]
 sqlx = { workspace = true }
-wisp-core = { workspace = true }
-tempfile = "3"

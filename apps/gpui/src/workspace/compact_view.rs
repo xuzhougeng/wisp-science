@@ -198,6 +198,16 @@ impl Workspace {
                 .bg(cx.theme().border)
         };
         let snapshot = self.state.snapshot.as_ref();
+        if card.strategy == wisp_dto::NEW_DISCUSSION_STRATEGY {
+            return div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(rule())
+                .child(tr("New discussion"))
+                .child(rule())
+                .into_any_element();
+        }
         let undo = compaction::undo_offered(
             &card,
             snapshot.is_some_and(|s| s.running),

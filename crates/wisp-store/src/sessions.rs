@@ -2487,6 +2487,66 @@ impl Store {
         Ok(row.0)
     }
 
+    /// Commit the Reader's progress and any recovered evidence together. A
+    /// retry may complete while another connection is writing UI events.
+    pub async fn record_reader_progress(
+        &self,
+        frame: &str,
+        event: &str,
+        evidence: Option<&str>,
+    ) -> Result<()> {
+        if let Some(store) = self.route_entity("frames", "id", frame).await? {
+            return Box::pin(store.record_reader_progress(frame, event, evidence)).await;
+        }
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO session_ui_events(frame_id,seq,event_json,created_at) \
+                     SELECT ?,COALESCE(MAX(seq),0)+1,?,? FROM session_ui_events WHERE frame_id=?",
+        )
+        .bind(frame)
+        .bind(event)
+        .bind(chrono::Utc::now().timestamp_millis())
+        .bind(frame)
+        .execute(&mut *tx)
+        .await?;
+        if let Some(text) = evidence {
+            sqlx::query(
+                "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET \
+                         value=CASE WHEN settings.value='' THEN excluded.value \
+                         ELSE settings.value || char(10,10) || excluded.value END",
+            )
+            .bind(format!("{}{frame}", crate::FRAME_READER_RETRY_PREFIX))
+            .bind(text)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Consume recovered excerpts once, including those queued by the WebView.
+    pub async fn take_reader_evidence(&self, frame: &str) -> Result<Option<String>> {
+        if let Some(store) = self.route_entity("frames", "id", frame).await? {
+            return Box::pin(store.take_reader_evidence(frame)).await;
+        }
+        let key = format!("{}{frame}", crate::FRAME_READER_RETRY_PREFIX);
+        // Most turns have no retry evidence. Skip taking SQLite's writer lock
+        // in that case. Competing consumers still claim the value with DELETE.
+        if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)")
+            .bind(&key)
+            .fetch_one(&self.pool)
+            .await?
+        {
+            return Ok(None);
+        }
+        let value: Option<String> =
+            sqlx::query_scalar("DELETE FROM settings WHERE key=? RETURNING value")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(value.filter(|text| !text.is_empty()))
+    }
+
     /// All saved root conversations, including shelved ones, for ownership and
     /// project operations. Display surfaces should use `list_sessions_page`.
     /// Untitled unused drafts are included only while explicitly shelved.
