@@ -493,8 +493,36 @@ Important data-contract changes after live acceptance:
   enabled public SmallWorld ZINC20 for-sale index and report its name; this is
   not exhaustive ZINC22 coverage. ID and 3D-tranche lookups still support ZINC22.
 
-See the [native migration design](superpowers/specs/2026-09-06-native-bio-services-design.md)
-for architecture and implementation provenance.
+Rules for adding or changing a provider:
+
+- Write it from the operator's published API documentation and record the
+  links and review date beside the implementation. Do not translate other
+  implementations, copy their docstrings or schema JSON, or import their
+  fixtures; tests use synthetic responses in the documented wire format, with
+  no live credentials or copied publications.
+- Each provider owns its endpoint paths, argument validation, pagination and
+  parsing. Tools take scientific identifiers and queries, never arbitrary
+  credential-bearing URLs. Clients and upstream pacing are shared within the
+  host process, not created per tool or conversation; 429 is still handled,
+  since other processes may share the quota.
+- Bound connect time, total duration, retries, response bytes and returned
+  records; retry only transient failures and honour a bounded Retry-After;
+  cancellation stops further pages and retries.
+- Report requested and returned identifiers, missing records and whether more
+  exists. An unknown total is not zero and a capped page is not a complete
+  dataset. Upstream errors returned with HTTP 200 are failures
+  (`ToolResult::fail`), not success-shaped text.
+- Results carry the provider, upstream identifiers and source links. Querying
+  does not persist `Paper`, `Artifact` or `DataAsset` records; large payloads
+  (full text, alignments, structures) need an explicit, bounded operation.
+  Metadata availability, accessible full text and reuse permission are
+  distinct.
+- Set `read_only()` per operation (a job submission or upload is not read-only)
+  and keep `defer_schema()` so discovery stays behind `search_mcp_tools`. Keep
+  domain slugs and the `mcp_bio` identity that connector settings, grants and
+  delegated capabilities depend on; native tools must not bypass tool denial,
+  planning mode, connector disabling or delegated limits. Never log URLs or
+  bodies that carry keys.
 
 `WISP_MCP_PKG=mcp_pubmed` (or any `mcp_<domain>`) selects the native catalog for
 that package. `mcp_bio` selects every implemented domain. `WISP_MCP_COMMAND`

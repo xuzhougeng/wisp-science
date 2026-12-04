@@ -6,13 +6,13 @@ desktop already has, so a researcher who moves over recognises the product.
 The direction was chosen on 2026-11-15 from four candidates and is called
 *paper notebook* (纸本笔记).
 
-A proposed successor, *lab record* (实验记录本), with an icon language shared
-with the WebView, is written up in
-[the design draft](superpowers/specs/2026-11-16-gpui-lab-record-design-language.md).
-It lands in steps. The first is in: the bundled faces and Medium titles,
-the 4 / 6 radius, the window's own title bar on macOS, the icon helpers,
-the record row and the stamp, and the home page drawn from them. The rules
-below are the ones in force, these included.
+Its successor, *lab record* (实验记录本), proposed on 2026-11-16, keeps the
+paper, ink and teal and turns the conversation into a record: numbered
+entries, record rows and stamps, a fact face for what a machine measured,
+and an icon language shared with the WebView. It has landed in the steps
+listed under [Where it stands](#where-it-stands); the rules below are the
+ones in force. Its figures and the questions it left open are at the end
+of this page.
 
 This page is the rule book. [GPUI desktop](gpui-desktop.md) describes how the
 build works and [GPUI parity ledger](gpui-parity.md) what is ported.
@@ -60,7 +60,7 @@ for text size moves all four together.
   order; on Linux the text system chooses the fallback itself.
 - Code and the terminal keep the component library's monospace face and
   the Code size setting; the fact face is not that setting.
-- **Weight** (spec §4.1): Regular is the weight of all text in the
+- **Weight**: Regular is the weight of all text in the
   interface: navigation, tabs (the open one too), list and record-row
   content, setting names, button labels, condition values, stamps,
   section, table and panel heads, card titles, names in lists, and serif
@@ -299,7 +299,7 @@ names and never a colour of their own.
   review, bring back (on a branch), research archive, save as skill;
   archive and delete. Group and Move open beside it, and the outline opens
   in its place. Nothing is listed across the page.
-- **The transcript is a record of entries** (spec §7.2), with no gutter
+- **The transcript is a record of entries**, with no gutter
   and no vertical line: everything shares the reading column's text edges
   (`surfaces::ENTRY_TEXT`, 24 px in from each side). Each of the user's
   messages opens an entry with one head line (`surfaces::entry_head`):
@@ -378,7 +378,7 @@ names and never a colour of their own.
   the teal ring on focus): the text on top, one line of controls under it.
   Its text, chips and the `+` icon are on the answers' text edge, and
   the box is wider than the text by its own padding (`BOX_PAD`, 12 px)
-  and its border on each side (spec §7.3); the `+` button reaches
+  and its border on each side; the `+` button reaches
   `ICON_INSET` left of the edge, and the send button keeps the 12 px inset
   on the right. No number beside or inside it. The bars above it and the
   composer's own strips take exactly the box's edges; all of them go
@@ -686,7 +686,7 @@ names and never a colour of their own.
   under the pointer or when chosen, teal while a mode is on. Status colours
   are the stamp's, and the danger colour a delete's. `surfaces::sized_icon`
   draws one; an icon in a faded state turns to ink in an `ICON_HOVER` group.
-- **More and the rest** (spec §9.3): `more`, three horizontal dots, is
+- **More and the rest**: `more`, three horizontal dots, is
   "more actions on this thing"; "the rest of these" (a strip's or a
   toolbar's overflow, the start menu) is `chevron-down`. Two adjacent
   controls never share an icon with different meanings, and a panel a
@@ -706,6 +706,34 @@ names and never a colour of their own.
   scrolling menu would clip them.
 - **Escape**: every dismissible layer joins the window's stack in
   `apps/gpui/src/layers.rs`.
+
+### Icon vocabulary
+
+One concept, one icon, everywhere it appears: navigation, tabs, record
+rows, buttons, menus and empty states. The other way round holds too: an
+icon stands for one concept, and one menu never shows the same icon twice.
+The names are files in `apps/gpui/assets/icons` and kinds of the WebView's
+`compose_icon`.
+
+| Kind | Concept → icon |
+| --- | --- |
+| Objects | project `notebook` · conversation `chat` · file `doc` · folder `folder` · data `database` · run `flask` · artifact `layers` · paper `book` · decision `check-square` · this computer `computer` · remote host `server` · model `bot` · memo `note-plus` · memory `memory` · research journey `research-trail` · provenance `timeline` · skill `skill` · helpers `swarm` · specialist `user` · calendar `calendar` · schedule `clock` · favorite `star` · waiting for you `bell` · settings `gear` |
+| Actions | new `plus` · search `search` · copy `copy` · ask about it `bubble` · send `arrow-up` · attach `attach` · edit `edit` · delete `trash` · refresh `refresh` · terminal `terminal` · more `more` · close `close` |
+| Modes | plan first `plan` · review `review` · permissions `shield` · approve `hand` · effort `gauge` · branch `branch` |
+| States | success `circle-check` · in progress `loader` · waiting `circle-ellipsis` · failed `circle-alert` |
+
+- Before drawing a new icon, look for a near synonym here; draw one only
+  when there is none, and add it to this table in the same change.
+- Icon alone (with its required tooltip) for common actions (close, back,
+  search, more, copy, send, attach, refresh, expand and collapse), a record
+  row's object, an unchosen tab and a row's trailing minor actions. Icon
+  and word for navigation, actions with consequences, the chosen tab,
+  condition values, menu items and stamps. Words alone for titles, body,
+  values and notes, with no decorative icon.
+- At most four icon buttons in a row in one area; the rest go in More.
+- Once there is an icon, a label says the value, not the name
+  (`mock-model`, not "Model: mock-model"), and a count says the number
+  (the icon and `290`, not "290 conversations").
 
 ## Where the rules live in code
 
@@ -792,3 +820,37 @@ least 26 px with a required tooltip, the stamp's word at 4.5:1 on the page
 in both themes, a record row's fixed columns, the window's bar in the
 margin colour framing every page, and the home page's recent conversations
 as record rows.
+
+## Figures and open questions
+
+The lab record's figures are in `docs/assets/gpui-lab-record/`: the four
+root rules, the record row and stamps, the conversation, home and settings
+pages, icons and their vocabulary, colour and type, several in a dark
+variant. They were drawn in a web page to fix rules and proportions; the
+GPUI build is the reference for how things look. Their source is
+`figures.html` in the same folder: each `<figure data-fig="name">` is one
+image, `?theme=dark` gives the dark variant, and the icons are inlined from
+`apps/gpui/assets/icons`. They were captured per `figure` element at 2×
+with the Playwright Chromium from `ui-tests`; after changing `figures.html`,
+capture them again and commit them with it. The page loads Source Serif 4,
+IBM Plex Mono and Noto Serif SC from Google Fonts, so check the fonts have
+loaded before capturing.
+
+Still open:
+
+- **Entry numbers** count the user's messages, offset by the earlier pages
+  not loaded. What `№` should be after compaction, rewind or a branch, so
+  that references from the research journey and paper evidence stay valid,
+  is not settled.
+- **Icon-only tabs**: whether new users recognise the side panel's tabs
+  without their names, or whether wide windows should name them all.
+- **Vocabulary gaps**: strike-through, notebook, environment, side
+  question, research mandate, chat apps and the pet have no settled icon.
+- **Where the icons live** once the WebView is retired: the folder both
+  workspaces read and the format of the vocabulary as data, with a test
+  that every icon exists and every concept appears once.
+- **Chinese titles on Windows**, where there is often no usable Chinese
+  serif and titles fall back to the UI face beside a serif Latin.
+- **Other palettes** (Catppuccin, Gruvbox and the rest) may leave little
+  difference between the white of what can be acted on and the page; each
+  needs checking.
