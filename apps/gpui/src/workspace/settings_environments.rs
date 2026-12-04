@@ -825,6 +825,54 @@ impl Workspace {
                 cx,
             )),
         );
+        if cfg!(windows) {
+            page = page.child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(surfaces::settings_heading("WSL", cx))
+                    .child(
+                        surfaces::outlined_action(
+                            "import-wsl",
+                            "refresh",
+                            tr("Find installed distributions"),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let reply = this.backend.import_wsl_contexts();
+                            this.change_environments(reply, |_, _, _| {}, window, cx);
+                        })),
+                    ),
+            );
+            for id in &view.wsl {
+                let target = id.clone();
+                let check = view.checks.iter().find(|check| check.alias == *id);
+                page = page.child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(id.clone())
+                        .child(
+                            settings::host_caution(check)
+                                .unwrap_or(tr("Ready"))
+                                .to_owned(),
+                        )
+                        .child(
+                            surfaces::outlined_action(
+                                SharedString::from(format!("probe-{id}")),
+                                "refresh",
+                                tr("Check"),
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.check_environment(target.clone(), window, cx)
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
         page = page
             .child(
                 div()

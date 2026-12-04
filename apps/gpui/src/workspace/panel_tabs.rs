@@ -67,7 +67,8 @@ impl Workspace {
                 self.load_conversation_hosts(window, cx);
             }
             // Read from the transcript as it is.
-            PanelTab::Runs | PanelTab::Aside | PanelTab::Provenance => {}
+            PanelTab::Runs | PanelTab::Provenance => {}
+            PanelTab::Aside => self.load_acp_agents(window, cx),
         }
         cx.notify();
     }
@@ -821,6 +822,11 @@ impl Workspace {
                 .is_some_and(|(cleaning, _)| *cleaning == id)
                 && self.layers.contains(Layer::ConfirmCleanRun);
             let mut row = self.run_record_row(&id, run, None, cx);
+            row = row.action(self.run_evidence_button(
+                SharedString::from(format!("run-paper-{id}")),
+                run,
+                cx,
+            ));
             if panel::can_cancel(&run.status) {
                 let cancel = id.clone();
                 row = row.action(
@@ -1114,12 +1120,22 @@ impl Workspace {
                     let detail = crate::files::origin_detail(origin);
                     if !detail.is_empty() {
                         block = block.child(
-                            div().max_h(px(200.)).overflow_hidden().child(
-                                surfaces::markdown("artifact-origin-detail", detail, window, cx)
+                            div()
+                                .id("artifact-origin-scroll")
+                                .max_h(px(200.))
+                                .overflow_y_scroll()
+                                .child(
+                                    surfaces::markdown(
+                                        "artifact-origin-detail",
+                                        detail,
+                                        window,
+                                        cx,
+                                    )
                                     .selectable(true),
-                            ),
+                                ),
                         );
                     }
+                    block = block.children(self.upstream_inputs(origin, cx));
                     if let Some(project) = self.state.project.clone() {
                         let session = origin.session.clone();
                         block = block.child(
@@ -1440,6 +1456,11 @@ impl Workspace {
                     Some(versions) => {
                         for (number, version) in versions.iter().enumerate().rev() {
                             let (version_id, name) = (version.id.clone(), artifact.name.clone());
+                            let snapshot = crate::centre::Snapshot {
+                                name: name.clone(),
+                                version: version_id.clone(),
+                                binding: None,
+                            };
                             details = details.child(
                                 div()
                                     .h_flex()
@@ -1456,6 +1477,24 @@ impl Workspace {
                                             .text_color(muted)
                                             .child(panel::version_line(version, now)),
                                     )
+                                    .when(version.snapshot && self.state.session.is_some(), |row| {
+                                        row.child(
+                                            Button::new(("artifact-version-open", number))
+                                                .icon(super::shell::glyph("doc"))
+                                                .label(tr("Snapshot"))
+                                                .xsmall()
+                                                .ghost()
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.open_snapshot(
+                                                            snapshot.clone(),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    },
+                                                )),
+                                        )
+                                    })
                                     .child(
                                         Button::new(("artifact-save", index * 1_000 + number))
                                             .icon(super::shell::glyph("download"))

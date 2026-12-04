@@ -233,7 +233,9 @@ pub fn hold_reason(hold: &WebViewHold) -> String {
         WebViewHold::OAuth => tr("it signs in with OAuth, which is not done here").into(),
         WebViewHold::Activity => tr("a task runs an activity on a host, not an agent").into(),
         WebViewHold::Skills => tr("a task is bound to skills").into(),
-        WebViewHold::NamedModel => tr("a task runs on a model of its own").into(),
+        WebViewHold::NamedModel => {
+            tr("a task needs a saved model profile that is missing here").into()
+        }
         WebViewHold::Executor => tr("a task is done by an ACP or other outside agent").into(),
         WebViewHold::Budget => tr("a task is limited in tool calls or cost").into(),
         WebViewHold::Capability(capability) => fill(

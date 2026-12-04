@@ -354,6 +354,27 @@ impl ModelState {
         })
     }
 
+    /// A workflow explicitly bound to a profile must keep its provider.
+    pub(crate) fn workflow_model(&self, id: &str) -> Result<(ModelConfig, String)> {
+        ensure!(
+            self.magpie.is_none(),
+            "Disconnect Magpie to run a workflow with a saved model profile"
+        );
+        let loaded = self
+            .profiles
+            .iter()
+            .find(|entry| entry.profile.id == id && self.source != ModelSource::Environment)
+            .with_context(|| format!("The workflow's saved model profile '{id}' is unavailable"))?;
+        let model = loaded.model.clone().map_err(|problem| {
+            anyhow::anyhow!(
+                "The model '{}' cannot be used: {problem}",
+                loaded.profile.name
+            )
+        })?;
+        let fingerprint = wisp_sync::sha256_hex(&serde_json::to_vec(&loaded.profile.fields)?);
+        Ok((model, fingerprint))
+    }
+
     /// The model ID a conversation that chose profile `id` runs on, or
     /// empty when nothing usable is configured.
     pub fn model_id(&self, id: &str) -> String {
@@ -443,6 +464,7 @@ fn key_name(key_id: &str, profile: &str) -> String {
 /// Conversations of one project for the sidebar.
 #[derive(Clone)]
 pub struct ConversationList {
+    pub recoveries: Vec<wisp_dto::ProjectDatabaseRecovery>,
     pub rows: Vec<SessionSearchInfo>,
     /// IDs the user pinned, to be shown first.
     pub pinned: Vec<String>,
@@ -882,6 +904,10 @@ impl Server {
         model: &mut ModelConfig,
         provider: &str,
     ) -> Result<()> {
+        // A gateway owns its own credential even if the saved profile is a subscription.
+        if model.magpie_efforts.is_some() {
+            return Ok(());
+        }
         if let Some(subscription) = crate::subscriptions::Subscription::of_provider(provider) {
             let client = self.subscription_client().await?;
             model.provider.api_key =
@@ -1148,8 +1174,6 @@ impl Server {
     /// or pictures. The converter is the one the model's `read` tool uses.
     /// `None` for a file that is not such a document.
     pub async fn document_preview(&self, project: &str, path: &str) -> Result<Option<String>> {
-        /// What the preview shows of a long document.
-        const SHOWN: usize = 256 * 1024;
         let root = std::path::PathBuf::from(self.project_root(project).await?);
         let real = crate::files::resolve(&root, path).await?;
         let meta = tokio::fs::metadata(&real).await?;
@@ -1160,23 +1184,93 @@ impl Server {
         );
         tokio::task::spawn_blocking(move || {
             let bytes = std::fs::read(&real)?;
-            match wisp_tools::read::document_markdown(&real, &bytes) {
-                None => Ok(None),
-                Some(Err(error)) => bail!("This document could not be read: {error}"),
-                Some(Ok(mut text)) => {
-                    if text.len() > SHOWN {
-                        let mut cut = SHOWN;
-                        while !text.is_char_boundary(cut) {
-                            cut -= 1;
-                        }
-                        text.truncate(cut);
-                        text.push_str("\n\n…");
-                    }
-                    Ok(Some(text))
-                }
-            }
+            Self::document_text(&real, &bytes)
         })
         .await?
+    }
+
+    /// Reviews the local file shown in the project browser. Archived sessions
+    /// and frozen project folders can inspect revisions but cannot apply them.
+    pub async fn review_docx(
+        &self,
+        project: &str,
+        request: wisp_dto::NativeDocxReviewRequest,
+    ) -> Result<wisp_dto::DocxReviewSnapshot> {
+        // Serialize changes from simultaneous review windows, including the
+        // source digest check, replacement and project generation update.
+        let _admission = self.0.admission.read().await;
+        let _review_write = if request.action.is_some() {
+            Some(self.0.docx_review_write.lock().await)
+        } else {
+            None
+        };
+        let root = std::path::PathBuf::from(self.project_root(project).await?);
+        let file = crate::files::resolve(&root, &request.path).await?;
+        ensure!(
+            file.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("docx")),
+            "Choose a DOCX document"
+        );
+        let scope = wisp_store::StateScope::mainline(project);
+        let mut writable =
+            crate::explorations::service::require_writable_scope(&self.0.store, &scope)
+                .await
+                .is_ok();
+        if let Some(session) = &request.session_id {
+            let (owner, selected_scope) = crate::explorations::service::working_project_in(
+                &self.0.store,
+                &self.0.config.data,
+                session,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+            ensure!(owner.id == project, "Session belongs to another project");
+            writable &= selected_scope == scope
+                && self
+                    .0
+                    .store
+                    .require_unarchived_session(session)
+                    .await
+                    .is_ok();
+        }
+        let path = request.path;
+        match (request.source_sha256, request.selection, request.action) {
+            (None, None, None) => tokio::task::spawn_blocking(move || {
+                wisp_app::docx_review::read_at(&root, &path, writable)
+            })
+            .await?
+            .map_err(anyhow::Error::msg),
+            (Some(sha), Some(selection), Some(action)) => {
+                ensure!(writable, "DOCX review is read-only in this workspace");
+                let snapshot = tokio::task::spawn_blocking(move || {
+                    wisp_app::docx_review::resolve_at(&root, &path, &sha, &selection, action)
+                })
+                .await?
+                .map_err(anyhow::Error::msg)?;
+                self.0.store.bump_state_generation(&scope).await?;
+                Ok(snapshot)
+            }
+            _ => bail!("Incomplete DOCX review request"),
+        }
+    }
+
+    pub(crate) fn document_text(path: &std::path::Path, bytes: &[u8]) -> Result<Option<String>> {
+        const SHOWN: usize = 256 * 1024;
+        match wisp_tools::read::document_markdown(path, bytes) {
+            None => Ok(None),
+            Some(Err(error)) => bail!("This document could not be read: {error}"),
+            Some(Ok(mut text)) => {
+                if text.len() > SHOWN {
+                    let mut cut = SHOWN;
+                    while !text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    text.truncate(cut);
+                    text.push_str("\n\n…");
+                }
+                Ok(Some(text))
+            }
+        }
     }
 
     /// Makes an empty folder (`folder`) or file named `name` in the project
@@ -1786,26 +1880,36 @@ impl Server {
         let source = store
             .research_journey_source(&wisp_store::StateScope::mainline(project), version)
             .await?;
-        let path_of = |version: Option<String>| async move {
+        let location = |version: Option<String>| async move {
             let version = version?;
             let context = store
                 .get_artifact_version_context(&version)
                 .await
                 .ok()
                 .flatten()?;
-            (context.project_id == project)
-                .then(|| project_path(context.logical_key.as_deref()))
-                .flatten()
+            if context.project_id != project {
+                return None;
+            }
+            let path = project_path(context.logical_key.as_deref());
+            let snapshot = (context.version.materialization
+                == wisp_store::ArtifactMaterialization::Snapshot)
+                .then_some((version, context.root_frame_id));
+            Some((path, snapshot))
         };
-        let path = path_of(Some(version.to_owned())).await;
+        let (path, snapshot) = location(Some(version.to_owned())).await.unwrap_or_default();
         let mut input_paths = Vec::with_capacity(source.inputs.len());
+        let mut input_snapshots = Vec::with_capacity(source.inputs.len());
         for input in &source.inputs {
-            input_paths.push(path_of(input.version_id.clone()).await);
+            let (path, snapshot) = location(input.version_id.clone()).await.unwrap_or_default();
+            input_paths.push(path);
+            input_snapshots.push(snapshot);
         }
         Ok(JourneySource {
             source,
             path,
             input_paths,
+            snapshot,
+            input_snapshots,
         })
     }
 
@@ -2179,6 +2283,37 @@ impl Server {
         archived: bool,
         pages: usize,
     ) -> Result<ConversationList> {
+        let result = self
+            .read_conversation_pages(project, query, archived, pages)
+            .await;
+        if let Err(error) = &result {
+            let detail = format!("{error:#}");
+            if detail.contains("project_database_restored:")
+                || detail.contains("project_database_rebuilt:")
+            {
+                return self
+                    .read_conversation_pages(project, query, archived, pages)
+                    .await;
+            }
+        }
+        result
+    }
+
+    pub async fn acknowledge_database_recovery(&self, project: &str, id: i64) -> Result<()> {
+        self.0
+            .store
+            .acknowledge_project_database_recovery(project, id)
+            .await?;
+        Ok(())
+    }
+
+    async fn read_conversation_pages(
+        &self,
+        project: &str,
+        query: &str,
+        archived: bool,
+        pages: usize,
+    ) -> Result<ConversationList> {
         let query = query.trim();
         let wanted = pages.max(1).saturating_mul(CONVERSATION_PAGE);
         let mut grouped = HashMap::new();
@@ -2292,6 +2427,11 @@ impl Server {
             .collect();
         let dispatched = self.0.store.list_dispatched_sessions(project).await?;
         Ok(ConversationList {
+            recoveries: self
+                .0
+                .store
+                .pending_project_database_recoveries(project)
+                .await?,
             rows,
             pinned,
             folders,
@@ -2630,6 +2770,36 @@ impl Server {
         language: Option<&str>,
         text: &str,
     ) -> Result<LibraryItem> {
+        self.save_passage(project, session, kind, language, text, None)
+            .await
+    }
+
+    pub async fn star_file_passage(
+        &self,
+        project: &str,
+        session: &str,
+        path: &str,
+        text: &str,
+    ) -> Result<LibraryItem> {
+        let root = std::path::PathBuf::from(self.project_root(project).await?);
+        let source = crate::files::resolve(&root, path).await?;
+        ensure!(
+            tokio::fs::metadata(source).await?.is_file(),
+            "Choose a project file"
+        );
+        self.save_passage(project, session, "text", None, text, Some(path))
+            .await
+    }
+
+    async fn save_passage(
+        &self,
+        project: &str,
+        session: &str,
+        kind: &str,
+        language: Option<&str>,
+        text: &str,
+        path: Option<&str>,
+    ) -> Result<LibraryItem> {
         ensure!(
             matches!(kind, "text" | "code"),
             "Only text and code are saved this way"
@@ -2656,7 +2826,7 @@ impl Server {
                 source_project_name: source.project_name,
                 source_session_id: source.id,
                 source_session_title: source.title,
-                source_path: None,
+                source_path: path.map(str::to_owned),
             })
             .await
     }
@@ -3406,6 +3576,15 @@ impl Server {
             .filter(|alias| !hosts.iter().any(|host| &host.alias == alias))
             .collect();
         let mut checks = Vec::new();
+        let mut wsl = Vec::new();
+        if cfg!(windows) {
+            for context in store.list_execution_contexts().await? {
+                if context.kind == wisp_store::ExecutionContextKind::Wsl {
+                    checks.extend(EnvironmentCheck::of(&context.id, &context));
+                    wsl.push(context.id);
+                }
+            }
+        }
         for host in &hosts {
             let context = store
                 .get_execution_context(&format!("ssh:{}", host.alias))
@@ -3413,6 +3592,7 @@ impl Server {
             checks.extend(context.and_then(|context| EnvironmentCheck::of(&host.alias, &context)));
         }
         Ok(EnvironmentsView {
+            wsl,
             checks,
             default: ssh_hosts::stored_default_execution_context(store)
                 .await
@@ -3499,12 +3679,38 @@ impl Server {
             .await
     }
 
+    pub async fn import_wsl_contexts(&self) -> Result<()> {
+        let distros = wisp_runs::wsl_contexts::list_wsl_distros()
+            .await
+            .map_err(anyhow::Error::msg)?;
+        wisp_runs::wsl_contexts::persist_wsl_contexts(&self.0.store, &distros)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        Ok(())
+    }
+
     pub(crate) async fn check_environment_with(
         &self,
         alias: &str,
         runner: &mut dyn wisp_runs::context_probe::ProbeRunner,
     ) -> Result<EnvironmentCheck> {
         use wisp_runs::{context_probe, ssh_hosts};
+        if cfg!(windows) && alias.starts_with("wsl:") {
+            let context = self
+                .0
+                .store
+                .get_execution_context(alias)
+                .await?
+                .context("Unknown WSL distribution")?;
+            ensure!(
+                context.kind == wisp_store::ExecutionContextKind::Wsl,
+                "Unknown WSL distribution"
+            );
+            let checked = context_probe::probe_and_store_with_runner(&self.0.store, alias, runner)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return EnvironmentCheck::of(alias, &checked).context("The check was not recorded");
+        }
         let hosts = ssh_hosts::load(&self.0.store).await;
         ensure!(
             hosts.iter().any(|host| host.alias == alias),
@@ -3770,6 +3976,36 @@ impl Server {
     ) -> Result<String> {
         let context = self.saved_host(alias).await?;
         self.start_runtime_in(project, session, &context.id, language)
+            .await
+    }
+
+    pub async fn start_editor_runtime(
+        &self,
+        project: &str,
+        session: &str,
+        target: &str,
+        language: RuntimeLanguage,
+    ) -> Result<String> {
+        if target == "local" {
+            return self.start_runtime(project, session, language).await;
+        }
+        if let Some(alias) = target.strip_prefix("ssh:") {
+            return self
+                .start_host_runtime(project, session, alias, language)
+                .await;
+        }
+        ensure!(
+            cfg!(windows)
+                && target.starts_with("wsl:")
+                && self
+                    .0
+                    .store
+                    .get_execution_context(target)
+                    .await?
+                    .is_some_and(|c| c.kind == wisp_store::ExecutionContextKind::Wsl),
+            "Unknown script execution environment"
+        );
+        self.start_runtime_in(project, session, target, language)
             .await
     }
 
@@ -4751,6 +4987,7 @@ impl Server {
         Ok(versions
             .into_iter()
             .map(|version| ArtifactVersionRow {
+                snapshot: version.materialization == wisp_store::ArtifactMaterialization::Snapshot,
                 id: version.id,
                 number: version.version_number,
                 kind: version.content_type,
@@ -4758,6 +4995,89 @@ impl Server {
                 created_at: version.created_at,
             })
             .collect())
+    }
+
+    /// Reads the captured bytes. A transcript request must name the binding
+    /// on that exact message, including when it lives in an exploration.
+    pub async fn snapshot_preview(
+        &self,
+        project: &str,
+        version: &str,
+        binding: Option<(&str, i64, &str)>,
+    ) -> Result<SnapshotPreview> {
+        use crate::explorations::service::working_project_in;
+        let store = &self.0.store;
+        let (root, workspace_editor) = if let Some((frame, seq, link)) = binding {
+            let (working, scope) = working_project_in(store, &self.0.config.data, frame)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                working.id == project,
+                "This conversation belongs to another project"
+            );
+            let links = store
+                .list_message_resource_links(frame, seq, seq.checked_add(1))
+                .await?;
+            anyhow::ensure!(
+                links.iter().any(|l| l.message_seq == seq
+                    && l.id == link
+                    && l.status == "ready"
+                    && l.artifact_version_id.as_deref() == Some(version)),
+                "This version is not attached to the message"
+            );
+            (
+                working.root,
+                matches!(scope, wisp_store::StateScope::Mainline { .. }),
+            )
+        } else {
+            let context = store
+                .get_artifact_version_context(version)
+                .await?
+                .context("Unknown artifact version")?;
+            anyhow::ensure!(
+                context.project_id == project
+                    && store.frame_state_scope(&context.root_frame_id).await?
+                        == Some(wisp_store::StateScope::mainline(project)),
+                "This version is outside the project scope"
+            );
+            (
+                std::path::PathBuf::from(self.project_root(project).await?),
+                true,
+            )
+        };
+        let (context, bytes) = crate::method_search::coordinator::load_artifact_bytes(
+            store,
+            &root,
+            project,
+            version,
+            32 * 1024 * 1024,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        let logical_key = context.logical_key.as_deref().unwrap_or_default();
+        let source = logical_key
+            .strip_prefix("path:")
+            .or_else(|| logical_key.strip_prefix("source:"))
+            .filter(|path| {
+                workspace_editor
+                    && !path.is_empty()
+                    && std::path::Path::new(path).is_relative()
+                    && wisp_tools::safety::validate_file_path(&root, path).is_ok()
+            })
+            .map(str::to_owned);
+        let mime = context.version.content_type;
+        let body = if mime.starts_with("image/") || mime == "application/pdf" {
+            SnapshotBody::Media { mime, bytes }
+        } else if let Some(text) =
+            wisp_tools::read::document_markdown(std::path::Path::new(&context.filename), &bytes)
+        {
+            SnapshotBody::Text(text.map_err(anyhow::Error::msg)?)
+        } else {
+            SnapshotBody::Text(
+                String::from_utf8(bytes).context("This snapshot has no text preview")?,
+            )
+        };
+        Ok(SnapshotPreview { source, body })
     }
 
     /// Saves a copy of one version of an artifact where the researcher
@@ -4853,10 +5173,7 @@ impl Server {
         use wisp_store::ExecutionContextKind;
         let mut options = Vec::new();
         for context in self.0.store.list_execution_contexts().await? {
-            if !matches!(
-                context.kind,
-                ExecutionContextKind::Local | ExecutionContextKind::Ssh
-            ) {
+            if context.kind == ExecutionContextKind::Wsl && !cfg!(windows) {
                 continue;
             }
             let shared = wisp_dto::ExecutionContext {
@@ -5118,7 +5435,22 @@ impl Server {
                 frames.swap(0, at);
             }
         }
-        crate::origin::find(&self.0.store, &frames, &path).await
+        crate::origin::find(&self.0.store, &frames, &path, None).await
+    }
+
+    /// Resolve a recorded input as of the consuming cell, even when a later
+    /// run replaced the file or the workspace no longer contains it.
+    pub async fn upstream_file_origin(
+        &self,
+        project: &str,
+        session: &str,
+        path: &str,
+        before: i64,
+    ) -> Result<Option<FileOrigin>> {
+        self.own_conversation(project, session).await?;
+        let root = std::path::PathBuf::from(self.project_root(project).await?);
+        let path = crate::origin::relative(&root, path).context("That is not a project file")?;
+        crate::origin::find(&self.0.store, &[session.to_owned()], &path, Some(before)).await
     }
 
     /// What a run wrote in full, or the end of it when it is very long.
@@ -5272,6 +5604,16 @@ impl Server {
         let choice = match wanted {
             "" => Choice::Unset,
             RUNS_LOCALLY => Choice::Local,
+            id if cfg!(windows) && id.starts_with("wsl:") => {
+                ensure!(
+                    store
+                        .get_execution_context(id)
+                        .await?
+                        .is_some_and(|c| c.kind == wisp_store::ExecutionContextKind::Wsl),
+                    "Unknown WSL distribution"
+                );
+                Choice::Remote(id.into())
+            }
             alias => {
                 ensure!(
                     ssh_hosts::load(store)
@@ -5813,13 +6155,41 @@ impl Server {
         selection: PaperSelection,
         audience: PaperAudience,
     ) -> Result<()> {
+        self.bind_paper_evidence(
+            project,
+            version,
+            PaperEvidenceTarget {
+                item: Some(item.to_owned()),
+                supported_claim: None,
+            },
+            kind,
+            source,
+            purpose,
+            selection,
+            audience,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bind_paper_evidence(
+        &self,
+        project: &str,
+        version: &str,
+        target: PaperEvidenceTarget,
+        kind: PaperSourceKind,
+        source: &str,
+        purpose: &str,
+        selection: PaperSelection,
+        audience: PaperAudience,
+    ) -> Result<()> {
         let _admission = self.0.admission.read().await;
         self.known_project(project).await?;
         crate::papers::bind(
             &self.0.store,
             project,
             version,
-            item,
+            target,
             kind,
             source,
             purpose,
@@ -6281,6 +6651,7 @@ impl Server {
     /// Adds an expert, or changes the one `input.id` names. One that ships
     /// with Wisp keeps its instructions.
     pub async fn save_expert(&self, input: ExpertInput) -> Result<Vec<Expert>> {
+        let _write = self.0.expert_write.lock().await;
         let model = input.model.trim();
         ensure!(
             model.is_empty()
@@ -6325,7 +6696,31 @@ impl Server {
     /// Removes an expert of the user's own. Conversations started as it go
     /// on under the instructions they were given.
     pub async fn delete_expert(&self, id: &str) -> Result<Vec<Expert>> {
+        let _write = self.0.expert_write.lock().await;
         crate::experts::remove(&self.0.store, id).await
+    }
+
+    pub async fn reader_model(&self) -> Result<String> {
+        crate::experts::reader_profile(&self.0.store).await
+    }
+
+    pub async fn set_reader_model(&self, profile: &str) -> Result<String> {
+        let _write = self.0.expert_write.lock().await;
+        ensure!(
+            profile.is_empty()
+                || self
+                    .0
+                    .model
+                    .read()
+                    .unwrap()
+                    .settings()
+                    .profiles
+                    .iter()
+                    .any(|saved| saved.id == profile),
+            "That model was removed; choose another"
+        );
+        crate::experts::set_reader_profile(&self.0.store, profile).await?;
+        Ok(profile.to_owned())
     }
 
     /// Puts away the review that followed the latest turn.
@@ -6570,10 +6965,30 @@ impl Server {
         let _admission = self.0.admission.read().await;
         self.own_conversation(project, session).await?;
         let effort = options.reasoning_effort.trim();
-        ensure!(
-            EFFORTS.contains(&effort),
-            "Choose one of the listed reasoning efforts"
-        );
+        let offered = self
+            .0
+            .model
+            .read()
+            .unwrap()
+            .magpie
+            .as_ref()
+            .and_then(|model| model.magpie_efforts.as_ref())
+            .map_or_else(
+                || EFFORTS.contains(&effort),
+                |levels| effort.is_empty() || levels.iter().any(|level| level == effort),
+            );
+        if !offered {
+            // A gateway change must not prevent editing unrelated conversation settings.
+            ensure!(
+                self.0
+                    .store
+                    .frame_reasoning_effort(session)
+                    .await?
+                    .as_deref()
+                    == Some(effort),
+                "Choose one of the listed reasoning efforts"
+            );
+        }
         self.0
             .store
             .set_frame_reasoning_effort(session, project, (!effort.is_empty()).then_some(effort))
@@ -6866,7 +7281,7 @@ impl Server {
         earlier: &[AsideExchange],
         question: &str,
     ) -> Result<AsideAnswer> {
-        self.ask_aside_about(project, session, None, earlier, question)
+        self.ask_aside_about(project, session, None, None, earlier, question)
             .await
     }
 
@@ -6884,15 +7299,16 @@ impl Server {
         earlier: &[AsideExchange],
         question: &str,
     ) -> Result<AsideAnswer> {
-        self.ask_aside_about(project, session, Some(run), earlier, question)
+        self.ask_aside_about(project, session, Some(run), None, earlier, question)
             .await
     }
 
-    async fn ask_aside_about(
+    pub async fn ask_aside_about(
         &self,
         project: &str,
         session: &str,
         run: Option<&str>,
+        acp_agent: Option<&str>,
         earlier: &[AsideExchange],
         question: &str,
     ) -> Result<AsideAnswer> {
@@ -6915,21 +7331,27 @@ impl Server {
             }
         };
         let store = &self.0.store;
-        let options = self.stored_options(session).await?;
-        let mut model = self.0.model.read().unwrap().pick(&options.model)?.provider;
-        // The request goes the way a turn would.
-        let routes = crate::network::load(store).await;
-        crate::network::route_model(&mut model.proxy, &routes);
+        let provider = if acp_agent.is_none() {
+            let options = self.stored_options(session).await?;
+            let mut model = self.0.model.read().unwrap().pick(&options.model)?.provider;
+            let routes = crate::network::load(store).await;
+            crate::network::route_model(&mut model.proxy, &routes);
+            Some((self.0.models)(model))
+        } else {
+            None
+        };
         let messages = store
             .load_recent_turn_preview_messages(session, crate::aside::TURNS)
             .await?;
-        let provider = (self.0.models)(model);
         // As the WebView's side chat does, the model first says what kind of
         // question it is, unless it is about a run, whose scope the card
         // chose. One it cannot classify is answered on a best-effort reading.
-        let intent = match snapshot {
-            Some(_) => None,
-            None => Some(
+        let intent = match (&snapshot, &provider) {
+            (Some(_), _) => None,
+            (None, None) => Some(wisp_app::side_question::Intent::fallback(
+                crate::aside::terms(question),
+            )),
+            (None, Some(provider)) => Some(
                 match wisp_app::side_question::classify(
                     provider.as_ref(),
                     question,
@@ -6959,14 +7381,38 @@ impl Server {
             .await?;
         let before = history.len().saturating_sub(messages.len());
         let sources = crate::aside::sources(&wanted, &history[..before]);
-        match crate::aside::ask(
-            provider.as_ref(),
+        let request = crate::aside::request(
             &messages,
             snapshot.as_deref(),
             intent.map(|intent| intent.scope),
             &sources,
             earlier,
             question,
+        );
+        if let Some(id) = acp_agent {
+            let cwd = self.project_root(project).await?;
+            let prompt = request
+                .iter()
+                .map(|message| format!("[{:?}]\n{}", message.role, message.content.as_text()))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let handle = crate::acp_agents::launch(store, id).await?;
+            let result = tokio::time::timeout(
+                crate::aside::WAIT,
+                handle.read_only_answer(std::path::Path::new(&cwd), &prompt),
+            )
+            .await;
+            handle.shutdown(std::time::Duration::from_secs(2)).await;
+            return Ok(AsideAnswer {
+                text: result
+                    .context("The ACP agent did not answer within two minutes")?
+                    .map_err(anyhow::Error::msg)?,
+                sources,
+            });
+        }
+        match crate::aside::ask(
+            provider.context("Configure a model in Settings")?.as_ref(),
+            &request,
         )
         .await
         {
@@ -7329,6 +7775,9 @@ pub(crate) fn mark_superseded(mut rows: Vec<ReplyArtifact>) -> Vec<ReplyArtifact
 /// Where an output in the research journey came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JourneySource {
+    /// Immutable version and originating conversation, when captured.
+    pub snapshot: Option<(String, String)>,
+    pub input_snapshots: Vec<Option<(String, String)>>,
     /// The producing run and what it read; empty when no run is recorded.
     pub source: wisp_dto::ResearchJourneySource,
     /// Where the output is in the project, when it is a project file.
@@ -7363,8 +7812,22 @@ fn project_path(logical_key: Option<&str>) -> Option<String> {
 }
 
 /// One kept version of an artifact.
+#[derive(Debug)]
+pub struct SnapshotPreview {
+    pub source: Option<String>,
+    pub body: SnapshotBody,
+}
+
+#[derive(Debug)]
+pub enum SnapshotBody {
+    Media { mime: String, bytes: Vec<u8> },
+    Text(String),
+}
+
+/// One kept version of an artifact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactVersionRow {
+    pub snapshot: bool,
     pub id: String,
     /// From 1, the first time the file was written.
     pub number: i64,
@@ -7377,7 +7840,7 @@ pub struct ArtifactVersionRow {
 
 /// Reasoning efforts a conversation may ask for. Empty is the model's default.
 pub const EFFORTS: &[&str] = &[
-    "", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+    "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
 
 /// A subscription and who is signed in to it.
@@ -7730,6 +8193,7 @@ fn rules_file(root: &str) -> std::path::PathBuf {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EnvironmentsView {
+    pub wsl: Vec<String>,
     pub hosts: Vec<SshHostRow>,
     /// Alias of the host new work runs on; `None` is this computer.
     pub default: Option<String>,
@@ -8263,9 +8727,10 @@ pub use crate::model_view::{ModelRowKind, ModelView, ModelViewRow, SentContext};
 pub use crate::origin::FileOrigin;
 pub use crate::papers::{
     Paper, PaperAudience, PaperCapsule, PaperCapsuleStatus, PaperCapture, PaperCheck, PaperDrift,
-    PaperFinding, PaperInput, PaperItem, PaperItemInput, PaperItemKind, PaperLevel, PaperLineage,
-    PaperLineageQuality, PaperPolicy, PaperRerun, PaperRerunOutput, PaperRerunStatus, PaperRow,
-    PaperSelection, PaperSource, PaperSourceKind, PaperVersion, PaperVersionState,
+    PaperEvidenceTarget, PaperFinding, PaperInput, PaperItem, PaperItemInput, PaperItemKind,
+    PaperLevel, PaperLineage, PaperLineageQuality, PaperPolicy, PaperRerun, PaperRerunOutput,
+    PaperRerunStatus, PaperRow, PaperSelection, PaperSource, PaperSourceKind, PaperVersion,
+    PaperVersionState,
 };
 pub use crate::pet::{Pet, PetLook, SHEET_HEIGHT, SHEET_WIDTH};
 pub use crate::plugins::PluginRow;

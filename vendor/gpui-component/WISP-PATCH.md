@@ -14,7 +14,8 @@ selected through the `[patch.crates-io]` section of `apps/gpui/Cargo.toml`.
 
 ## Local change
 
-Only `src/text/node.rs` is changed, at the places marked `WISP PATCH`:
+Wisp customizes the text view in `src/text/node.rs`, `src/text/inline.rs` and
+`src/text/text_view.rs`.
 
 - `Node::render_block`, `Node::Root`: a text view that does not scroll draws
   its root with `is_last: true` and passed that to every top-level block, so
@@ -33,6 +34,25 @@ Only `src/text/node.rs` is changed, at the places marked `WISP PATCH`:
 These follow Wisp's weight rule (no Semibold or Bold); a test in
 `apps/gpui/src/workspace/surfaces.rs` rejects `FontWeight::BOLD` or
 `SEMIBOLD` in `src/text/node.rs` outside comments.
+
+Text views also accept two optional callbacks. `on_link` routes text and
+linked-image clicks to the owning message. The desktop uses its saved file
+bindings or asks before opening a web address. Other views keep the upstream
+link behavior. `on_selection` returns rendered text at the end of a selection
+so Wisp can quote a passage or save it in Highlights. Keep these hooks until
+the upstream component exposes equivalent events.
+
+When the host supplies a table copy label, the Markdown parser prepares the
+visible cell text once per parsed table. A button above that table copies it
+as TSV, including the header and empty cells. Each table uses its own source
+position for the button ID.
+
+Text views can also mark saved excerpts across paragraph boundaries, links,
+headings, code blocks and table cells. The parsed document caches UTF-8
+ranges until the document or the conversation's saved excerpts change.
+
+`InputState::selected_byte_range` lets the script editor read selection line
+numbers from its rope without allocating the full text on each selection change.
 
 ## Removal
 

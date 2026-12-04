@@ -230,6 +230,11 @@ impl LibraryStore {
                 item.source_session_id,
                 item.source_path.as_deref().unwrap_or_default()
             )
+        } else if let Some(path) = item.source_path.as_ref().filter(|_| item.kind == "text") {
+            format!(
+                "file-text\0{}\0{}\0{}\0{}",
+                item.source_project_id, item.source_session_id, path, content_hash
+            )
         } else {
             format!(
                 "{}\0{}\0{}\0{}",

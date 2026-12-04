@@ -346,6 +346,48 @@ impl AcpSessionHandle {
         .await
     }
 
+    /// Ask once on a dedicated handle. No MCP servers are supplied and all
+    /// permission requests are rejected. The caller owns shutdown and timeout.
+    pub async fn read_only_answer(&self, cwd: &Path, question: &str) -> Result<String, String> {
+        let start = self
+            .new_session(cwd, vec![])
+            .await
+            .map_err(|e| e.to_string())?;
+        let id = start.session_id.to_string();
+        let prompt = self.prompt_text(start.session_id, question);
+        tokio::pin!(prompt);
+        let mut answer = String::new();
+        loop {
+            tokio::select! {
+                // An update sent before the prompt response may already be
+                // queued when both futures wake on the same poll.
+                biased;
+                event = self.next_event() => match event {
+                    Some(AcpSessionEvent::Update { session_id, kind: AcpUpdateKind::AgentMessage, payload, .. }) if session_id == id => {
+                        if let Some(text) = payload.pointer("/content/text").or_else(|| payload.get("text")).and_then(serde_json::Value::as_str) {
+                            answer.push_str(text);
+                        }
+                    }
+                    Some(AcpSessionEvent::Permission(request)) => {
+                        let reject = request.options.iter().find(|option| matches!(option.kind, AcpPermissionKind::RejectOnce | AcpPermissionKind::RejectAlways));
+                        self.respond_permission(request.request_id, reject.map(|option| option.id.clone())).map_err(|e| e.to_string())?;
+                    }
+                    Some(AcpSessionEvent::Update { .. }) => {}
+                    Some(AcpSessionEvent::Exited { error }) => return Err(error.unwrap_or_else(|| "ACP Agent exited.".into())),
+                    None => return Err("ACP Agent event stream closed.".into()),
+                },
+                result = &mut prompt => {
+                    result.map_err(|e| e.to_string())?;
+                    break;
+                }
+            }
+        }
+        if answer.trim().is_empty() {
+            return Err("The ACP Agent returned no answer.".into());
+        }
+        Ok(answer.trim().to_owned())
+    }
+
     pub async fn prompt(
         &self,
         session_id: SessionId,

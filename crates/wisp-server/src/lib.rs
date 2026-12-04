@@ -45,6 +45,7 @@ mod plugins;
 mod progress;
 mod project_archive;
 mod project_folder;
+mod project_reader;
 mod project_sync;
 pub mod queue;
 mod quick_actions;
@@ -173,6 +174,8 @@ struct Inner {
     /// The loop that fires scheduled tasks was started.
     scheduling: AtomicBool,
     admission: RwLock<()>,
+    docx_review_write: tokio::sync::Mutex<()>,
+    expert_write: tokio::sync::Mutex<()>,
     /// How far the project export or import under way has got.
     archive: crate::project_archive::TransferReporter,
     _lock: File,
@@ -511,6 +514,8 @@ impl Server {
             remote: Default::default(),
             scheduling: AtomicBool::new(false),
             admission: RwLock::new(()),
+            docx_review_write: Default::default(),
+            expert_write: Default::default(),
             archive: Default::default(),
             _lock: lock,
             models,
@@ -1125,6 +1130,7 @@ impl Server {
                 .await?;
         }
         session.live.lock().unwrap().timer_open = timer_open;
+        let reader = self.reader_job(&request, &options, model.as_ref()).await?;
         let engine = match (acp, model) {
             (Some(agent), _) => Engine::Acp(
                 agent,
@@ -1207,8 +1213,15 @@ impl Server {
             let running = session.clone();
             let input = request.clone();
             let (task, side_model) = match engine {
-                Engine::Wisp(agent, side_model) => (
+                Engine::Wisp(mut agent, side_model) => (
                     tokio::spawn(async move {
+                        if let Some(note) =
+                            project_reader::turn_evidence(reader, &inner.0.store, &running, &input)
+                                .await?
+                        {
+                            agent.ctx.inject_user(note);
+                            agent.ctx.prefix_runtime_injections_to_user();
+                        }
                         runtime::run(
                             inner.0.store.clone(),
                             *agent,
@@ -1231,6 +1244,9 @@ impl Server {
                 ),
                 Engine::Acp(agent, offered) => (
                     tokio::spawn(async move {
+                        let evidence =
+                            project_reader::turn_evidence(reader, &inner.0.store, &running, &input)
+                                .await?;
                         acp_turn::run(
                             inner.0.store.clone(),
                             running,
@@ -1240,6 +1256,7 @@ impl Server {
                             root,
                             agent,
                             offered,
+                            evidence,
                         )
                         .await
                     }),
@@ -1432,6 +1449,7 @@ impl Server {
         live.written.clear();
         live.draft.clear();
         live.message_seqs = page.messages.iter().map(|(seq, _)| *seq).collect();
+        live.resources = page.resources;
         live.saved_through = page.latest_seq;
         live.messages = page.messages.into_iter().map(|(_, msg)| msg).collect();
         live.next_before_seq = page.next_before_seq;
@@ -1887,7 +1905,11 @@ impl Server {
         let use_live = live.running && request.before_seq.is_none();
         let seqs: Vec<i64> = page.messages.iter().map(|(seq, _)| *seq).collect();
         let saved: Vec<_> = page.messages.into_iter().map(|(_, msg)| msg).collect();
-        let mut items = runtime::items(if use_live { &live.messages } else { &saved });
+        let mut items = if use_live {
+            runtime::items_with_resources(&live.messages, &live.message_seqs, &live.resources)
+        } else {
+            runtime::items_with_resources(&saved, &seqs, &page.resources)
+        };
         outcomes.extend(live.outcomes.clone());
         for item in &mut items {
             if let Some(outcome) = item.call_id.as_ref().and_then(|id| outcomes.get(id)) {

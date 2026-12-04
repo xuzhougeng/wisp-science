@@ -15,6 +15,7 @@ pub mod paper_evidence;
 pub mod publication_capsule;
 pub mod publication_reproduction;
 pub mod remote_file;
+pub mod resource_refs;
 pub mod runtime_config_tool;
 pub mod runtime_launch;
 pub mod session_context_tool;
@@ -23,6 +24,7 @@ pub mod ssh_guard;
 pub mod ssh_hosts;
 pub mod ssh_master;
 pub mod storage_prefs;
+pub mod wsl_contexts;
 
 mod run_context;
 

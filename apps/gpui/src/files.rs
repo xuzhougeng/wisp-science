@@ -223,7 +223,7 @@ impl FilesState {
         })
     }
 
-    fn current(&self, ticket: &Ticket) -> bool {
+    pub fn current(&self, ticket: &Ticket) -> bool {
         let latest = if ticket.preview {
             self.preview_generation
         } else {
@@ -478,8 +478,13 @@ pub struct RemoteLook {
 /// What a file of a host is shown as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteShown {
+    Pdf,
+    Document(String),
     /// Text, cut to its first megabyte when `truncated`.
-    Text { text: String, truncated: bool },
+    Text {
+        text: String,
+        truncated: bool,
+    },
     /// A picture; the window holds it.
     Picture,
     /// A picture larger than a preview fetches, which was not fetched.
@@ -509,6 +514,8 @@ impl RemoteLook {
                 truncated: *truncated,
             },
             RemoteFileBody::Picture { .. } => RemoteShown::Picture,
+            RemoteFileBody::Pdf(_) => RemoteShown::Pdf,
+            RemoteFileBody::Document(text) => RemoteShown::Document(text.clone()),
             RemoteFileBody::TooLarge { limit } => RemoteShown::TooLarge(*limit),
             RemoteFileBody::NotShown => RemoteShown::NotShown,
         }));
@@ -536,7 +543,7 @@ impl RemoteLook {
     pub fn message(&self) -> Option<String> {
         match self.shown.as_ref()? {
             Ok(RemoteShown::TooLarge(limit)) => Some(crate::i18n::fill(
-                tr("This picture is larger than {}, so it was not fetched. Copy it to this computer to look at it."),
+                tr("This file is larger than the {} preview limit. Copy it to this computer to look at it."),
                 &[&size_label(*limit)],
             )),
             Ok(RemoteShown::NotShown) => Some(
@@ -555,8 +562,13 @@ pub fn shows_as_markdown(path: &str, text: &str) -> bool {
     is_markdown(path) && text.len() <= MARKDOWN_LIMIT
 }
 
-/// The folder above `path` on a host, or none at the top of its disk. The
-/// path is the host's own real one, as a listing reports it.
+/// Replace a submitted path with the SSH host's resolved path only while
+/// the field still holds that request. Leave the caret alone on an exact match.
+pub fn resolved_folder<'a>(requested: &str, input: &str, resolved: &'a str) -> Option<&'a str> {
+    (input == requested && resolved != input).then_some(resolved)
+}
+
+/// The folder above `path` on a host, or none at the top of its disk.
 pub fn remote_parent(path: &str) -> Option<String> {
     let path = path.trim_end_matches('/');
     let (above, _) = path.rsplit_once('/')?;
@@ -616,6 +628,21 @@ pub fn origin_detail(origin: &wisp_server::desktop::FileOrigin) -> String {
             .collect::<Vec<_>>()
             .join("\n");
         parts.push(format!("{}\n\n{read}", crate::i18n::tr("It read:")));
+    }
+    if let Some(env) = &origin.environment {
+        let mut lines: Vec<_> = env.name.iter().cloned().collect();
+        lines.extend(env.packages.iter().map(|pkg| {
+            format!("{} {}", pkg.name, pkg.version)
+                .trim_end()
+                .to_owned()
+        }));
+        if !lines.is_empty() {
+            parts.push(format!(
+                "{}\n\n{}",
+                tr("Recorded environment"),
+                crate::present::fenced(&lines.join("\n"), "text")
+            ));
+        }
     }
     parts.join("\n\n")
 }
@@ -884,6 +911,52 @@ pub enum Script {
     R,
 }
 
+pub fn register_script_grammars() {
+    use gpui_component::highlighter::{LanguageConfig, LanguageRegistry};
+
+    let registry = LanguageRegistry::singleton();
+    for (script, grammar, highlights) in [
+        (
+            Script::Python,
+            tree_sitter_python::LANGUAGE,
+            tree_sitter_python::HIGHLIGHTS_QUERY,
+        ),
+        (
+            Script::R,
+            tree_sitter_r::LANGUAGE,
+            tree_sitter_r::HIGHLIGHTS_QUERY,
+        ),
+    ] {
+        let name = script.statement_language();
+        registry.register(
+            name,
+            &LanguageConfig::new(name, grammar.into(), vec![], highlights, "", ""),
+        );
+    }
+}
+
+/// One-based, inclusive source lines, matching the WebView when the
+/// selection ends just after a newline. Rope lookups avoid copying the draft.
+pub fn selected_script_lines(
+    text: &gpui_component::Rope,
+    range: std::ops::Range<usize>,
+) -> Option<(usize, usize)> {
+    use gpui_component::RopeExt;
+    if range.is_empty() {
+        return None;
+    }
+    let first = text.offset_to_point(range.start).row + 1;
+    let end = text.offset_to_point(range.end);
+    Some((
+        first,
+        if end.column == 0 {
+            end.row
+        } else {
+            end.row + 1
+        },
+    ))
+}
+
 impl Script {
     /// By its name, as the WebView tells them: `.py` and `.pyw` are Python,
     /// `.r` in either case is R.
@@ -992,6 +1065,8 @@ pub fn is_dirty(disk: &str, edited: &str) -> bool {
 /// The script being edited in the preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Editing {
+    pub selected_lines: Option<(usize, usize)>,
+    pub target: String,
     pub project: String,
     pub path: String,
     pub script: Script,
@@ -1155,6 +1230,15 @@ mod tests {
         assert_eq!(remote_parent("/home").as_deref(), Some("/"));
         // The top of the disk has nothing above it, and neither has a
         // folder that has not been listed yet.
+        assert_eq!(
+            resolved_folder("~/run 1", "~/run 1", "/home/u/run 1"),
+            Some("/home/u/run 1")
+        );
+        assert_eq!(
+            resolved_folder("~/run 1", "~/run 10", "/home/u/run 1"),
+            None
+        );
+        assert_eq!(resolved_folder("/", "/", "/"), None);
         assert_eq!(remote_parent("/"), None);
         assert_eq!(remote_parent(""), None);
         assert_eq!(remote_child("/home/lab", "data"), "/home/lab/data");
@@ -1202,11 +1286,15 @@ mod tests {
             },
         ));
         assert_eq!(look.shown, Some(Ok(RemoteShown::Picture)));
+        look.answered(&answer(Some(4), RemoteFileBody::Pdf(vec![1, 2, 3, 4])));
+        assert_eq!(look.shown, Some(Ok(RemoteShown::Pdf)));
+        look.answered(&answer(Some(12), RemoteFileBody::Document("Hello".into())));
+        assert_eq!(look.shown, Some(Ok(RemoteShown::Document("Hello".into()))));
         // An answer without a size keeps the listing's.
         let mut big = RemoteLook::new("gpu".into(), "/fig/big.png".into(), Some(40 << 20));
         big.answered(&answer(None, RemoteFileBody::TooLarge { limit: 32 << 20 }));
         assert_eq!(big.note(), "40.0 MB");
-        assert!(big.message().unwrap().contains("larger than 32.0 MB"));
+        assert!(big.message().unwrap().contains("32.0 MB preview limit"));
         big.answered(&answer(Some(9), RemoteFileBody::NotShown));
         assert!(big.message().unwrap().contains("Copy it to this computer"));
         big.shown = Some(Err("Remote file request failed (exit 66)".into()));
@@ -1225,6 +1313,9 @@ mod tests {
     #[test]
     fn a_files_origin_names_the_call_and_shows_what_it_ran() {
         let origin = wisp_server::desktop::FileOrigin {
+            cell_index: 1,
+            upstream: Vec::new(),
+            environment: None,
             session: "s1".into(),
             title: " Count the reads ".into(),
             tool: "python".into(),
@@ -1263,6 +1354,17 @@ mod tests {
             "Written by python in “a conversation”."
         );
         assert_eq!(origin_detail(&bare), "");
+        let recorded = wisp_server::desktop::FileOrigin {
+            environment: Some(wisp_dto::ProvEnv {
+                name: Some("kernel".into()),
+                packages: vec![wisp_dto::ProvPkg {
+                    name: "numpy".into(),
+                    version: "2.1".into(),
+                }],
+            }),
+            ..bare
+        };
+        assert!(origin_detail(&recorded).contains("kernel\nnumpy 2.1"));
         assert!(origin_line(None).starts_with("No conversation of this project"));
     }
 
@@ -1734,6 +1836,50 @@ mod tests {
             base64: None,
             truncated,
             total_bytes: text.map(|text| text.len() as u64),
+        }
+    }
+
+    #[test]
+    fn script_editor_selected_lines_follow_unicode_and_trailing_newlines() {
+        let text = gpui_component::Rope::from("甲\n🧪plot()\n\n");
+        let second = "甲\n".len();
+        assert_eq!(selected_script_lines(&text, second..second), None);
+        assert_eq!(
+            selected_script_lines(&text, second.."甲\n🧪".len()),
+            Some((2, 2))
+        );
+        assert_eq!(
+            selected_script_lines(&text, 0..text.len() - 1),
+            Some((1, 2))
+        );
+        assert_eq!(
+            selected_script_lines(&text, text.len() - 1..text.len()),
+            Some((3, 3))
+        );
+    }
+
+    #[test]
+    fn script_editor_colours_comments_in_both_editable_languages() {
+        use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
+        register_script_grammars();
+        for (path, code) in [
+            ("analysis.py", "x = 3\n# note"),
+            ("plot.R", "x <- 3\n# note"),
+        ] {
+            let language = Script::of(path).unwrap().statement_language();
+            let mut highlighter = SyntaxHighlighter::new(language);
+            highlighter.update(None, &gpui_component::Rope::from(code));
+            let theme = HighlightTheme::default_dark();
+            let comment = code.find('#').unwrap()..code.len();
+            let style = theme.style("comment").unwrap();
+            assert!(style.color.is_some());
+            assert!(
+                highlighter
+                    .styles(&(0..code.len()), &theme)
+                    .iter()
+                    .any(|(range, s)| range == &comment && s.color == style.color),
+                "{language}"
+            );
         }
     }
 

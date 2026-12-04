@@ -146,7 +146,7 @@ impl Command {
             Command::ClosePanel => tr("Close the side panel"),
             Command::ToggleSidebar => tr("Show or hide the sidebar"),
             Command::ExportProject => tr("Export this project as an archive"),
-            Command::ImportConversations => tr("Import conversations from Codex or Claude Code"),
+            Command::ImportConversations => tr("Import conversations"),
             Command::NewProject => tr("New project…"),
             Command::ImportProject => tr("Import a project archive or folder package"),
             Command::WebViewImport => tr("Bring over projects from the WebView desktop"),
@@ -388,7 +388,8 @@ impl Section {
 
     /// The sections the add-context box fills from what the window already
     /// reads, rather than from a search of the host.
-    const OFFERED: [Section; 5] = [
+    const OFFERED: [Section; 6] = [
+        Section::Projects,
         Section::Artifacts,
         Section::Environments,
         Section::Runtimes,
@@ -505,6 +506,7 @@ impl Entry {
     /// runtime by "runtime".
     fn search_text(&self) -> String {
         match self {
+            Entry::Project { name, .. } => format!("project {} {name}", tr("Projects")),
             Entry::Artifact { name, detail, .. } => format!("{name} {detail}"),
             Entry::Environment { id, label, detail } => {
                 format!("server environment {label} {id} {detail}")
@@ -553,7 +555,11 @@ impl Entry {
                 id: id.clone(),
                 name: name.clone(),
             },
-            Entry::Project { .. } | Entry::Memo { .. } | Entry::Command(_) => return None,
+            Entry::Project { id, name, .. } => Chip::Project {
+                id: id.clone(),
+                name: name.clone(),
+            },
+            Entry::Memo { .. } | Entry::Command(_) => return None,
         })
     }
 
@@ -649,7 +655,7 @@ fn artifact_detail(row: &ArtifactRow) -> String {
 
 /// Where work can run: this computer, then the saved SSH hosts, each by
 /// the execution context id the host knows it by.
-pub fn environment_entries(hosts: &[SshHostRow]) -> Vec<Entry> {
+pub fn environment_entries(hosts: &[SshHostRow], wsl: &[String]) -> Vec<Entry> {
     let mut entries = vec![Entry::Environment {
         id: "local".into(),
         label: tr("This computer").into(),
@@ -659,6 +665,11 @@ pub fn environment_entries(hosts: &[SshHostRow]) -> Vec<Entry> {
         id: format!("ssh:{}", host.alias),
         label: host.alias.clone(),
         detail: format!("ssh:{}", host.alias),
+    }));
+    entries.extend(wsl.iter().map(|id| Entry::Environment {
+        id: id.clone(),
+        label: id.strip_prefix("wsl:").unwrap_or(id).into(),
+        detail: id.clone(),
     }));
     entries
 }
@@ -937,6 +948,7 @@ impl PaletteState {
             .collect();
         entries.extend(self.files.iter().take(FILES).cloned().map(Entry::File));
         if attach {
+            entries.extend(self.offered_in(Section::Projects));
             // The open project's artifacts, then other projects', as the
             // WebView ranks them.
             entries.extend(self.offered_in(Section::Artifacts));
@@ -1427,7 +1439,7 @@ mod tests {
             alias: "gpu".into(),
             ..Default::default()
         }];
-        let places: Vec<Option<Chip>> = environment_entries(&hosts)
+        let places: Vec<Option<Chip>> = environment_entries(&hosts, &["wsl:Debian".into()])
             .iter()
             .map(Entry::chip)
             .collect();
@@ -1441,6 +1453,10 @@ mod tests {
                 Some(Chip::Environment {
                     id: "ssh:gpu".into(),
                     label: "gpu".into()
+                }),
+                Some(Chip::Environment {
+                    id: "wsl:Debian".into(),
+                    label: "Debian".into()
                 }),
             ]
         );
@@ -1581,7 +1597,11 @@ mod tests {
         assert!(state.offer(opening, Section::Memos, memo_entries(&[memo])));
         assert!(state.offer(opening, Section::Workflows, workflow_entries(&[workflow])));
         assert!(state.offer(opening, Section::Runtimes, runtime_entries(&[], &[])));
-        assert!(state.offer(opening, Section::Environments, environment_entries(&hosts)));
+        assert!(state.offer(
+            opening,
+            Section::Environments,
+            environment_entries(&hosts, &[])
+        ));
         assert!(state.offer(
             opening,
             Section::Artifacts,
@@ -1593,7 +1613,7 @@ mod tests {
             state.offer(
                 opening,
                 Section::Memos,
-                environment_entries(&[])
+                environment_entries(&[], &[])
                     .into_iter()
                     .chain(memo_entries(&[ProjectMemo {
                         title: "Primers".into(),
@@ -1683,7 +1703,7 @@ mod tests {
         // Only artifacts of another project are taken from the host.
         let mut mixed = elsewhere_entries(&[other("far", "q"), other("away", "r")]);
         mixed.extend(artifact_entries(&[artifact("stray", "s", 1)], None));
-        mixed.extend(environment_entries(&[]));
+        mixed.extend(environment_entries(&[], &[]));
         assert!(state.accept_elsewhere(ticket, mixed));
         let ids = |state: &PaletteState| -> Vec<String> {
             state

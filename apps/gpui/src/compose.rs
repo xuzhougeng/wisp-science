@@ -57,6 +57,10 @@ pub fn suggestions(snapshot: &Snapshot) -> &[String] {
 pub enum Chip {
     /// Project-relative path.
     File(String),
+    Project {
+        id: String,
+        name: String,
+    },
     Conversation {
         id: String,
         title: String,
@@ -109,6 +113,7 @@ impl Chip {
     pub fn label(&self) -> String {
         match self {
             Chip::File(path) => crate::files::file_name(path).to_owned(),
+            Chip::Project { name, .. } => name.clone(),
             Chip::Conversation { title, .. } => title.clone(),
             Chip::Skill(name) => name.clone(),
             Chip::Artifact { name, .. } | Chip::Workflow { name, .. } => name.clone(),
@@ -120,6 +125,7 @@ impl Chip {
         match self {
             Chip::File(_) => "doc",
             Chip::Conversation { .. } => "chat",
+            Chip::Project { .. } => "folder",
             Chip::Skill(_) => "skill",
             Chip::Artifact { .. } => "layers",
             Chip::Environment { .. } => "server",
@@ -134,6 +140,7 @@ impl Chip {
         Some(match self {
             Chip::File(_) => return None,
             Chip::Conversation { id, .. } => ComposerReferenceArg::Session { id: id.clone() },
+            Chip::Project { id, .. } => ComposerReferenceArg::Project { id: id.clone() },
             Chip::Skill(name) => ComposerReferenceArg::Skill { name: name.clone() },
             Chip::Artifact { id, .. } => ComposerReferenceArg::Artifact { id: id.clone() },
             Chip::Environment { id, .. } => ComposerReferenceArg::Context { id: id.clone() },
@@ -180,7 +187,10 @@ impl Chip {
                 name: name.unwrap_or_else(|| id.clone()),
                 id: id.clone(),
             },
-            ComposerReferenceArg::Project { .. } => return None,
+            ComposerReferenceArg::Project { id } => Chip::Project {
+                id: id.clone(),
+                name: name.unwrap_or_else(|| id.clone()),
+            },
         })
     }
 }
@@ -491,6 +501,13 @@ pub fn with_quote(typed: &str, message: &str) -> String {
     } else {
         format!("{typed}\n\n{}\n\n", quote(message))
     }
+}
+
+/// Keep the source path with a selection taken from a file preview.
+pub fn with_file_passage(typed: &str, path: &str, text: &str) -> String {
+    let heading = wisp_dto::selected_excerpt_heading(path, true);
+    let quote = wisp_dto::blockquote_lines(text);
+    format!("{heading}{quote}\n{}", typed)
 }
 
 /// Why a conversation cannot be written to, the cases the WebView desktop
@@ -1149,6 +1166,14 @@ mod tests {
     }
 
     #[test]
+    fn a_file_passage_keeps_its_path_and_existing_draft() {
+        assert_eq!(
+            with_file_passage("explain", "scripts/分析.R", "x <- 1\nprint(x)"),
+            "Selected excerpt from workspace file `scripts/分析.R`:\n> x <- 1\n> print(x)\n\nexplain"
+        );
+    }
+
+    #[test]
     fn a_message_put_aside_gets_its_chips_back() {
         let sent = [
             ComposerReferenceArg::Session { id: "s1".into() },
@@ -1184,6 +1209,10 @@ mod tests {
                     title: "Title of s1".into(),
                 },
                 Chip::Skill("deseq2".into()),
+                Chip::Project {
+                    id: "p".into(),
+                    name: "p".into()
+                },
                 Chip::Artifact {
                     id: "a1".into(),
                     name: "plot.png".into(),
@@ -1205,12 +1234,8 @@ mod tests {
                 },
             ]
         );
-        // What it sends is what it sent, but for the project, which this
-        // composer does not attach.
         assert_eq!(pending.attachments(), ["data/qc.csv"]);
-        let mut expected = sent.to_vec();
-        expected.remove(2);
-        assert_eq!(pending.references(), expected);
+        assert_eq!(pending.references(), sent);
     }
 
     #[test]

@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::{Manager, State};
+use wisp_app::project_reader::plan_retry;
 use wisp_dto::{SwarmPhase, SwarmProgress, SwarmTaskStatus, SWARM_PRESENTATION};
-use wisp_store::FRAME_READER_RETRY_PREFIX;
 
 #[derive(Default)]
 pub(crate) struct SwarmCache(Mutex<HashMap<String, SwarmProgress>>);
@@ -77,12 +77,15 @@ pub(crate) async fn read_references(
     let scope = crate::research_assistant::take_project_scope(store, frame, &mut projects).await?;
     // Evidence recovered by a manual retry rides along with the next turn,
     // whether or not that turn references the project again.
-    let pending = take_pending_retry(store, frame).await;
     let join = |parts: [Option<String>; 3]| {
         let parts = parts.into_iter().flatten().collect::<Vec<_>>();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     };
     if projects.is_empty() && sessions.is_empty() {
+        let pending = store
+            .take_reader_evidence(frame)
+            .await
+            .map_err(|e| e.to_string())?;
         return Ok(join([scope, None, pending]));
     }
     let progress = wisp_core::swarm::SwarmReporter::new("reader", question, "", |update| {
@@ -110,53 +113,27 @@ pub(crate) async fn read_references(
             },
             error,
         );
-        // This turn will not reach the model; keep the recovered evidence for
-        // the next one instead of dropping it.
-        if let Some(pending) = &pending {
-            store_pending_retry(store, frame, pending).await;
-        }
     }
-    persist_snapshot(app, store, frame).await;
-    result.map(|injection| join([scope, injection, pending]))
-}
-
-async fn persist_snapshot(app: &tauri::AppHandle, store: &wisp_store::Store, frame: &str) {
-    if let Some(snapshot) = app.state::<AppState>().swarm_progress.get(frame) {
-        if let Ok(mut seq) = store.next_session_ui_event_seq(frame).await {
-            crate::append_ui_event(store, frame, &mut seq, progress_event(frame, &snapshot)).await;
-        }
-    }
-}
-
-fn pending_retry_key(frame: &str) -> String {
-    format!("{FRAME_READER_RETRY_PREFIX}{frame}")
-}
-
-/// Queue recovered evidence for the frame's next turn. Several retries before
-/// that turn accumulate in order.
-pub(crate) async fn store_pending_retry(store: &wisp_store::Store, frame: &str, injection: &str) {
-    let key = pending_retry_key(frame);
-    let value = match store.get_setting(&key).await.ok().flatten() {
-        Some(existing) if !existing.is_empty() => format!("{existing}\n\n{injection}"),
-        _ => injection.to_string(),
-    };
-    if let Err(error) = store.set_setting(&key, &value).await {
-        tracing::warn!("persist Reader retry evidence failed: {error}");
-    }
-}
-
-pub(crate) async fn take_pending_retry(store: &wisp_store::Store, frame: &str) -> Option<String> {
-    let key = pending_retry_key(frame);
-    let value = store
-        .get_setting(&key)
+    persist_snapshot(store, frame, &progress.snapshot(), None).await;
+    let injection = result?;
+    let pending = store
+        .take_reader_evidence(frame)
         .await
-        .ok()
-        .flatten()
-        .filter(|value| !value.is_empty())?;
-    if let Err(error) = store.delete_setting(&key).await {
-        tracing::warn!("clear Reader retry evidence failed: {error}");
+        .map_err(|e| e.to_string())?;
+    Ok(join([scope, injection, pending]))
+}
+
+async fn persist_snapshot(
+    store: &wisp_store::Store,
+    frame: &str,
+    snapshot: &SwarmProgress,
+    evidence: Option<&str>,
+) {
+    if let Ok(event) = serde_json::to_string(&progress_event(frame, snapshot)) {
+        if let Err(error) = store.record_reader_progress(frame, &event, evidence).await {
+            tracing::warn!(%error, "Could not persist the Reader result");
+        }
     }
-    Some(value)
 }
 
 async fn latest_progress(
@@ -209,47 +186,6 @@ pub(crate) async fn get_swarm_progress(
     session_id: String,
 ) -> Result<Option<SwarmProgress>, String> {
     latest_progress(&state, window.label(), &session_id).await
-}
-
-/// Decide what a retry request may re-run, without touching any runtime.
-fn plan_retry(
-    progress: &SwarmProgress,
-    task_ids: Option<&[String]>,
-) -> Result<(Vec<String>, Vec<crate::project_reader::RetryTarget>, String), String> {
-    if !progress.phase.terminal() {
-        return Err("This batch is still running.".into());
-    }
-    if progress.source != "reader" {
-        return Err(
-            "Only saved-session retrieval can be retried here. Ask the assistant to resume this batch instead."
-                .into(),
-        );
-    }
-    let mut ids = progress.retryable_task_ids();
-    if let Some(filter) = task_ids {
-        ids.retain(|id| filter.contains(id));
-    }
-    if ids.is_empty() {
-        return Err("No failed tasks to retry.".into());
-    }
-    let targets = progress
-        .tasks
-        .iter()
-        .filter(|task| ids.contains(&task.id))
-        .map(|task| crate::project_reader::RetryTarget {
-            session_id: task.id.clone(),
-            failed_chunks: task.failed_unit_indexes.clone(),
-            total_units: task.total_units,
-        })
-        .collect::<Vec<_>>();
-    // Task instructions carry the (clipped) question the batch answered.
-    let question = progress
-        .tasks
-        .iter()
-        .find(|task| ids.contains(&task.id))
-        .map(|task| task.instruction.trim_end_matches('…').to_string())
-        .unwrap_or_default();
-    Ok((ids, targets, question))
 }
 
 /// Re-run the failed tasks of the latest finished Reader batch in this
@@ -316,23 +252,25 @@ async fn run_retry(
         state.swarm_progress.update(frame, update.clone());
         crate::emit_agent_event_in(app, progress_event(frame, &update), None);
     });
-    match crate::project_reader::retry_failed_sessions(
+    let evidence = match crate::project_reader::retry_failed_sessions(
         store, targets, frame, question, cancel, &reporter,
     )
     .await
     {
-        Ok(injection) => store_pending_retry(store, frame, &injection).await,
-        Err(error) => reporter.phase(
-            if cancel.load(Ordering::SeqCst) {
-                SwarmPhase::Cancelled
-            } else {
-                SwarmPhase::Failed
-            },
-            &error,
-        ),
-    }
-    drop(reporter);
-    persist_snapshot(app, store, frame).await;
+        Ok(injection) => Some(injection),
+        Err(error) => {
+            reporter.phase(
+                if cancel.load(Ordering::SeqCst) {
+                    SwarmPhase::Cancelled
+                } else {
+                    SwarmPhase::Failed
+                },
+                &error,
+            );
+            None
+        }
+    };
+    persist_snapshot(store, frame, &reporter.snapshot(), evidence.as_deref()).await;
 }
 
 #[cfg(test)]
@@ -460,13 +398,19 @@ mod tests {
         let store = wisp_store::Store::open(&database).await.unwrap();
         store.create_project("p", "P", "").await.unwrap();
         store.create_frame("f", "p", "OPERON", "m").await.unwrap();
-        assert!(take_pending_retry(&store, "f").await.is_none());
-        store_pending_retry(&store, "f", "## Reader retry\nfirst").await;
-        store_pending_retry(&store, "f", "## Reader retry\nsecond").await;
-        assert!(take_pending_retry(&store, "other").await.is_none());
-        let pending = take_pending_retry(&store, "f").await.unwrap();
+        assert!(store.take_reader_evidence("f").await.unwrap().is_none());
+        store
+            .record_reader_progress("f", "{}", Some("## Reader retry\nfirst"))
+            .await
+            .unwrap();
+        store
+            .record_reader_progress("f", "{}", Some("## Reader retry\nsecond"))
+            .await
+            .unwrap();
+        assert!(store.take_reader_evidence("other").await.unwrap().is_none());
+        let pending = store.take_reader_evidence("f").await.unwrap().unwrap();
         assert_eq!(pending, "## Reader retry\nfirst\n\n## Reader retry\nsecond");
-        assert!(take_pending_retry(&store, "f").await.is_none());
+        assert!(store.take_reader_evidence("f").await.unwrap().is_none());
         drop(store);
         let _ = std::fs::remove_file(database);
     }

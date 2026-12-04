@@ -474,6 +474,7 @@ async fn run_runtime(
         }
     }
     let options = RuntimeExecutionOptions {
+        collect_packages: env.collect_runtime_packages(),
         source_name: source.script.as_ref().map(|script| script.path.clone()),
         required_objects,
         expected_generation,
@@ -493,8 +494,12 @@ async fn run_runtime(
                 Some(RuntimeEvent::Stdout(chunk)) => {
                     env.emit(ToolEvent::Stdout { chunk }).await;
                 }
-                Some(RuntimeEvent::Finished(Ok(response))) => {
+                Some(RuntimeEvent::Finished(Ok(mut response))) => {
                     report_runtime_writes(env, &key.context_id, &response);
+                    if let Some(packages) = response.packages.take() {
+                        let version = runtime.version.as_deref().unwrap_or_default();
+                        env.report_runtime_packages(format!("{language} {version} ({})", key.context_id), packages);
+                    }
                     let success = response.error.is_none();
                     return ToolResult {
                         success,
@@ -1056,6 +1061,7 @@ mod tests {
     struct RecordingEnv {
         root: PathBuf,
         reported: Mutex<Vec<Vec<String>>>,
+        packages: Mutex<Option<(String, std::collections::BTreeMap<String, String>)>>,
     }
 
     #[async_trait::async_trait]
@@ -1067,6 +1073,16 @@ mod tests {
             true
         }
         async fn emit(&self, _event: ToolEvent) {}
+        fn collect_runtime_packages(&self) -> bool {
+            true
+        }
+        fn report_runtime_packages(
+            &self,
+            name: String,
+            packages: std::collections::BTreeMap<String, String>,
+        ) {
+            *self.packages.lock().unwrap() = Some((name, packages));
+        }
         fn report_written_paths(&self, paths: &[String]) {
             self.reported.lock().unwrap().push(paths.to_vec());
         }
@@ -1076,6 +1092,7 @@ mod tests {
         RecordingEnv {
             root,
             reported: Mutex::new(Vec::new()),
+            packages: Default::default(),
         }
     }
 
@@ -1110,7 +1127,7 @@ mod tests {
             code: &str,
             source_name: Option<&str>,
             required_objects: &[String],
-            _output: &RuntimeOutput,
+            output: &RuntimeOutput,
         ) -> Result<KernelResp> {
             self.seen.lock().unwrap().push((
                 code.to_string(),
@@ -1124,6 +1141,9 @@ mod tests {
                 .collect::<Vec<_>>();
             Ok(KernelResp {
                 stdout: "executed".into(),
+                packages: output
+                    .collect_packages
+                    .then(|| [("worker-only".into(), "1.0".into())].into()),
                 error: (!missing.is_empty()).then(|| {
                     format!(
                         "required runtime objects are missing: {}",
@@ -1205,6 +1225,10 @@ mod tests {
             .content
             .contains(&format!("generation={}", runtime.generation)));
         assert!(result.content.ends_with("executed"));
+        assert!(!result.content.contains("worker-only"));
+        let (label, packages) = env.packages.lock().unwrap().take().unwrap();
+        assert!(label.contains(LOCAL_CONTEXT_ID));
+        assert_eq!(packages["worker-only"], "1.0");
         assert_eq!(
             *launcher.seen.lock().unwrap(),
             vec![(

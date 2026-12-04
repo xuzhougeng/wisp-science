@@ -5,6 +5,7 @@
 //! the LLM, and dispatches tool calls. Extra tools (Python `repl`, MCP) are
 //! added with [`Registry::add`].
 
+pub mod mime;
 pub mod ask_user;
 pub mod attempt_completion;
 pub mod docx;

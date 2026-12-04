@@ -50,7 +50,8 @@ class ScopeTests(unittest.TestCase):
         # path filters; it must not fall through to "unknown input: run all".
         self.assertEqual(select_scopes([
             ".github/workflows/release-gpui.yml", "scripts/package_gpui.py",
-            "scripts/test_package_gpui.py",
+            "scripts/test_package_gpui.py", "scripts/gpui-windows.wxs",
+            "scripts/gpui_windows_msi.py", "scripts/test_gpui_windows_msi.py",
         ]), set())
         self.assertEqual(select_scopes(["scripts/package_gpui.py", "apps/gpui/src/resources.rs"]),
                          {"gpui"})

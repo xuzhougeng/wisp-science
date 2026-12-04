@@ -1169,7 +1169,7 @@ impl Workspace {
                     message = message.child(
                         surfaces::question(present::title_question(&text), long && !open, cx)
                             .w_full()
-                            .child(surfaces::markdown(id, text, window, cx).selectable(true)),
+                            .child(self.transcript_text(id, text, item, window, cx)),
                     );
                     if long {
                         message = message.child(
@@ -1442,17 +1442,16 @@ impl Workspace {
                         div()
                             .font(surfaces::body_face(cx))
                             .line_height(relative(1.6))
-                            .child(
-                                surfaces::markdown(
-                                    id,
-                                    present::answer_markdown(&item.text).into_owned(),
-                                    window,
-                                    cx,
-                                )
-                                .selectable(true),
-                            ),
+                            .child(self.transcript_text(
+                                id,
+                                present::answer_markdown(&item.text).into_owned(),
+                                item,
+                                window,
+                                cx,
+                            )),
                     )
-                    .children(self.inline_pictures(&item.text, cx))
+                    .children(self.resource_buttons(item, cx))
+                    .children(self.inline_pictures(item, cx))
                     .children(self.written_pictures(index, cx))
                     .children(self.generated_section(index, cx))
                     .child(actions)
@@ -1792,17 +1791,23 @@ impl Workspace {
 
     fn effort_menu(&self, current: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut menu = Self::composer_menu(190., cx);
-        for (effort, label) in controls::EFFORTS {
+        let gateway = self
+            .state
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.magpie.as_ref());
+        for effort in controls::offered_efforts(gateway.map(|model| model.efforts.as_slice())) {
+            let effort = effort.to_owned();
             menu = menu.child(
                 Self::menu_row(
                     SharedString::from(format!("effort-{effort}")),
-                    tr(label),
+                    controls::effort_label(&effort).to_owned(),
                     "",
                     effort == current,
                     cx,
                 )
                 .on_click(
-                    cx.listener(move |this, _, window, cx| this.choose_effort(effort, window, cx)),
+                    cx.listener(move |this, _, window, cx| this.choose_effort(&effort, window, cx)),
                 ),
             );
         }
@@ -2103,6 +2108,18 @@ impl Workspace {
                 )
                 .on_click(choose(RUNS_LOCALLY.into())),
             );
+        for id in &view.wsl {
+            menu = menu.child(
+                Self::menu_row(
+                    SharedString::from(format!("runs-on-{id}")),
+                    id.clone(),
+                    "WSL",
+                    current == id,
+                    cx,
+                )
+                .on_click(choose(id.clone())),
+            );
+        }
         for host in &view.hosts {
             let check = view.checks.iter().find(|check| check.alias == host.alias);
             menu = menu.child(
@@ -2390,7 +2407,7 @@ impl Workspace {
                 surfaces::condition(
                     "effort",
                     "gauge",
-                    controls::effort_label(&options.reasoning_effort),
+                    controls::effort_label(&options.reasoning_effort).to_owned(),
                     tr("How hard the model thinks, from the next message"),
                     surfaces::IconTone::Faded,
                     cx,
@@ -2620,6 +2637,7 @@ impl Workspace {
         // (`surfaces::column_box`): its text on the answers' text edge,
         // the box outside it by its own padding.
         let mut area = div().v_flex().gap_2().pt_2().pb_2();
+        area = area.children(self.render_swarm_dock(cx));
         if let Some(console) = self.render_console(cx) {
             area = area.child(console);
         }
@@ -3301,6 +3319,7 @@ impl Workspace {
         // What waits on the user between the transcript and the composer
         // keeps the composer's column, with its edges on the composer box's.
         let bars = [
+            self.passage_actions(cx),
             self.render_browser_extension_bar(cx)
                 .map(IntoElement::into_any_element),
             self.render_stream_recovery(cx)

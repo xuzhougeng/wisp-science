@@ -868,6 +868,23 @@ pub struct MessageResourceLink {
     pub created_at: i64,
 }
 
+impl From<&MessageResourceLink> for wisp_dto::MessageResource {
+    fn from(link: &MessageResourceLink) -> Self {
+        Self {
+            id: link.id.clone(),
+            ordinal: link.ordinal,
+            original_reference: link.original_reference.clone(),
+            artifact_id: link.artifact_id.clone(),
+            artifact_version_id: link.artifact_version_id.clone(),
+            display_name: link.display_name.clone(),
+            kind: link.resource_kind.clone(),
+            mime_type: link.mime_type.clone(),
+            status: link.status.clone(),
+            error: link.error.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnFileUndo {
     pub frame_id: String,

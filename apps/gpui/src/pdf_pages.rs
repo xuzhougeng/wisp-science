@@ -4,7 +4,7 @@
 //! are drawn, and the rest are left to the system's application.
 use crate::i18n::{fill, tr};
 
-/// How many pages the preview draws.
+/// Maximum concurrent page images in one reader.
 pub const SHOWN: usize = 12;
 /// Pixels per PDF point: sharp on a Retina screen without being slow.
 pub const SCALE: f32 = 1.5;
@@ -22,10 +22,16 @@ pub fn is_pdf(path: &str) -> bool {
 pub struct Drawn {
     pub pages: Vec<Vec<u8>>,
     pub total: usize,
+    pub first: usize,
 }
 
 /// Draws the first `limit` pages of `bytes` at `scale` (white paper).
-pub fn draw(bytes: Vec<u8>, limit: usize, scale: f32) -> Result<Drawn, String> {
+pub fn draw(
+    bytes: std::sync::Arc<Vec<u8>>,
+    start: usize,
+    limit: usize,
+    scale: f32,
+) -> Result<Drawn, String> {
     use hayro::hayro_syntax::{LoadPdfError, Pdf};
     let pdf = Pdf::new(bytes).map_err(|error| match error {
         LoadPdfError::Decryption(_) => {
@@ -35,11 +41,12 @@ pub fn draw(bytes: Vec<u8>, limit: usize, scale: f32) -> Result<Drawn, String> {
     })?;
     let pages = pdf.pages();
     let total = pages.len();
+    let first = start.min(total.saturating_sub(1));
     let cache = hayro::RenderCache::new();
     let interpreter = hayro::hayro_interpret::InterpreterSettings::default();
     let render = hayro::RenderSettings::default();
     let mut drawn = Vec::new();
-    for page in pages.iter().take(limit) {
+    for page in pages.iter().skip(first).take(limit) {
         let (width, height) = page.render_dimensions();
         // An outsized page is drawn smaller, never larger than asked.
         let fit = (MAX_SIDE / width.max(height).max(1.)).min(scale);
@@ -62,6 +69,7 @@ pub fn draw(bytes: Vec<u8>, limit: usize, scale: f32) -> Result<Drawn, String> {
     Ok(Drawn {
         pages: drawn,
         total,
+        first,
     })
 }
 
@@ -79,8 +87,8 @@ pub fn note(drawn: &Drawn) -> String {
     match (drawn.total, drawn.pages.len()) {
         (1, _) => tr("1 page").to_owned(),
         (total, shown) if shown < total => fill(
-            tr("The first {} of {} pages; open it with the system's application for the rest."),
-            &[&shown, &total],
+            tr("Pages {}–{} of {}"),
+            &[&(drawn.first + 1), &(drawn.first + shown), &total],
         ),
         (total, _) => fill(tr("{} pages"), &[&total]),
     }
@@ -137,20 +145,20 @@ mod tests {
 
     #[test]
     fn the_first_pages_are_drawn_at_the_scale_asked() {
-        let drawn = draw(pdf(3), 2, 2.).unwrap();
+        let drawn = draw(pdf(3).into(), 0, 2, 2.).unwrap();
         assert_eq!(drawn.total, 3);
         assert_eq!(drawn.pages.len(), 2);
         // A 100 × 200 point page at twice its size.
         assert_eq!(png_size(&drawn.pages[0]), Some((200, 400)));
         assert_eq!(png_size(b"not a png"), None);
-        assert_eq!(
-            note(&drawn),
-            "The first 2 of 3 pages; open it with the system's application for the rest."
-        );
-        let all = draw(pdf(1), SHOWN, 1.).unwrap();
+        assert_eq!(note(&drawn), "Pages 1–2 of 3");
+        let end = draw(pdf(3).into(), 2, 2, 1.).unwrap();
+        assert_eq!(end.pages.len(), 1);
+        assert_eq!(note(&end), "Pages 3–3 of 3");
+        let all = draw(pdf(1).into(), 0, SHOWN, 1.).unwrap();
         assert_eq!(all.pages.len(), 1);
         assert_eq!(note(&all), "1 page");
-        let two = draw(pdf(2), SHOWN, 1.).unwrap();
+        let two = draw(pdf(2).into(), 0, SHOWN, 1.).unwrap();
         assert_eq!(note(&two), "2 pages");
     }
 
@@ -160,7 +168,7 @@ mod tests {
         assert!(!is_pdf("papers/notes.pdf.txt"));
         assert!(!is_pdf("pdf"));
         assert_eq!(
-            draw(b"not a pdf at all".to_vec(), SHOWN, 1.).unwrap_err(),
+            draw(b"not a pdf at all".to_vec().into(), 0, SHOWN, 1.).unwrap_err(),
             "This PDF could not be read."
         );
     }

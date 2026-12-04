@@ -75,7 +75,7 @@ The workflows are two steps so platform builds cannot overwrite the notes.
    **GPUI Release** attaches the GPUI desktop preview the same way, named like
    the WebView installers with `gpui` added to the product name:
    `wisp-science-gpui_<version>_aarch64.app.zip` and `_x64.app.zip` (macOS),
-   `_x64.zip` (Windows) and `_amd64.tar.gz` (Linux). These are not update targets:
+   `_x64.zip` and `_x64_en-US.msi` (Windows) and `_amd64.tar.gz` (Linux). These are not update targets:
    `latest.json` is written by the macOS WebView build from its own
    `.app.tar.gz` files, and the website's download manifest selects files by
    their exact `wisp-science_<version>_<suffix>` names, so neither can pick a
@@ -114,9 +114,9 @@ SwiftUI and WinUI desktop builds have been retired. Their source, packaging
 scripts and release jobs are removed. Existing published assets remain in
 GitHub Releases; immutable download URLs remain readable for past installations.
 New manifests and the download picker offer the supported WebView installers
-and Android APK. GPUI is a preview: each release attaches one archive per
-platform, which the download picker does not offer and the updater does not
-install; see [GPUI desktop](gpui-desktop.md#preview-downloads).
+and Android APK. GPUI preview packages are available on the release page.
+On Windows the per-user MSI supports upgrades by running a newer MSI.
+See [GPUI desktop](gpui-desktop.md#preview-downloads).
 iOS and Android clients continue to use the existing remote-access contracts.
 
 ## Windows code signing

@@ -212,9 +212,32 @@ impl Paragraph {
 pub(crate) struct Table {
     pub children: Vec<TableRow>,
     pub column_aligns: Vec<ColumnumnAlign>,
+    pub clipboard: Option<(usize, SharedString)>,
 }
 
 impl Table {
+    pub(crate) fn tab_separated_text(&self) -> String {
+        self.children
+            .iter()
+            .map(|row| {
+                row.children
+                    .iter()
+                    .map(|cell| {
+                        let plain: String = cell
+                            .children
+                            .children
+                            .iter()
+                            .map(|node| node.text.as_ref())
+                            .collect();
+                        plain.split_whitespace().collect::<Vec<_>>().join(" ")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub(crate) fn column_align(&self, index: usize) -> ColumnumnAlign {
         self.column_aligns.get(index).copied().unwrap_or_default()
     }
@@ -389,6 +412,7 @@ impl CodeBlock {
                         self.state.clone(),
                         vec![],
                         self.styles.clone(),
+                        Default::default(),
                     ))
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
                         this.child(
@@ -409,6 +433,8 @@ impl CodeBlock {
 /// A context for rendering nodes, contains link references.
 #[derive(Default, Clone)]
 pub(crate) struct NodeContext {
+    pub(super) excerpt_marks: super::ExcerptMarks,
+    pub(super) link_handler: super::text_view::LinkHandler,
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: TextViewStyle,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
@@ -468,6 +494,51 @@ pub(crate) enum Node {
 }
 
 impl Node {
+    pub(super) fn mark_excerpts(&self, marks: &super::ExcerptMarks) {
+        let mut runs = Vec::new();
+        self.excerpt_runs(&mut runs);
+        let texts: Vec<&str> = runs.iter().map(|(_, text)| text.as_str()).collect();
+        let ranges = marks.ranges(&texts);
+        for ((state, _), ranges) in runs.into_iter().zip(ranges) {
+            state.lock().unwrap().excerpt_ranges = ranges;
+        }
+    }
+
+    fn excerpt_runs(&self, runs: &mut Vec<(Arc<Mutex<InlineState>>, String)>) {
+        let mut paragraph = |p: &Paragraph| {
+            let mut text = String::new();
+            for child in &p.children {
+                text.push_str(&child.text);
+                if child.image.is_some() && !text.is_empty() {
+                    runs.push((child.state.clone(), std::mem::take(&mut text)));
+                }
+            }
+            if !text.is_empty() {
+                runs.push((p.state.clone(), text));
+            }
+        };
+        match self {
+            Self::Root { children }
+            | Self::Blockquote { children }
+            | Self::List { children, .. }
+            | Self::ListItem { children, .. } => {
+                for child in children {
+                    child.excerpt_runs(runs);
+                }
+            }
+            Self::Paragraph(p) | Self::Heading { children: p, .. } => paragraph(p),
+            Self::CodeBlock(block) => runs.push((block.state.clone(), block.code().to_string())),
+            Self::Table(table) => {
+                for row in &table.children {
+                    for cell in &row.children {
+                        paragraph(&cell.children);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn is_list_item(&self) -> bool {
         matches!(self, Self::ListItem { .. })
     }
@@ -601,6 +672,7 @@ impl Paragraph {
                             inline_node.state.clone(),
                             links.clone(),
                             highlights.clone(),
+                            node_cx.link_handler.clone(),
                         )
                         .into_any_element(),
                     );
@@ -612,14 +684,15 @@ impl Paragraph {
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
                         .when_some(image.link.clone(), |this, link| {
+                            let handler = node_cx.link_handler.clone();
                             let title = image.title();
                             this.cursor_pointer()
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(title.clone()).build(window, cx)
                                 })
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
-                                    cx.open_url(&link.url);
+                                    handler.open(&link.url, window, cx);
                                 })
                         })
                         .into_any_element(),
@@ -681,8 +754,16 @@ impl Paragraph {
         // Add the last text node
         if text.len() > 0 {
             self.state.lock().unwrap().set_text(text.into());
-            child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).into_any_element());
+            child_nodes.push(
+                Inline::new(
+                    ix,
+                    self.state.clone(),
+                    links,
+                    highlights,
+                    node_cx.link_handler.clone(),
+                )
+                .into_any_element(),
+            );
         }
 
         div().id(span.unwrap_or_default()).children(child_nodes)
@@ -1026,6 +1107,32 @@ impl Node {
             Node::Table(table) => div()
                 .pb(node_cx.style.paragraph_gap)
                 .w_full()
+                .when_some(
+                    table
+                        .clipboard
+                        .as_ref()
+                        .zip(node_cx.style.table_copy_label.as_ref()),
+                    |table, ((offset, text), label)| {
+                        use crate::{
+                            Sizable,
+                            button::{Button, ButtonVariants},
+                        };
+                        let text = text.clone();
+                        table.child(
+                            h_flex().justify_end().child(
+                                Button::new(("copy-table", *offset))
+                                    .label(label.clone())
+                                    .ghost()
+                                    .xsmall()
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            text.to_string(),
+                                        ))
+                                    }),
+                            ),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .id("table")

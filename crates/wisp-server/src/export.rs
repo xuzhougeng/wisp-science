@@ -1,7 +1,91 @@
 //! A conversation as a Markdown document, for the researcher to keep or
 //! pass on outside Wisp.
 
+use anyhow::{ensure, Context, Result};
+use std::path::Path;
 use wisp_dto::native_conversations::{Item, ShareRow};
+use wisp_dto::native_session_export::{ExportResult, MissingArtifact};
+
+impl crate::Server {
+    /// Save the current conversation context and its registered files together.
+    pub async fn export_session_archive(
+        &self,
+        project: &str,
+        session: &str,
+        destination: &Path,
+    ) -> Result<(ExportResult, Vec<MissingArtifact>)> {
+        use wisp_app::session_export::{prepare_session_export, write_session_export};
+        ensure!(
+            destination.is_absolute()
+                && destination
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")),
+            "Choose an absolute ZIP archive destination"
+        );
+        let _admission = self.0.admission.read().await;
+        let _workspace = self
+            .0
+            .project_locks
+            .project(project)
+            .try_read_owned()
+            .context("Wait for the current project operation before exporting")?;
+        let runtime = self.session(session);
+        let _accept = runtime
+            .accept
+            .try_lock()
+            .context("This conversation is busy")?;
+        self.own_conversation(project, session).await?;
+        {
+            let live = runtime.live.lock().unwrap();
+            ensure!(
+                !live.running && !live.reviewing && !live.suggesting,
+                "Wait for the conversation to finish before exporting"
+            );
+        }
+        ensure!(
+            runtime.queue.lock().unwrap().list().is_empty(),
+            "Remove queued messages before exporting this conversation"
+        );
+        let store = &self.0.store;
+        let (working, _) =
+            crate::explorations::service::working_project_in(store, &self.0.config.data, session)
+                .await
+                .map_err(anyhow::Error::msg)?;
+        ensure!(working.id == project, "Project scope mismatch");
+        let head = store.frame_head_epoch(session).await?;
+        let prepared = prepare_session_export(store, &working.root, session, Vec::new(), true)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let (prepared, revision) = prepared
+            .reviewed(format!("{project}/{session}/{head}"))
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let preview = prepared
+            .preview(
+                project,
+                store.session_title(session).await?.unwrap_or_default(),
+                revision,
+                head,
+            )
+            .map_err(anyhow::Error::msg)?;
+        let (bytes, checksum) = write_session_export(prepared, destination.to_owned())
+            .await
+            .map_err(anyhow::Error::msg)?;
+        Ok((
+            ExportResult {
+                schema: preview.schema,
+                project_id: preview.project_id,
+                session_id: preview.session_id,
+                revision: preview.revision,
+                include_artifacts: true,
+                destination_path: destination.to_string_lossy().into_owned(),
+                bytes,
+                checksum,
+            },
+            preview.missing_artifacts,
+        ))
+    }
+}
 
 /// How much of one tool's input or output the document carries.
 const TOOL_LIMIT: usize = 4_000;
@@ -103,7 +187,8 @@ pub(crate) fn markdown(title: &str, project: &str, rows: &[Item]) -> String {
 pub(crate) fn share_rows(rows: &[Item]) -> Vec<ShareRow> {
     rows.iter()
         .filter(|row| {
-            matches!(row.role.as_str(), "user" | "assistant") || row.is_completion_answer()
+            matches!(row.role.as_str(), "user" | "assistant" | "reasoning")
+                || row.is_completion_answer()
         })
         .filter(|row| !row.text.trim().is_empty())
         .map(|row| ShareRow {
@@ -159,6 +244,7 @@ mod tests {
         call.tool_name = Some("shell".into());
         let rows = share_rows(&[
             item("user", " Align the reads "),
+            item("reasoning", "Check the control"),
             item("assistant", ""),
             call,
             item("assistant", "Mapped: **98%**."),
@@ -172,6 +258,7 @@ mod tests {
             said,
             [
                 ("user", "Align the reads"),
+                ("reasoning", "Check the control"),
                 ("assistant", "Mapped: **98%**.")
             ]
         );

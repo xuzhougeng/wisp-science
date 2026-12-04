@@ -95,7 +95,7 @@ pub fn runtime_action(row: &RuntimeRow) -> Option<(&'static str, &'static str)> 
 }
 
 /// Reasoning efforts in the order they are offered. The ids are the host's.
-pub const EFFORTS: [(&str, &str); 8] = [
+pub const EFFORTS: [(&str, &str); 9] = [
     ("", "Default"),
     ("none", "None"),
     ("minimal", "Minimal"),
@@ -104,13 +104,23 @@ pub const EFFORTS: [(&str, &str); 8] = [
     ("high", "High"),
     ("xhigh", "Extra high"),
     ("max", "Max"),
+    ("ultra", "Ultra"),
 ];
 
-pub fn effort_label(id: &str) -> &'static str {
+pub fn effort_label(id: &str) -> &str {
     EFFORTS
         .iter()
         .find(|(effort, _)| *effort == id)
-        .map_or(tr("Default"), |(_, label)| tr(label))
+        .map_or(id, |(_, label)| tr(label))
+}
+
+pub fn offered_efforts(gateway: Option<&[String]>) -> Vec<&str> {
+    match gateway {
+        Some(levels) => std::iter::once("")
+            .chain(levels.iter().map(String::as_str))
+            .collect(),
+        None => EFFORTS.iter().map(|(id, _)| *id).collect(),
+    }
 }
 
 /// A token count short enough for a status line: 950, 19.8k, 1.2M.
@@ -571,7 +581,13 @@ mod tests {
         assert_eq!(ids, wisp_server::desktop::EFFORTS);
         assert_eq!(effort_label(""), "Default");
         assert_eq!(effort_label("xhigh"), "Extra high");
-        assert_eq!(effort_label("unknown"), "Default");
+        assert_eq!(effort_label("adaptive"), "adaptive");
+        assert_eq!(offered_efforts(Some(&[])), [""]);
+        assert_eq!(
+            offered_efforts(Some(&["low".into(), "adaptive".into()])),
+            ["", "low", "adaptive"]
+        );
+        assert_eq!(offered_efforts(None), ids);
     }
 
     #[test]

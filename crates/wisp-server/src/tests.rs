@@ -962,6 +962,212 @@ async fn snapshot(server: &Server, id: &str) -> dto::Snapshot {
     .unwrap()
 }
 
+#[tokio::test]
+async fn assistant_new_discussion_keeps_history_and_opens_one_fresh_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::open_with_models(config(dir.path()), models(Arc::default(), false))
+        .await
+        .unwrap();
+    let (_, frame) = server.open_assistant().await.unwrap();
+    assert!(!server.new_assistant_discussion().await.unwrap());
+    let store = &server.0.store;
+    let seq = store.max_message_seq(&frame).await.unwrap() + 1;
+    store
+        .append_message(&frame, seq, &Message::user("previous discussion"))
+        .await
+        .unwrap();
+    let live = server.session(&frame);
+    live.live.lock().unwrap().running = true;
+    assert!(server.new_assistant_discussion().await.is_err());
+    live.live.lock().unwrap().running = false;
+    assert!(server.new_assistant_discussion().await.unwrap());
+    assert!(!server.new_assistant_discussion().await.unwrap());
+    assert_eq!(store.load_messages(&frame).await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .load_message_at_seq(&frame, seq)
+            .await
+            .unwrap()
+            .unwrap()
+            .content
+            .as_text(),
+        "previous discussion"
+    );
+    let epochs = store.context_epochs(&frame).await.unwrap();
+    assert_eq!(
+        epochs.last().unwrap().strategy,
+        wisp_store::NEW_DISCUSSION_STRATEGY
+    );
+}
+
+#[tokio::test]
+async fn desktop_word_review_preserves_versions_and_refuses_stale_decisions() {
+    use wisp_dto::{
+        DocxChangeKind, DocxReviewAction, DocxReviewSelection, NativeDocxReviewRequest,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let config = config(temp.path());
+    let root = config.workspace.clone();
+    let server = Server::open_with_models(config, models(Arc::new(AtomicUsize::new(0)), false))
+        .await
+        .unwrap();
+    let session = call(&server, "native_conversation_create", PROJECT, json!({}))
+        .await
+        .unwrap();
+    let read = || NativeDocxReviewRequest {
+        path: "review.docx".into(),
+        session_id: Some(session.as_str().unwrap().into()),
+        source_sha256: None,
+        action: None,
+        selection: None,
+    };
+    let source = include_bytes!("../../../ui-tests/fixtures/docx-review.docx");
+    std::fs::write(root.join("review.docx"), source).unwrap();
+    let first = server.review_docx(PROJECT, read()).await.unwrap();
+    assert!(first.writable);
+    let accept = || NativeDocxReviewRequest {
+        source_sha256: Some(first.source_sha256.clone()),
+        selection: Some(DocxReviewSelection::Kind(DocxChangeKind::Rewrite)),
+        action: Some(DocxReviewAction::Accept),
+        ..read()
+    };
+    let next = server.review_docx(PROJECT, accept()).await.unwrap();
+    assert_eq!(next.changes.len(), 2);
+    assert!(server.review_docx(PROJECT, accept()).await.is_err());
+    assert_eq!(
+        std::fs::read(
+            root.join(".wisp/docx-review")
+                .join(format!("{}.docx", first.source_sha256))
+        )
+        .unwrap(),
+        source.as_slice()
+    );
+    let reject = NativeDocxReviewRequest {
+        source_sha256: Some(next.source_sha256),
+        selection: Some(DocxReviewSelection::Change(next.changes[0].id.clone())),
+        action: Some(DocxReviewAction::Reject),
+        ..read()
+    };
+    assert_eq!(
+        server
+            .review_docx(PROJECT, reject)
+            .await
+            .unwrap()
+            .changes
+            .len(),
+        1
+    );
+    assert!(server
+        .review_docx(
+            PROJECT,
+            NativeDocxReviewRequest {
+                path: "../other.docx".into(),
+                ..read()
+            }
+        )
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn transcript_resource_versions_survive_overwrite_and_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let open = || {
+        Server::open_with_models(
+            config(temp.path()),
+            models(Arc::new(AtomicUsize::new(0)), false),
+        )
+    };
+    let server = open().await.unwrap();
+    let frame = call(&server, "native_conversation_create", PROJECT, json!({}))
+        .await
+        .unwrap();
+    let frame = frame.as_str().unwrap();
+    let workspace = config(temp.path()).workspace;
+    let session = Arc::new(Session::default());
+    for value in ["first measurement", "second measurement"] {
+        std::fs::write(workspace.join("result.txt"), value).unwrap();
+        let (sender, saved) =
+            runtime::persisting(&server.0.store, frame, &session, PROJECT, &workspace)
+                .await
+                .unwrap();
+        for message in [
+            Message::user("Measure"),
+            Message::assistant("[result](result.txt)"),
+        ] {
+            sender
+                .send(output::PersistedMessage {
+                    message,
+                    outcome: None,
+                })
+                .unwrap();
+        }
+        drop(sender);
+        saved.await.unwrap().unwrap();
+    }
+    server.shutdown().await;
+    drop(server);
+    let server = open().await.unwrap();
+    let page = snapshot(&server, frame).await;
+    let answers: Vec<_> = page
+        .items
+        .iter()
+        .filter(|item| item.role == "assistant")
+        .collect();
+    assert_eq!(answers.len(), 2);
+    for (answer, expected) in answers
+        .iter()
+        .zip(["first measurement", "second measurement"])
+    {
+        assert_eq!(answer.resources.len(), 1);
+        let link = &answer.resources[0];
+        let version = link.artifact_version_id.as_deref().unwrap();
+        let seq = answer.seq.unwrap();
+        let preview = server
+            .snapshot_preview(PROJECT, version, Some((frame, seq, &link.id)))
+            .await
+            .unwrap();
+        assert!(matches!(preview.body, desktop::SnapshotBody::Text(text) if text == expected));
+        assert!(server
+            .snapshot_preview(PROJECT, version, Some((frame, seq - 1, &link.id)))
+            .await
+            .is_err());
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn desktop_conversation_offers_the_scoped_research_graph_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = Server::open_with_models(config(temp.path()), models(Arc::default(), false))
+        .await
+        .unwrap();
+    let frame = create(&server).await;
+    let options = server
+        .conversation_status(PROJECT, &frame)
+        .await
+        .unwrap()
+        .options;
+    let model = server.0.model.read().unwrap().pick(&options.model).unwrap();
+    let root = server.project_root(PROJECT).await.unwrap();
+    let agent = server
+        .wisp_agent(
+            PROJECT,
+            &root,
+            &send_text(&frame, "graph", "record a decision"),
+            &server.session(&frame),
+            &options,
+            &model,
+            false,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(agent.tools.get("research_graph").is_some());
+    server.shutdown().await;
+}
+
 async fn wait_for(
     server: &Server,
     id: &str,
@@ -1068,6 +1274,232 @@ async fn a_document_of_the_project_reads_as_markdown() {
         None
     );
     assert!(server.document_preview(PROJECT, "../x.pdf").await.is_err());
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_archive_round_trip_restores_a_conversation_and_its_file_in_another_project() {
+    use sha2::{Digest, Sha256};
+    use wisp_dto::native_session_import::ImportRequest;
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = config(tmp.path());
+    let server = Server::open_with_models(cfg.clone(), models(Arc::default(), false))
+        .await
+        .unwrap();
+    let session = create(&server).await;
+    let store = &server.0.store;
+    store
+        .append_message(
+            &session,
+            0,
+            &wisp_llm::Message::user("Read the measurement"),
+        )
+        .await
+        .unwrap();
+    store
+        .append_message(&session, 1, &wisp_llm::Message::assistant("47 nanograms"))
+        .await
+        .unwrap();
+    std::fs::create_dir_all(cfg.workspace.join("results")).unwrap();
+    std::fs::write(cfg.workspace.join("results/mass.csv"), b"ng\n47\n").unwrap();
+    server
+        .register_artifact(PROJECT, &session, "results/mass.csv")
+        .await
+        .unwrap();
+    std::fs::write(
+        cfg.workspace.join("results/mass.csv"),
+        b"changed after capture",
+    )
+    .unwrap();
+    let target = server
+        .create_local_project(tmp.path(), "Restored", "", false)
+        .await
+        .unwrap();
+    let zip = tmp.path().join("session.zip");
+    assert!(server
+        .export_session_archive(&target, &session, &zip)
+        .await
+        .is_err());
+    assert!(server
+        .export_session_archive(PROJECT, &session, &zip.with_extension("txt"))
+        .await
+        .is_err());
+    let runtime = server.session(&session);
+    let guard = runtime.accept.lock().await;
+    assert!(server
+        .export_session_archive(PROJECT, &session, &zip)
+        .await
+        .is_err());
+    drop(guard);
+    assert!(!zip.exists());
+    let (saved, missing) = server
+        .export_session_archive(PROJECT, &session, &zip)
+        .await
+        .unwrap();
+    assert!(missing.is_empty());
+    let bytes = std::fs::read(&zip).unwrap();
+    assert_eq!(saved.bytes, bytes.len() as u64);
+    assert_eq!(saved.checksum, format!("{:x}", Sha256::digest(&bytes)));
+    let preview = server.preview_session_archive(&target, &zip).await.unwrap();
+    assert_eq!(preview.sha256, saved.checksum);
+    assert_eq!(preview.artifacts, ["results/mass.csv"]);
+    let restored = server
+        .import_session_archive(
+            &target,
+            ImportRequest {
+                archive_path: preview.archive_path,
+                source_session_id: preview.source_session_id,
+                sha256: preview.sha256,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(restored.artifact_count, 1);
+    assert!(restored.missing_artifacts.is_empty());
+    let messages = store.load_messages(&restored.frame_id).await.unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| m.content.as_text())
+            .collect::<Vec<_>>(),
+        ["Read the measurement", "47 nanograms"]
+    );
+    assert_eq!(
+        std::fs::read(tmp.path().join("Restored/results/mass.csv")).unwrap(),
+        b"ng\n47\n"
+    );
+    assert_eq!(
+        store.list_artifacts(&restored.frame_id).await.unwrap()[0].3,
+        "results/mass.csv"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_archive_import_uses_the_reviewed_file_and_preserves_local_turns() {
+    use std::io::Write;
+    use wisp_dto::native_session_import::{ArchivePreview, ImportRequest};
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = config(tmp.path());
+    let root = cfg.workspace.clone();
+    let server = Server::open_with_models(cfg, models(Arc::default(), false))
+        .await
+        .unwrap();
+    let path = tmp.path().join("session.zip");
+    let write = |texts: &[&str]| {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", opts).unwrap();
+        zip.write_all(br#"{"session_id":"original","artifacts":[{"zip_path":"artifacts/result.txt","workspace_path":"result.txt"}]}"#).unwrap();
+        zip.start_file("messages.json", opts).unwrap();
+        serde_json::to_writer(
+            &mut zip,
+            &texts
+                .iter()
+                .map(|s| wisp_llm::Message::user(*s))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        zip.start_file("artifacts/result.txt", opts).unwrap();
+        zip.write_all(b"synthetic result").unwrap();
+        zip.finish().unwrap();
+    };
+    let request = |preview: &ArchivePreview| ImportRequest {
+        archive_path: preview.archive_path.clone(),
+        sha256: preview.sha256.clone(),
+        source_session_id: preview.source_session_id.clone(),
+    };
+    write(&["first"]);
+    let first = server
+        .preview_session_archive(PROJECT, &path)
+        .await
+        .unwrap();
+    assert_eq!((first.message_count, first.state.as_str()), (1, "new"));
+    assert!(!root.join("result.txt").exists());
+    write(&["first", "second"]);
+    assert!(server
+        .import_session_archive(PROJECT, request(&first))
+        .await
+        .is_err());
+    let reviewed = server
+        .preview_session_archive(PROJECT, &path)
+        .await
+        .unwrap();
+    let imported = server
+        .import_session_archive(PROJECT, request(&reviewed))
+        .await
+        .unwrap();
+    assert_eq!(
+        (imported.status.as_str(), imported.artifact_count),
+        ("imported", 1)
+    );
+    assert_eq!(
+        std::fs::read(root.join("result.txt")).unwrap(),
+        b"synthetic result"
+    );
+    let same = server
+        .import_session_archive(PROJECT, request(&reviewed))
+        .await
+        .unwrap();
+    assert_eq!(
+        (same.status.as_str(), same.frame_id.as_str()),
+        ("skipped", imported.frame_id.as_str())
+    );
+    write(&["first", "second", "third"]);
+    let latest = server
+        .preview_session_archive(PROJECT, &path)
+        .await
+        .unwrap();
+    let live = server.session(&imported.frame_id);
+    let accept = live.accept.lock().await;
+    assert!(server
+        .import_session_archive(PROJECT, request(&latest))
+        .await
+        .is_err());
+    drop(accept);
+    let updated = server
+        .import_session_archive(PROJECT, request(&latest))
+        .await
+        .unwrap();
+    assert_eq!(
+        (updated.status.as_str(), updated.artifact_count),
+        ("updated", 0)
+    );
+    server
+        .0
+        .store
+        .append_message(
+            &imported.frame_id,
+            4,
+            &wisp_llm::Message::user("local continuation"),
+        )
+        .await
+        .unwrap();
+    write(&[
+        "first",
+        "second",
+        "third",
+        "different continuation",
+        "fifth",
+    ]);
+    let divergent = server
+        .preview_session_archive(PROJECT, &path)
+        .await
+        .unwrap();
+    assert!(server
+        .import_session_archive(PROJECT, request(&divergent))
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("different histories"));
+    let kept = server
+        .0
+        .store
+        .load_messages(&imported.frame_id)
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 4);
+    assert_eq!(kept[3].content.as_text(), "local continuation");
     server.shutdown().await;
 }
 
@@ -3840,6 +4272,64 @@ fn only_openais_own_services_offer_fast_mode() {
 }
 
 #[tokio::test]
+async fn desktop_magpie_effort_uses_the_levels_advertised_by_the_gateway() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cfg = config(temp.path());
+    cfg.magpie = wisp_llm::magpie::parse(br#"{"baseURL":"http://127.0.0.1:9/v1","apiKey":"fixture","model":"offline","modelInfo":{"id":"offline","efforts":["low","adaptive"]}}"#);
+    assert!(cfg.magpie.is_some());
+    let server = Server::open_with_models(cfg, models(Arc::default(), false))
+        .await
+        .unwrap();
+    let frame = create(&server).await;
+    let mut gateway = server.0.model.read().unwrap().pick("").unwrap();
+    let credential = gateway.provider.api_key.clone();
+    server
+        .fresh_subscription(&mut gateway, "openai_codex")
+        .await
+        .unwrap();
+    assert_eq!(gateway.provider.api_key, credential);
+    let choose = |level: &str| desktop::ConversationOptions {
+        reasoning_effort: level.to_owned(),
+        ..Default::default()
+    };
+    assert!(server
+        .set_conversation_options(PROJECT, &frame, choose("high"))
+        .await
+        .is_err());
+    assert_eq!(
+        server
+            .set_conversation_options(PROJECT, &frame, choose("adaptive"))
+            .await
+            .unwrap()
+            .reasoning_effort,
+        "adaptive"
+    );
+    server
+        .0
+        .store
+        .set_frame_reasoning_effort(&frame, PROJECT, Some("retired"))
+        .await
+        .unwrap();
+    let mut saved = choose("retired");
+    saved.plan_first = true;
+    assert_eq!(
+        server
+            .set_conversation_options(PROJECT, &frame, saved.clone())
+            .await
+            .unwrap(),
+        saved
+    );
+    assert_eq!(
+        server
+            .set_conversation_options(PROJECT, &frame, choose(""))
+            .await
+            .unwrap()
+            .reasoning_effort,
+        ""
+    );
+}
+
+#[tokio::test]
 async fn desktop_conversation_options_shape_the_next_turn() {
     let temp = tempfile::tempdir().unwrap();
     let cfg = config(temp.path());
@@ -6252,6 +6742,34 @@ async fn favorites_are_snapshots_that_outlive_the_conversation_they_came_from() 
         .await
         .unwrap();
     assert_eq!(again.id, text.id);
+    // Identical passages in the conversation and its files have different origins.
+    let mut file_ids = Vec::new();
+    for name in ["notes.txt", "more.txt"] {
+        std::fs::write(folder.join(name), finding).unwrap();
+        let excerpt = server
+            .star_file_passage(&lab, &session, name, finding)
+            .await
+            .unwrap();
+        assert_eq!(excerpt.source_path.as_deref(), Some(name));
+        assert_ne!(excerpt.id, text.id);
+        assert!(!file_ids.contains(&excerpt.id));
+        assert_eq!(
+            server
+                .star_file_passage(&lab, &session, name, finding)
+                .await
+                .unwrap()
+                .id,
+            excerpt.id
+        );
+        file_ids.push(excerpt.id);
+    }
+    assert!(server
+        .star_file_passage(&lab, &session, "../outside.png", finding)
+        .await
+        .is_err());
+    for id in file_ids {
+        server.unstar(&id).await.unwrap();
+    }
     let code = server
         .star_text(
             &lab,
@@ -6567,6 +7085,314 @@ async fn a_model_that_cannot_see_is_told_what_a_saved_one_saw() {
 }
 
 #[tokio::test]
+async fn reader_retry_restores_a_failed_source_and_delivers_its_evidence_to_the_next_turn() {
+    #[derive(Clone, Default)]
+    struct ReaderFixture {
+        sent: Arc<Mutex<Vec<String>>>,
+        hold: Arc<AtomicBool>,
+        entered: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl Provider for ReaderFixture {
+        fn name(&self) -> &str {
+            "fixture"
+        }
+        fn model(&self) -> &str {
+            "fixture"
+        }
+        async fn complete(&self, _: &[Message], _: &[ToolSchema]) -> wisp_llm::Result<Completion> {
+            if self.hold.load(Ordering::SeqCst) {
+                self.entered.notify_one();
+                return std::future::pending().await;
+            }
+            Ok(Completion {
+                content: r#"{"summary":"recovered","evidence":[{"message_seq":1,"quote":"original counts","why":"observed"}]}"#.into(),
+                finish_reason: Some("stop".into()), ..Default::default()
+            })
+        }
+        async fn stream(
+            &self,
+            messages: &[Message],
+            _: &[ToolSchema],
+            sink: &mut dyn StreamSink,
+        ) -> wisp_llm::Result<Completion> {
+            self.sent.lock().unwrap().push(
+                messages
+                    .iter()
+                    .map(|m| m.content.as_text())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            sink.on_text("OK");
+            Ok(Completion {
+                content: "OK".into(),
+                finish_reason: Some("stop".into()),
+                ..Default::default()
+            })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let fixture = ReaderFixture::default();
+    let capture = fixture.clone();
+    let server = Server::open_with_models(
+        config(tmp.path()),
+        Arc::new(move |_| Box::new(capture.clone())),
+    )
+    .await
+    .unwrap();
+    let frame = create(&server).await;
+    let sources = [create(&server).await, create(&server).await];
+    let mut tasks = Vec::new();
+    for source in &sources {
+        server
+            .0
+            .store
+            .append_message(source, 1, &Message::user("See the original counts"))
+            .await
+            .unwrap();
+        let mut task = wisp_dto::SwarmTask::queued(
+            source.clone(),
+            "Prior notes".into(),
+            "Find the counts".into(),
+            1,
+        );
+        task.status = wisp_dto::SwarmTaskStatus::Failed;
+        task.failed_units = 1;
+        task.failed_unit_indexes = vec![0];
+        tasks.push(task);
+    }
+    let progress = json!({"id":"recorded","source":"reader","title":"Read the records","model":"fixture","started_at_ms":100,
+        "revision":2,"phase":"partial","total":2,"tasks":tasks,"summary":"two failed"});
+    let saved = json!({"kind":"ToolPresentation","presentation_id":"recorded","presentation_kind":wisp_dto::SWARM_PRESENTATION,
+        "frame_id":frame,"payload":progress});
+    server
+        .0
+        .store
+        .record_reader_progress(&frame, &saved.to_string(), None)
+        .await
+        .unwrap();
+    assert!(server
+        .retry_reader_tasks("wrong project", &frame, "recorded", None)
+        .await
+        .is_err());
+    assert!(server
+        .retry_reader_tasks(PROJECT, &frame, "stale", None)
+        .await
+        .is_err());
+    server
+        .set_privacy_mode(true, vec![PROJECT.into()])
+        .await
+        .unwrap();
+    assert!(server
+        .retry_reader_tasks(PROJECT, &frame, "recorded", None)
+        .await
+        .is_err());
+    server.set_privacy_mode(false, vec![]).await.unwrap();
+    fixture.hold.store(true, Ordering::SeqCst);
+    let retry = {
+        let server = server.clone();
+        let frame = frame.clone();
+        tokio::spawn(async move {
+            server
+                .retry_reader_tasks(PROJECT, &frame, "recorded", None)
+                .await
+        })
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        fixture.entered.notified(),
+    )
+    .await
+    .unwrap();
+    assert!(server
+        .retry_reader_tasks(PROJECT, &frame, "recorded", None)
+        .await
+        .is_err());
+    assert!(server
+        .cancel_reader_retry(PROJECT, &frame, "stale")
+        .await
+        .is_err());
+    server
+        .cancel_reader_retry(PROJECT, &frame, "recorded")
+        .await
+        .unwrap();
+    assert!(retry.await.unwrap().is_err());
+    let cancelled = server
+        .latest_swarm_progress(PROJECT, &frame)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.phase, wisp_dto::SwarmPhase::Cancelled);
+    assert_eq!(cancelled.retryable_task_ids(), sources);
+    fixture.hold.store(false, Ordering::SeqCst);
+    server
+        .retry_reader_tasks(PROJECT, &frame, "recorded", Some(&sources[..1]))
+        .await
+        .unwrap();
+    let partial = server
+        .latest_swarm_progress(PROJECT, &frame)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(partial.retryable_task_ids(), sources[1..]);
+    // Drop the live snapshot. The next retry resumes only the remaining failure.
+    server.session(&frame).live.lock().unwrap().swarm = None;
+    server
+        .retry_reader_tasks(PROJECT, &frame, "recorded", None)
+        .await
+        .unwrap();
+    assert!(server
+        .retry_reader_tasks(PROJECT, &frame, "recorded", None)
+        .await
+        .is_err());
+    let key = format!("{}{frame}", wisp_store::FRAME_READER_RETRY_PREFIX);
+    let pending = server.0.store.get_setting(&key).await.unwrap().unwrap();
+    assert_eq!(pending.matches("## Reader retry").count(), 2);
+    assert!(pending.contains("original counts"));
+    send(&server, &frame, "Use the recovered findings")
+        .await
+        .unwrap();
+    wait_for(&server, &frame, |s| !s.running).await;
+    assert!(fixture
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|prompt| prompt.contains(&pending)));
+    assert!(server.0.store.get_setting(&key).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_referenced_session_uses_the_reader_profile_without_changing_the_conversation() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cfg = config(temp.path());
+    cfg.model = None;
+    let used = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = used.clone();
+    let factory: ModelFactory = Arc::new(move |provider| {
+        capture
+            .lock()
+            .unwrap()
+            .push((provider.model.clone(), provider.thinking_enabled));
+        Box::new(FakeModel {
+            calls: Arc::default(),
+            write: false,
+        })
+    });
+    let server = Server::open_with(cfg, factory, Arc::new(desktop::MemorySecrets::default()))
+        .await
+        .unwrap();
+    let mut reader = String::new();
+    for model in ["main-model", "reading-model"] {
+        let settings = server
+            .save_model_profile(desktop::ModelInput {
+                id: None,
+                name: model.into(),
+                fields: desktop::ModelFields {
+                    model: model.into(),
+                    provider: "openai".into(),
+                    api_url: "http://127.0.0.1:9/v1".into(),
+                    max_context: "32000".into(),
+                    max_tokens: "4000".into(),
+                    ..Default::default()
+                },
+                api_key: Some("fixture".into()),
+            })
+            .await
+            .unwrap();
+        if model == "reading-model" {
+            reader = settings
+                .profiles
+                .into_iter()
+                .find(|p| p.name == model)
+                .unwrap()
+                .id;
+        }
+    }
+    let existing = r#"[{"id":"reader","name":"Reader","color":"clay","model_id":"retired"},{"id":"personal","name":"My expert","icon":"book"}]"#;
+    server
+        .0
+        .store
+        .set_setting("specialists", existing)
+        .await
+        .unwrap();
+    assert_eq!(server.reader_model().await.unwrap(), "retired");
+    assert!(server.set_reader_model("missing").await.is_err());
+    server.set_reader_model(&reader).await.unwrap();
+    let previous = create(&server).await;
+    server
+        .0
+        .store
+        .append_message(&previous, 1, &Message::user("Observation recorded"))
+        .await
+        .unwrap();
+    let frame = create(&server).await;
+    let request = dto::SendRequest {
+        session_id: frame.clone(),
+        request_id: "reader-profile".into(),
+        message: "Find the observation".into(),
+        resume: false,
+        resume_after: None,
+        attachments: vec![],
+        references: vec![wisp_dto::ComposerReferenceArg::Session { id: previous }],
+        acp_agent_id: None,
+    };
+    server.send(PROJECT, request).await.unwrap();
+    wait_for(&server, &frame, |s| !s.running).await;
+    let calls = used.lock().unwrap().clone();
+    let live = server
+        .latest_swarm_progress(PROJECT, &frame)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.source, "reader");
+    assert!(live.phase.terminal());
+    assert_eq!(live.tasks.len(), 1);
+    server.session(&frame).live.lock().unwrap().swarm = None;
+    assert!(server
+        .live_conversation_swarm(PROJECT, &frame)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(server
+        .live_conversation_swarm("other", &frame)
+        .await
+        .is_err());
+    let recovered = server
+        .latest_swarm_progress(PROJECT, &frame)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered, live);
+    assert!(server.latest_swarm_progress("other", &frame).await.is_err());
+    assert!(
+        calls
+            .iter()
+            .any(|(name, thinking)| name == "reading-model" && *thinking == Some(false)),
+        "{calls:?}"
+    );
+    assert!(calls.iter().any(|(name, _)| name == "main-model"));
+    server.set_reader_model("").await.unwrap();
+    let rows: serde_json::Value = serde_json::from_str(
+        &server
+            .0
+            .store
+            .get_setting("specialists")
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let rows = rows.as_array().unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row["id"] == "reader" && row["color"] == "clay" && row["model_id"] == ""));
+    assert!(rows
+        .iter()
+        .any(|row| row["id"] == "personal" && row["icon"] == "book"));
+}
+
+#[tokio::test]
 async fn desktop_messages_carry_project_files_and_turn_scoped_references() {
     use wisp_dto::ComposerReferenceArg as Reference;
     let temp = tempfile::tempdir().unwrap();
@@ -6665,6 +7491,12 @@ async fn desktop_messages_carry_project_files_and_turn_scoped_references() {
             }],
         ),
         (vec![], vec![Reference::Session { id: "ghost".into() }]),
+        (
+            vec![],
+            vec![Reference::Project {
+                id: "another-project".into(),
+            }],
+        ),
         (vec![], vec![Reference::Artifact { id: "a".into() }]),
     ] {
         let mut bad = request(&session, "bad", "use these");
@@ -6681,6 +7513,7 @@ async fn desktop_messages_carry_project_files_and_turn_scoped_references() {
     let mut full = request(&session, "r2", "use these");
     full.attachments = files.clone();
     full.references = vec![
+        Reference::Project { id: lab.clone() },
         Reference::Skill {
             name: "demo".into(),
         },
@@ -6704,6 +7537,7 @@ async fn desktop_messages_carry_project_files_and_turn_scoped_references() {
     let turn = shown.lock().unwrap().last().unwrap().clone();
     let position = |needle: &str| turn.iter().position(|text| text.contains(needle));
     let request_at = position("use these").unwrap();
+    assert!(position("Reader project search").unwrap() < request_at);
     assert!(position("alpha finding about TP53").unwrap() < request_at);
     assert!(position("Always report medians.").unwrap() < request_at);
     assert_eq!(
@@ -6714,6 +7548,9 @@ async fn desktop_messages_carry_project_files_and_turn_scoped_references() {
     );
     // They belong to that turn only: not saved, and not shown to the next.
     let saved = server.0.store.load_messages(&session).await.unwrap();
+    assert!(saved
+        .iter()
+        .all(|message| !message.content.as_text().contains("Reader project search")));
     assert!(saved
         .iter()
         .all(|message| !message.content.as_text().contains("Always report medians.")));
@@ -6834,7 +7671,9 @@ async fn a_message_can_carry_artifacts_environments_runtimes_and_workflows() {
             language: "julia".into(),
         },
         Reference::Workflow { id: "gone".into() },
-        Reference::Project { id: lab.clone() },
+        Reference::Project {
+            id: "outside".into(),
+        },
     ] {
         let refused = server
             .send(
@@ -9001,6 +9840,75 @@ async fn an_answer_is_followed_by_questions_to_ask_next() {
 }
 
 #[tokio::test]
+async fn aside_acp_uses_the_selected_agent_without_a_native_model_or_main_session_binding() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cfg = config(temp.path());
+    cfg.model = None;
+    let factory: ModelFactory =
+        Arc::new(|_| panic!("an ACP side question must not call a native provider"));
+    let server = Server::open_with(cfg, factory, Arc::new(desktop::MemorySecrets::default()))
+        .await
+        .unwrap();
+    let session = create(&server).await;
+    let ask = |id: &'static str| {
+        server.ask_aside_about(PROJECT, &session, None, Some(id), &[], "Where is the peak?")
+    };
+    assert!(ask("removed")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("gone"));
+    #[cfg(windows)]
+    {
+        let command = concat!(
+            "$ErrorActionPreference='Stop'; while($null -ne ($line=[Console]::ReadLine())) { ",
+            "$m=ConvertFrom-Json $line; switch($m.method) { ",
+            "'initialize' { $r=@{protocolVersion=1;agentCapabilities=@{}} } ",
+            "'session/new' { if($m.params.mcpServers.Count -ne 0) {exit 3}; $r=@{sessionId='standalone'} } ",
+            "'session/prompt' { $text=$m.params.prompt[0].text; ",
+            "if(!$text.Contains('12 minutes') -or !$text.Contains('Where is the peak?')) {exit 4}; ",
+            "$u=@{sessionUpdate='agent_message_chunk';content=@{type='text';text='At 12 minutes.'}}; ",
+            "[Console]::WriteLine((ConvertTo-Json -Compress -Depth 8 @{jsonrpc='2.0';method='session/update';params=@{sessionId='standalone';update=$u}})); ",
+            "$r=@{stopReason='end_turn'} } default {continue} }; ",
+            "[Console]::WriteLine((ConvertTo-Json -Compress -Depth 8 @{jsonrpc='2.0';id=$m.id;result=$r})) }"
+        );
+        let agent = server
+            .save_acp_agent(desktop::AcpAgent {
+                label: "Local fake".into(),
+                command: "powershell.exe".into(),
+                args: ["-NoProfile", "-NonInteractive", "-Command", command]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let earlier = [desktop::AsideExchange {
+            question: "When?".into(),
+            answer: "At 12 minutes.".into(),
+        }];
+        let answer = server
+            .ask_aside_about(
+                PROJECT,
+                &session,
+                None,
+                Some(&agent),
+                &earlier,
+                "Where is the peak?",
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.text, "At 12 minutes.");
+    }
+    assert_eq!(server.0.store.max_message_seq(&session).await.unwrap(), 0);
+    assert!(crate::acp_turn::chosen(&server.0.store, &session)
+        .await
+        .unwrap()
+        .is_none());
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_question_asked_aside_is_answered_without_touching_the_conversation() {
     // A model that answers a turn, and records what it is asked aside.
     struct Recording {
@@ -10198,6 +11106,141 @@ async fn a_conversation_started_as_an_expert_works_under_its_instructions() {
 }
 
 #[tokio::test]
+async fn file_origin_reads_the_environment_of_the_producing_kernel() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = Server::open_with_models(config(temp.path()), models(Arc::default(), false))
+        .await
+        .unwrap();
+    let session = create(&server).await;
+    let store = &server.0.store;
+    for (file, environment) in [
+        ("a.csv", Some("r 4.4 (ssh:lab)")),
+        ("b.csv", Some("r 4.4 (wsl:lab)")),
+        ("old.csv", None),
+    ] {
+        let environment = environment.map(|name| wisp_dto::ProvEnv {
+            name: Some(name.into()),
+            packages: vec![wisp_dto::ProvPkg {
+                name: "matrix".into(),
+                version: "1.0".into(),
+            }],
+        });
+        crate::origin::record(
+            store,
+            &session,
+            temp.path(),
+            vec![wisp_core::ProvenanceRecord {
+                source: "make table".into(),
+                files_written: vec![file.into()],
+                environment: environment.clone(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+        let origin = crate::origin::find(store, std::slice::from_ref(&session), file, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(origin.environment, environment);
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_upstream_file_origin_precedes_its_reader_in_the_same_conversation() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = Server::open_with_models(
+        config(temp.path()),
+        models(Arc::new(AtomicUsize::new(0)), false),
+    )
+    .await
+    .unwrap();
+    let session = create(&server).await;
+    let other = create(&server).await;
+    let store = &server.0.store;
+    store
+        .record_env_snapshot(
+            "test-env",
+            Some("kernel"),
+            r#"[{"name":"numpy","version":"2.1"}]"#,
+        )
+        .await
+        .unwrap();
+    for (frame, cell, file, code, reads) in [
+        (&session, 0, "input.csv", "first version", vec![]),
+        (
+            &session,
+            1,
+            "fig.png",
+            "read the input",
+            vec!["input.csv", "uploaded.csv", "later.csv"],
+        ),
+        (&session, 2, "input.csv", "replacement", vec![]),
+        (&session, 3, "later.csv", "too late", vec![]),
+        (&other, 0, "uploaded.csv", "other conversation", vec![]),
+    ] {
+        store
+            .insert_execution_log(&wisp_store::ExecLog {
+                id: uuid::Uuid::new_v4().to_string(),
+                frame_id: frame.clone(),
+                cell_index: cell,
+                tool: "python".into(),
+                language: "python".into(),
+                source: code.into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: vec![file.into()],
+                files_read: reads.into_iter().map(String::from).collect(),
+                env_hash: (code == "first version").then(|| "test-env".into()),
+            })
+            .await
+            .unwrap();
+    }
+    let figure = server
+        .file_origin(PROJECT, Some(&session), "fig.png")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(figure.upstream, ["input.csv"]);
+    let earlier = server
+        .upstream_file_origin(PROJECT, &session, "input.csv", figure.cell_index)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(earlier.source, "first version");
+    let env = earlier
+        .environment
+        .expect("the producing cell's recorded environment");
+    assert_eq!(env.name.as_deref(), Some("kernel"));
+    assert_eq!(env.packages[0].name, "numpy");
+    assert_eq!(env.packages[0].version, "2.1");
+    let latest = server
+        .file_origin(PROJECT, Some(&session), "input.csv")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.source, "replacement");
+    assert!(latest.environment.is_none());
+    assert!(server
+        .upstream_file_origin(PROJECT, &other, "input.csv", 2)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(server
+        .upstream_file_origin("other-project", &session, "input.csv", 2)
+        .await
+        .is_err());
+    assert!(server
+        .upstream_file_origin(PROJECT, &session, "../file", 2)
+        .await
+        .is_err());
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_file_is_traced_back_to_the_call_that_wrote_it() {
     let temp = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -10955,6 +11998,91 @@ async fn conversations_map_over_items_and_decide_only_with_a_decision_model() {
     // Forgetting a key that was never kept is no error and changes nothing.
     let after = server.clear_decision_model_key("typesafe").await.unwrap();
     assert_eq!(after, saved);
+}
+
+#[tokio::test]
+async fn paper_evidence_can_belong_to_a_version_and_support_a_claim() {
+    use desktop::{
+        PaperAudience, PaperEvidenceTarget, PaperInput, PaperItemInput, PaperItemKind,
+        PaperSelection, PaperSourceKind,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let server = Server::open_with_models(config(temp.path()), models(Arc::default(), false))
+        .await
+        .unwrap();
+    let paper = server
+        .create_paper(
+            PROJECT,
+            PaperInput {
+                title: "Results".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    for (title, kind) in [
+        ("Observation", PaperItemKind::Claim),
+        ("Figure 1", PaperItemKind::Figure),
+    ] {
+        server
+            .save_paper_item(
+                PROJECT,
+                &paper.shown,
+                PaperItemInput {
+                    id: String::new(),
+                    title: title.into(),
+                    kind,
+                    parent: None,
+                    note: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let paper = server.paper(PROJECT, &paper.id, None).await.unwrap();
+    let claim = paper.items[0].id.clone();
+    let figure = paper.items[1].id.clone();
+    server
+        .0
+        .store
+        .create_run(&wisp_store::RunRecord::new(
+            "run-evidence",
+            PROJECT,
+            "local",
+            "counts",
+            "script",
+        ))
+        .await
+        .unwrap();
+    let bind = |item: Option<String>, supported_claim: Option<String>| {
+        server.bind_paper_evidence(
+            PROJECT,
+            &paper.shown,
+            PaperEvidenceTarget {
+                item,
+                supported_claim,
+            },
+            PaperSourceKind::Run,
+            "run-evidence",
+            "counts",
+            PaperSelection::Candidate,
+            PaperAudience::Private,
+        )
+    };
+    assert!(bind(None, Some(figure.clone())).await.is_err());
+    assert!(bind(Some("unknown".into()), None).await.is_err());
+    bind(None, Some(claim.clone())).await.unwrap();
+    bind(Some(figure), Some(claim.clone())).await.unwrap();
+    let reopened = server.paper(PROJECT, &paper.id, None).await.unwrap();
+    assert_eq!(reopened.loose.len(), 1);
+    assert_eq!(
+        reopened.loose[0].supported_claim.as_deref(),
+        Some(claim.as_str())
+    );
+    assert_eq!(
+        reopened.items[1].sources[0].supported_claim.as_deref(),
+        Some(claim.as_str())
+    );
 }
 
 #[tokio::test]
@@ -11731,7 +12859,9 @@ async fn paper_items_nest_and_evidence_is_anchored_marked_and_noted_as_in_the_we
         bound.drift,
         Some(PaperDrift {
             bound: 1,
-            latest: 2
+            latest: 2,
+            bound_id: "figure-v1".into(),
+            latest_id: "figure-v2".into(),
         })
     );
 
@@ -15109,6 +16239,241 @@ async fn a_quick_action_drafts_its_workflow_on_what_was_typed() {
         .start_quick_action(PROJECT, "ghost", "x")
         .await
         .is_err());
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn workflow_profile_is_used_by_the_child_and_changes_require_a_new_draft() {
+    use std::time::Duration;
+    let temp = tempfile::tempdir().unwrap();
+    let mut cfg = config(temp.path());
+    cfg.model = None;
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct RecordingWorker {
+        session: String,
+        model: String,
+        calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+    #[async_trait]
+    impl Provider for RecordingWorker {
+        fn name(&self) -> &str {
+            "offline"
+        }
+        fn model(&self) -> &str {
+            &self.model
+        }
+        async fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[ToolSchema],
+        ) -> wisp_llm::Result<Completion> {
+            DelegatingModel.complete(messages, tools).await
+        }
+        async fn stream(
+            &self,
+            messages: &[Message],
+            tools: &[ToolSchema],
+            sink: &mut dyn StreamSink,
+        ) -> wisp_llm::Result<Completion> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((self.session.clone(), self.model.clone()));
+            DelegatingModel.stream(messages, tools, sink).await
+        }
+    }
+    let logged = calls.clone();
+    let factory: ModelFactory = Arc::new(move |p| {
+        Box::new(RecordingWorker {
+            session: p.session_id.clone(),
+            model: p.model.clone(),
+            calls: logged.clone(),
+        })
+    });
+    let server = Server::open_with(cfg, factory, Arc::new(desktop::MemorySecrets::default()))
+        .await
+        .unwrap();
+    let input = |id: Option<&str>, name: &str, model: &str| desktop::ModelInput {
+        name: name.into(),
+        id: id.map(str::to_owned),
+        api_key: Some("offline-key".into()),
+        fields: desktop::ModelFields {
+            provider: "openai".into(),
+            api_url: "http://127.0.0.1:9/v1".into(),
+            model: model.into(),
+            max_context: "32000".into(),
+            max_tokens: "4000".into(),
+            ..Default::default()
+        },
+    };
+    server
+        .save_model_profile(input(None, "Default", "ordinary-model"))
+        .await
+        .unwrap();
+    let profiles = server
+        .save_model_profile(input(None, "Worker", "target-model"))
+        .await
+        .unwrap();
+    let id = &profiles
+        .profiles
+        .iter()
+        .find(|p| p.name == "Worker")
+        .unwrap()
+        .id;
+    let mut template = desktop::WorkflowInput {
+        id: String::new(),
+        name: "Routed count".into(),
+        goal: "Count the reads".into(),
+        tasks: vec![desktop::WorkflowTask {
+            title: "Count".into(),
+            instructions: "Count the reads".into(),
+            agent: desktop::WorkflowAgentSettings {
+                profile_id: Some(id.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        context: String::new(),
+        approval: desktop::WorkflowApproval::ReviewAll,
+    };
+    template.tasks[0].agent.model = Some(wisp_core::ModelTier::Fast);
+    assert!(server
+        .save_workflow(template.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("choose one model"));
+    template.tasks[0].agent.model = None;
+    let saved = server.save_workflow(template).await.unwrap();
+    let workflow = &saved.last().unwrap().id;
+    let draft = server.draft_workflow(PROJECT, workflow).await.unwrap();
+    server
+        .save_model_profile(input(Some(id), "Renamed worker", "target-model"))
+        .await
+        .unwrap();
+    server
+        .approve_delegated_batch(&draft.session, &draft.batch)
+        .await
+        .unwrap();
+    let child = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let rows = server
+                .delegated_batches(PROJECT, &draft.session)
+                .await
+                .unwrap();
+            if rows[0].status == "succeeded" {
+                break rows[0].tasks[0].conversation.clone().unwrap();
+            }
+            assert_ne!(rows[0].status, "failed", "{rows:?}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(server.stored_options(&child).await.unwrap().model, *id);
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(session, _)| session == &child)
+            .map(|(_, model)| model.clone())
+            .collect::<Vec<_>>(),
+        ["target-model"]
+    );
+    let old = server.draft_workflow(PROJECT, workflow).await.unwrap();
+    server
+        .save_model_profile(input(Some(id), "Renamed worker", "replacement-model"))
+        .await
+        .unwrap();
+    assert!(server
+        .approve_delegated_batch(&old.session, &old.batch)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("draft it again"));
+    let removed = server.draft_workflow(PROJECT, workflow).await.unwrap();
+    server.delete_model_profile(id).await.unwrap();
+    assert!(server
+        .approve_delegated_batch(&removed.session, &removed.batch)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("unavailable"));
+    assert!(server
+        .draft_workflow(PROJECT, workflow)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("unavailable"));
+    assert!(server
+        .delegated_batches(PROJECT, &removed.session)
+        .await
+        .unwrap()[0]
+        .tasks[0]
+        .conversation
+        .is_none());
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn workflow_profile_import_resolves_models_in_the_same_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("webview").join("wisp.sqlite");
+    let webview = wisp_store::Store::open_application(&database)
+        .await
+        .unwrap();
+    webview
+        .set_setting(
+            "model_profiles",
+            &json!([{"id":"worker","model":"offline","provider":"openai"}]).to_string(),
+        )
+        .await
+        .unwrap();
+    let template = |id: &str, profile: &str| {
+        json!({"id":id, "name":id, "proposal":{
+            "goal":"Count", "approval_policy":"review_all",
+            "tasks":[{"id":"count","instruction":"Count","model_id":profile,"model_tier":"fast"}]
+        }})
+    };
+    webview
+        .set_setting(
+            "workflow_templates",
+            &json!([template("Available", "worker"), template("Missing", "gone")]).to_string(),
+        )
+        .await
+        .unwrap();
+    drop(webview);
+    let mut cfg = config(temp.path());
+    cfg.model = None;
+    let server = Server::open_with(
+        cfg,
+        models(Arc::default(), false),
+        Arc::new(desktop::MemorySecrets::default()),
+    )
+    .await
+    .unwrap();
+    let data = server.webview_data(&database).await.unwrap();
+    let preview = data.groups.iter().find(|g| g.group == "workflows").unwrap();
+    assert_eq!(preview.items, ["Available"]);
+    assert_eq!(
+        preview.held,
+        [("Missing".into(), desktop::WebViewHold::NamedModel)]
+    );
+    let skipped = server
+        .import_webview(&database, &[], &["workflows".into()], &[])
+        .await
+        .unwrap();
+    assert!(skipped.groups[0].items.is_empty());
+    let imported = server
+        .import_webview(&database, &[], &["workflows".into()], &["worker".into()])
+        .await
+        .unwrap();
+    assert_eq!(imported.groups[0].items, ["Available"]);
+    let all = server.workflows().await.unwrap();
+    let task = &all.iter().find(|w| w.id == "Available").unwrap().tasks[0];
+    assert_eq!(task.agent.profile_id.as_deref(), Some("worker"));
+    assert_eq!(task.agent.model, None);
     server.shutdown().await;
 }
 
@@ -18827,7 +20192,7 @@ async fn the_webview_desktops_projects_are_listed_and_brought_over_from_a_copy()
         .unwrap();
     assert_eq!(
         std::path::PathBuf::from(&root),
-        std::fs::canonicalize(&kept).unwrap()
+        dunce::canonicalize(&kept).unwrap()
     );
     assert!(server
         .0
@@ -20542,15 +21907,22 @@ async fn the_runtimes_a_message_can_name_are_the_webviews_on_this_computer_and_s
     let named = |context: &str, language: &str, label: &str| {
         (context.to_owned(), language.to_owned(), label.to_owned())
     };
-    assert_eq!(
-        offered,
-        [
-            named("local", "python", &local.label),
-            named("ssh:gpu", "python", "gpu"),
-            named("ssh:gpu", "r", "gpu"),
-            named("ssh:kept", "python", "kept"),
-        ]
-    );
+    let mut expected = vec![
+        named("local", "python", &local.label),
+        named("ssh:gpu", "python", "gpu"),
+        named("ssh:gpu", "r", "gpu"),
+        named("ssh:kept", "python", "kept"),
+    ];
+    if cfg!(windows) {
+        expected.extend([
+            named("wsl:Ubuntu", "python", "Ubuntu"),
+            named("wsl:Ubuntu", "r", "Ubuntu"),
+        ]);
+    }
+    let mut offered = offered;
+    offered.sort();
+    expected.sort();
+    assert_eq!(offered, expected);
     // Never checked, this computer offers R as the WebView does.
     local.capabilities_json = "{}".into();
     local.last_probe_status = None;

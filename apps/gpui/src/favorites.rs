@@ -74,8 +74,31 @@ pub fn source_line(project: &str, conversation: &str) -> String {
 pub fn saved_id<'a>(items: &'a [LibraryItem], text: &str) -> Option<&'a str> {
     items
         .iter()
-        .find(|item| item.kind == "text" && item.code == text)
+        .find(|item| item.kind == "text" && item.source_path.is_none() && item.code == text)
         .map(|item| item.id.as_str())
+}
+
+/// Text saved before source positions were recorded can still be located.
+/// A whole starred message is Markdown source; a selection is visible text.
+pub fn find_passage(messages: &[(i64, String)], passage: &str) -> Option<i64> {
+    let squash = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let needle = squash(passage);
+    if needle.is_empty() {
+        return None;
+    }
+    messages.iter().find_map(|(seq, source)| {
+        if source == passage {
+            return Some(*seq);
+        }
+        let visible = markdown::to_mdast(source, &markdown::ParseOptions::gfm())
+            .ok()?
+            .to_string();
+        squash(&visible).contains(&needle).then_some(*seq)
+    })
 }
 
 /// Whether an item is words that can go into the message box. A figure is
@@ -166,6 +189,19 @@ pub fn is_image(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_passages_reveal_visible_markdown_and_ignore_link_destinations() {
+        let messages = [
+            (3, "[样本](https://example.org/root)".into()),
+            (7, "根 **表皮**\n\n细胞 β".into()),
+            (10, "根表皮细胞 β".into()),
+        ];
+        assert_eq!(find_passage(&messages, "根 表皮\n细胞"), Some(7));
+        assert_eq!(find_passage(&messages, "example.org"), None);
+        assert_eq!(find_passage(&messages, &messages[0].1), Some(3));
+        assert_eq!(find_passage(&messages, " "), None);
+    }
 
     fn item(id: &str, kind: &str, code: &str) -> LibraryItem {
         LibraryItem {

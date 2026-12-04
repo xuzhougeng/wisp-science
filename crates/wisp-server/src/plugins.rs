@@ -1008,7 +1008,6 @@ pub(crate) mod tests {
         assert!(data.join("plugins/motif-tools/1.3.0").is_dir());
     }
 
-    #[cfg(unix)]
     /// A zip of `folder`, with its files under `prefix`, and any extra
     /// entries as `(name, mode)`.
     fn zip_of(folder: &Path, prefix: &str, extra: &[(&str, u32)]) -> Vec<u8> {
@@ -1162,6 +1161,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_package_with_a_symbolic_link_is_refused() {
         let temp = tempfile::tempdir().unwrap();

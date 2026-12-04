@@ -250,6 +250,14 @@ impl Backend {
         self.local(move |host| async move { host.document_preview(&project, &path).await })
     }
 
+    pub fn review_docx(
+        &self,
+        project: String,
+        request: wisp_dto::NativeDocxReviewRequest,
+    ) -> Reply<wisp_dto::DocxReviewSnapshot> {
+        self.local(move |host| async move { host.review_docx(&project, request).await })
+    }
+
     pub fn project_image(&self, project: String, path: String) -> Reply<(String, Vec<u8>)> {
         self.local(move |host| async move { host.project_image(&project, &path).await })
     }
@@ -394,6 +402,20 @@ impl Backend {
         self.local(move |host| async move { host.export_conversation(&project, &session).await })
     }
 
+    pub fn export_session_archive(
+        &self,
+        project: String,
+        session: String,
+        path: std::path::PathBuf,
+    ) -> Reply<(
+        wisp_dto::native_session_export::ExportResult,
+        Vec<wisp_dto::native_session_export::MissingArtifact>,
+    )> {
+        self.local(move |host| async move {
+            host.export_session_archive(&project, &session, &path).await
+        })
+    }
+
     /// What happened in a project between two moments, newest first.
     pub fn journey(
         &self,
@@ -524,6 +546,12 @@ impl Backend {
             host.conversation_pages(&project, &query, archived, pages)
                 .await
         })
+    }
+
+    pub fn acknowledge_database_recovery(&self, project: String, id: i64) -> Reply<()> {
+        self.local(
+            move |host| async move { host.acknowledge_database_recovery(&project, id).await },
+        )
     }
 
     /// The newest conversations across projects, and how the turns this
@@ -840,6 +868,19 @@ impl Backend {
         })
     }
 
+    pub fn star_file_passage(
+        &self,
+        project: String,
+        session: String,
+        path: String,
+        text: String,
+    ) -> Reply<LibraryItem> {
+        self.local(move |host| async move {
+            host.star_file_passage(&project, &session, &path, &text)
+                .await
+        })
+    }
+
     /// Saves a piece of code with the language it is in.
     pub fn star_code(
         &self,
@@ -881,6 +922,24 @@ impl Backend {
         artifact: String,
     ) -> Reply<Vec<wisp_server::desktop::ArtifactVersionRow>> {
         self.local(move |host| async move { host.artifact_versions(&project, &artifact).await })
+    }
+
+    pub fn snapshot_preview(
+        &self,
+        project: String,
+        version: String,
+        binding: Option<(String, i64, String)>,
+    ) -> Reply<wisp_server::desktop::SnapshotPreview> {
+        self.local(move |host| async move {
+            host.snapshot_preview(
+                &project,
+                &version,
+                binding
+                    .as_ref()
+                    .map(|(frame, seq, link)| (frame.as_str(), *seq, link.as_str())),
+            )
+            .await
+        })
     }
 
     pub fn save_artifact_version(
@@ -1131,6 +1190,10 @@ impl Backend {
         self.local(|host| async move { host.environments().await })
     }
 
+    pub fn import_wsl_contexts(&self) -> Reply<()> {
+        self.local(|host| async move { host.import_wsl_contexts().await })
+    }
+
     /// Connects to the host now; the reply is what was found or why not.
     pub fn check_environment(
         &self,
@@ -1328,6 +1391,22 @@ impl Backend {
     }
 
     /// Brings one of them into the project.
+    pub fn preview_session_archive(
+        &self,
+        project: String,
+        path: std::path::PathBuf,
+    ) -> Reply<wisp_dto::native_session_import::ArchivePreview> {
+        self.local(move |host| async move { host.preview_session_archive(&project, &path).await })
+    }
+
+    pub fn import_session_archive(
+        &self,
+        project: String,
+        request: wisp_dto::native_session_import::ImportRequest,
+    ) -> Reply<wisp_dto::native_session_import::ImportResult> {
+        self.local(move |host| async move { host.import_session_archive(&project, request).await })
+    }
+
     pub fn import_external_conversation(
         &self,
         project: String,
@@ -1505,6 +1584,20 @@ impl Backend {
     ) -> Reply<Option<wisp_server::desktop::FileOrigin>> {
         self.local(move |host| async move {
             host.file_origin(&project, session.as_deref(), &path).await
+        })
+    }
+
+    /// The earlier call that produced an input consumed in this conversation.
+    pub fn upstream_file_origin(
+        &self,
+        project: String,
+        session: String,
+        path: String,
+        before: i64,
+    ) -> Reply<Option<wisp_server::desktop::FileOrigin>> {
+        self.local(move |host| async move {
+            host.upstream_file_origin(&project, &session, &path, before)
+                .await
         })
     }
 
@@ -2050,7 +2143,7 @@ impl Backend {
         &self,
         project: String,
         version: String,
-        item: String,
+        target: wisp_server::desktop::PaperEvidenceTarget,
         kind: wisp_server::desktop::PaperSourceKind,
         source: String,
         purpose: String,
@@ -2058,8 +2151,8 @@ impl Backend {
         audience: wisp_server::desktop::PaperAudience,
     ) -> Reply<()> {
         self.local(move |host| async move {
-            host.bind_paper_source(
-                &project, &version, &item, kind, &source, &purpose, selection, audience,
+            host.bind_paper_evidence(
+                &project, &version, target, kind, &source, &purpose, selection, audience,
             )
             .await
         })
@@ -2532,6 +2625,19 @@ impl Backend {
     }
 
     /// Starts the conversation's Python or R on a saved SSH host.
+    pub fn start_editor_runtime(
+        &self,
+        project: String,
+        session: String,
+        target: String,
+        language: wisp_server::desktop::RuntimeLanguage,
+    ) -> Reply<String> {
+        self.local(move |host| async move {
+            host.start_editor_runtime(&project, &session, &target, language)
+                .await
+        })
+    }
+
     pub fn start_host_runtime(
         &self,
         project: String,
@@ -2653,6 +2759,10 @@ impl Backend {
         self.local(move |host| async move { host.open_assistant().await })
     }
 
+    pub fn new_assistant_discussion(&self) -> Reply<bool> {
+        self.local(|host| async move { host.new_assistant_discussion().await })
+    }
+
     /// The assistant's plan for `day` (`YYYY-MM-DD`), with earlier items
     /// still open.
     pub fn assistant_plan(&self, day: String) -> Reply<Vec<wisp_dto::ResearchAssistantPlanItem>> {
@@ -2685,8 +2795,48 @@ impl Backend {
     }
 
     /// The latest work over many items the conversation ran.
-    pub fn swarm_progress(&self, session: String) -> Reply<Option<wisp_dto::SwarmProgress>> {
-        self.local(move |host| async move { Ok(host.swarm_progress(&session)) })
+    pub fn retry_reader_tasks(
+        &self,
+        project: String,
+        session: String,
+        batch: String,
+        task: Option<String>,
+    ) -> Reply<()> {
+        self.local(move |host| async move {
+            host.retry_reader_tasks(
+                &project,
+                &session,
+                &batch,
+                task.as_ref().map(std::slice::from_ref),
+            )
+            .await
+        })
+    }
+
+    pub fn cancel_reader_retry(
+        &self,
+        project: String,
+        session: String,
+        batch: String,
+    ) -> Reply<()> {
+        self.local(
+            move |host| async move { host.cancel_reader_retry(&project, &session, &batch).await },
+        )
+    }
+
+    pub fn swarm_progress(
+        &self,
+        project: String,
+        session: String,
+        restore: bool,
+    ) -> Reply<Option<wisp_dto::SwarmProgress>> {
+        self.local(move |host| async move {
+            if restore {
+                host.latest_swarm_progress(&project, &session).await
+            } else {
+                host.live_conversation_swarm(&project, &session).await
+            }
+        })
     }
 
     /// Stops a running batch of the conversation and the tasks in it.
@@ -2869,30 +3019,25 @@ impl Backend {
 
     /// Asks the conversation's model a question about the conversation,
     /// without adding anything to it.
-    pub fn ask_aside_about_run(
-        &self,
-        project: String,
-        session: String,
-        run: String,
-        earlier: Vec<wisp_server::desktop::AsideExchange>,
-        question: String,
-    ) -> Reply<wisp_server::desktop::AsideAnswer> {
-        self.local(move |host| async move {
-            host.ask_aside_about_run(&project, &session, &run, &earlier, &question)
-                .await
-        })
-    }
-
     pub fn ask_aside(
         &self,
         project: String,
         session: String,
+        run: Option<String>,
+        agent: Option<String>,
         earlier: Vec<wisp_server::desktop::AsideExchange>,
         question: String,
     ) -> Reply<wisp_server::desktop::AsideAnswer> {
         self.local(move |host| async move {
-            host.ask_aside(&project, &session, &earlier, &question)
-                .await
+            host.ask_aside_about(
+                &project,
+                &session,
+                run.as_deref(),
+                agent.as_deref(),
+                &earlier,
+                &question,
+            )
+            .await
         })
     }
 
@@ -2976,6 +3121,14 @@ impl Backend {
     /// The model profile sub-agents work on; empty is the conversation's.
     pub fn subagent_model(&self) -> Reply<String> {
         self.local(|host| async move { host.subagent_model().await })
+    }
+
+    pub fn reader_model(&self) -> Reply<String> {
+        self.local(|host| async move { host.reader_model().await })
+    }
+
+    pub fn set_reader_model(&self, profile: String) -> Reply<String> {
+        self.local(move |host| async move { host.set_reader_model(&profile).await })
     }
 
     pub fn set_subagent_model(&self, profile: String) -> Reply<String> {

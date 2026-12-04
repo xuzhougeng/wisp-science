@@ -62,6 +62,12 @@ impl Workspace {
                 // A conversation that is being created has nothing saved yet;
                 // its refusal is not worth a banner.
                 this.saved = result.unwrap_or_default();
+                this.excerpt_marks = gpui_component::text::ExcerptMarks::new(
+                    this.saved
+                        .iter()
+                        .filter(|item| item.kind == "text" && item.source_path.is_none())
+                        .map(|item| item.code.as_str()),
+                );
                 cx.notify();
             });
         })
@@ -102,6 +108,15 @@ impl Workspace {
         let Some(text) = self.rows.get(index).map(|row| row.text.clone()) else {
             return;
         };
+        self.star_passage(text, window, cx);
+    }
+
+    pub(super) fn star_passage(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(id) = favorites::saved_id(&self.saved, &text).map(str::to_owned) {
             return self.unstar(id, window, cx);
         }
@@ -111,12 +126,7 @@ impl Workspace {
             return;
         };
         let reply = self.backend.star_text(project, session, text);
-        self.change_favorites(
-            reply,
-            |this, item, _, _| this.saved.insert(0, item),
-            window,
-            cx,
-        );
+        self.change_favorites(reply, |_, _, _, _| {}, window, cx);
     }
 
     pub(super) fn unstar(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,6 +182,68 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Follow a saved excerpt after any older pages that precede it have arrived.
+    pub(super) fn reveal_after_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_reveal.is_none() {
+            return;
+        }
+        if self.before.is_some() {
+            self.load_whole_history(window, cx);
+            return;
+        }
+        let Some(passage) = self.pending_reveal.take() else {
+            return;
+        };
+        let request = self.reveal_request;
+        let selection = self.state.selection();
+        let candidates: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|item| {
+                let seq = item.seq?;
+                let text = match item.role.as_str() {
+                    "user" => crate::compose::user_text(item),
+                    "assistant" if crate::present::is_answer(item) => {
+                        crate::present::answer_markdown(&item.text).into_owned()
+                    }
+                    _ => return None,
+                };
+                Some((seq, text))
+            })
+            .collect();
+        let search =
+            cx.background_spawn(async move { favorites::find_passage(&candidates, &passage) });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = search.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.reveal_request != request || !this.state.current(&selection) {
+                    return;
+                }
+                if let Some(index) = found.and_then(|seq| {
+                    this.rows.iter().position(|item| {
+                        item.seq == Some(seq) && matches!(item.role.as_str(), "user" | "assistant")
+                    })
+                }) {
+                    this.show_centre(None, window, cx);
+                    let row = &this.rows[index];
+                    if row.role == "user"
+                        && crate::present::long_question(&crate::compose::user_text(row))
+                    {
+                        this.open_tools
+                            .insert(format!("question-{}", crate::present::tool_key(row, index)));
+                        this.list.splice(index..index + 1, 1);
+                    }
+                    this.list.scroll_to_reveal_item(index);
+                } else {
+                    this.notice =
+                        Some(tr("This passage could not be found in the conversation.").into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// What this conversation saved, newest first.
     pub(super) fn render_highlights_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
@@ -217,6 +289,31 @@ impl Workspace {
             );
             let words = favorites::has_text(&item.kind);
             let mut actions = div().h_flex().gap_0p5();
+            if let Some(path) = item.source_path.clone().filter(|_| item.kind == "text") {
+                actions = actions.child(
+                    icon_button(("saved-open-source", index), "doc", tr("Open source file"))
+                        .xsmall()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_in_centre(path.clone(), window, cx)
+                        })),
+                );
+            }
+            if item.kind == "text" && item.source_path.is_none() {
+                let passage = item.code.clone();
+                actions = actions.child(
+                    icon_button(
+                        ("saved-reveal", index),
+                        "search",
+                        tr("Show in conversation"),
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.reveal_request = this.reveal_request.wrapping_add(1);
+                        this.pending_reveal = Some(passage.clone());
+                        this.reveal_after_history(window, cx);
+                    })),
+                );
+            }
             if words {
                 actions = actions.child(
                     Button::new(("saved-use", index))

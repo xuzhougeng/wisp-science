@@ -11,7 +11,119 @@ use std::{
 };
 
 use anyhow::{bail, ensure, Context, Result};
+use wisp_app::session_archive as archive;
+use wisp_dto::native_session_import::{ArchivePreview, ImportRequest, ImportResult};
 use wisp_llm::{Content, FunctionCall, Message, Role, ToolCall};
+
+impl crate::Server {
+    /// Read the archive the user picked without changing the selected project.
+    pub async fn preview_session_archive(
+        &self,
+        project: &str,
+        path: &Path,
+    ) -> Result<ArchivePreview> {
+        self.known_project(project).await?;
+        ensure!(
+            !wisp_store::is_assistant_project_id(project),
+            "Choose a regular destination project"
+        );
+        let path = path
+            .to_str()
+            .context("The archive path cannot be represented as text")?;
+        let prepared = archive::prepare_archive(path)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        archive::preview_archive(&self.0.store, project, path, &prepared)
+            .await
+            .map_err(anyhow::Error::msg)
+    }
+
+    pub async fn import_session_archive(
+        &self,
+        project: &str,
+        input: ImportRequest,
+    ) -> Result<ImportResult> {
+        ensure!(
+            !wisp_store::is_assistant_project_id(project),
+            "Choose a regular destination project"
+        );
+        let prepared = archive::prepare_archive(&input.archive_path)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        archive::validate_review(&prepared, &input).map_err(anyhow::Error::msg)?;
+        let _admission = self.0.admission.read().await;
+        let _workspace = self
+            .0
+            .project_locks
+            .project(project)
+            .try_write_owned()
+            .map_err(|_| {
+                anyhow::anyhow!("Wait for the current project operation to finish before importing")
+            })?;
+        let root = PathBuf::from(self.project_root(project).await?);
+        ensure!(
+            root.is_absolute() && root.is_dir(),
+            "The target workspace directory is unavailable"
+        );
+        let store = &self.0.store;
+        crate::explorations::service::require_writable_scope(
+            store,
+            &wisp_store::StateScope::mainline(project),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        let existing = archive::existing_import(store, project, prepared.source_session_id())
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let session = existing.as_deref().map(|id| self.session(id));
+        let _accept = match (&session, existing.as_deref()) {
+            (Some(session), Some(id)) => {
+                let guard = session
+                    .accept
+                    .try_lock()
+                    .context("The imported conversation is busy")?;
+                self.own_conversation(project, id).await?;
+                store.require_unarchived_session(id).await?;
+                ensure!(
+                    matches!(store.frame_state_scope(id).await?, Some(wisp_store::StateScope::Mainline { project_id }) if project_id == project)
+                        && store.session_branch_state(id).await?.is_none()
+                        && store.get_acp_session(id).await?.is_none()
+                        && crate::acp_turn::agent_of(store, id).await?.is_none()
+                        && self.subagent_parent(id).await.is_none(),
+                    "Only mainline conversations without a bound ACP agent can be updated by import"
+                );
+                let live = session.live.lock().unwrap();
+                ensure!(
+                    !live.running && !live.reviewing && !live.suggesting,
+                    "Wait for the imported conversation to finish"
+                );
+                ensure!(
+                    session.queue.lock().unwrap().list().is_empty(),
+                    "Remove queued messages before updating this conversation"
+                );
+                Some(guard)
+            }
+            _ => None,
+        };
+        let result = archive::apply_prepared_archive(
+            store,
+            project,
+            &root,
+            &self.model_id(""),
+            &input.archive_path,
+            prepared,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        if let Some(session) = &session {
+            if result.status == "updated" {
+                let mut live = session.live.lock().unwrap();
+                live.generation = live.generation.wrapping_add(1);
+            }
+        }
+        Ok(result)
+    }
+}
 
 /// A conversation file larger than this is not read.
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -84,9 +196,7 @@ impl Source {
 }
 
 /// The key an import is recorded under in a project. The WebView's.
-pub(crate) fn project_key(project: &str, key: &str) -> String {
-    format!("project:{}:{project}:{key}", project.len())
-}
+pub(crate) use wisp_store::project_import_key as project_key;
 
 /// The home folder these tools keep their conversations under.
 pub(crate) fn home() -> Option<PathBuf> {

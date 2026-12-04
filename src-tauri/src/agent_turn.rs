@@ -1740,12 +1740,17 @@ async fn send_message_inner_with_continuation(
                     )
                     .await;
                 }
-                if rec.language != "r" && env_hash.is_none() {
+                if rec.environment.is_none()
+                    && !matches!(rec.language.as_str(), "r" | "python")
+                    && env_hash.is_none()
+                {
                     env_hash = capture_env(&store, &app_data).await;
                 }
                 // The current environment snapshot contains Python packages.
                 // Do not attach it to R provenance and imply the wrong library state.
-                let record_env_hash = if rec.language == "r" {
+                let record_env_hash = if let Some(environment) = &rec.environment {
+                    store.record_runtime_packages(environment).await.ok()
+                } else if matches!(rec.language.as_str(), "r" | "python") {
                     None
                 } else {
                     env_hash.clone()
@@ -2460,11 +2465,7 @@ pub(crate) async fn queued_turn_action(
     Ok(())
 }
 
-pub(crate) fn message_uses_resource_bindings(message: &Message) -> bool {
-    message.role == wisp_llm::Role::Assistant
-        || (message.role == wisp_llm::Role::Tool
-            && message.tool_name.as_deref() == Some("attempt_completion"))
-}
+pub(crate) use wisp_runs::resource_refs::message_uses_resource_bindings;
 
 #[tauri::command]
 pub(crate) async fn stop_agent(

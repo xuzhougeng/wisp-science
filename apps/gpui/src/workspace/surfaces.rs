@@ -1269,6 +1269,7 @@ pub(super) fn heading_scale(level: u8) -> f32 {
 /// from the body size the library assumes (14 px).
 pub(super) fn text_style() -> gpui_component::text::TextViewStyle {
     gpui_component::text::TextViewStyle::default()
+        .table_copy_label(crate::i18n::tr("Copy table"))
         .paragraph_gap(rems(PARAGRAPH_GAP))
         .heading_font_size(|level, base| base * heading_scale(level))
 }

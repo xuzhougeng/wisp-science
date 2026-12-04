@@ -5,7 +5,7 @@
 //! found, the worker is copied there once per checksum, and it is started
 //! over the host's own SSH settings in its working folder. The paths, the
 //! copy and the command are `wisp_runs::runtime_launch`, shared with the
-//! WebView. WSL distros are not among this host's places to run.
+//! WebView. WSL launches through the same worker deployment and command builder.
 
 use std::{
     path::{Path, PathBuf},
@@ -33,6 +33,7 @@ pub(crate) trait SpawnWorker: Send + Sync {
         envs: &[(String, String)],
         language: &'static str,
         interpreter: String,
+        wsl: bool,
     ) -> Result<LaunchedRuntime>;
 }
 
@@ -47,8 +48,9 @@ impl SpawnWorker for ProcessSpawn {
         envs: &[(String, String)],
         language: &'static str,
         interpreter: String,
+        wsl: bool,
     ) -> Result<LaunchedRuntime> {
-        let client = KernelClient::spawn_command(
+        let mut client = KernelClient::spawn_command(
             &command.program,
             &command.args,
             envs,
@@ -56,6 +58,17 @@ impl SpawnWorker for ProcessSpawn {
             language,
         )
         .await?;
+        if wsl && language == "python" {
+            client
+                .configure_write_scope(&wisp_runtime::KernelWriteScope {
+                    root: ".".into(),
+                    skip_dirs: wisp_core::provenance::SNAPSHOT_SKIP_DIRS
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                })
+                .await?;
+        }
         let ready = client.ready().clone();
         Ok(LaunchedRuntime::new(
             Box::new(client),
@@ -120,13 +133,14 @@ impl RuntimeLauncher for ContextRuntimeLauncher {
             .get_execution_context(&key.context_id)
             .await?
             .ok_or_else(|| anyhow!("Execution context not found: {}", key.context_id))?;
-        if context.kind != wisp_store::ExecutionContextKind::Ssh {
-            bail!(
-                "Interpreters start on this computer or on a saved SSH host; {} is neither",
-                context.id
-            );
+        let wsl = context.kind == wisp_store::ExecutionContextKind::Wsl;
+        if wsl {
+            if !cfg!(windows) {
+                bail!("WSL runtimes require Windows");
+            }
+        } else {
+            (self.ready)(&context).map_err(anyhow::Error::msg)?;
         }
-        (self.ready)(&context).map_err(anyhow::Error::msg)?;
         // A host has no interpreter of this computer to fall back on.
         let (interpreter, worker, language, shared) = match key.language {
             RuntimeLanguage::Python => (
@@ -164,7 +178,7 @@ impl RuntimeLauncher for ContextRuntimeLauncher {
         )
         .await
         .map_err(|error| {
-            if ssh_guard::is_authentication_failure(&error) {
+            if !wsl && ssh_guard::is_authentication_failure(&error) {
                 ssh_guard::record_failure(&context.id, &error);
             }
             anyhow::Error::msg(error)
@@ -178,6 +192,12 @@ impl RuntimeLauncher for ContextRuntimeLauncher {
             project_root,
         )
         .map_err(anyhow::Error::msg)?;
+        if wsl {
+            return self
+                .spawn
+                .spawn(&command, &[], language, interpreter, true)
+                .await;
+        }
         // The host's own environment is its shell's; only a password
         // sign-in is given, and taken away once the worker answered.
         let connection = ssh_hosts::SshConnection::from_execution_context(&context)
@@ -185,7 +205,7 @@ impl RuntimeLauncher for ContextRuntimeLauncher {
         let auth = ssh_hosts::auth_envs_for_connection(&connection).map_err(anyhow::Error::msg)?;
         let launched = self
             .spawn
-            .spawn(&command, &auth, language, interpreter)
+            .spawn(&command, &auth, language, interpreter, false)
             .await;
         ssh_hosts::cleanup_password_auth_env(&auth);
         match &launched {
@@ -270,6 +290,7 @@ mod tests {
             _: &[(String, String)],
             language: &'static str,
             interpreter: String,
+            _: bool,
         ) -> Result<LaunchedRuntime> {
             self.0
                 .lock()
@@ -399,7 +420,14 @@ mod tests {
         );
         assert_eq!(*local.0.lock().unwrap(), vec!["local".to_owned()]);
         for (id, said) in [
-            ("wsl:Ubuntu", "is neither"),
+            (
+                "wsl:Ubuntu",
+                if cfg!(windows) {
+                    "interpreter is unknown"
+                } else {
+                    "require Windows"
+                },
+            ),
             ("ssh:launch-test-missing", "not found"),
         ] {
             let error = match launcher
@@ -413,6 +441,22 @@ mod tests {
         }
         assert_eq!(runner.commands.lock().unwrap().len(), 3);
         assert_eq!(spawned.0.lock().unwrap().len(), 2);
+        if cfg!(windows) {
+            wsl.capabilities_json = serde_json::json!({"python_executable":"/usr/bin/python3","rscript_executable":"/usr/bin/Rscript","r_jsonlite":true}).to_string();
+            store.upsert_execution_context(&wsl).await.unwrap();
+            runner.exits.lock().unwrap().extend([0, 0]);
+            for key in [
+                RuntimeKey::python("project", &wsl.id),
+                RuntimeKey::r("project", &wsl.id),
+            ] {
+                drop(launcher.launch(&key, &root).await.unwrap());
+            }
+            let calls = spawned.0.lock().unwrap();
+            for (command, _, _) in &calls[2..] {
+                assert_eq!(command.program, Path::new("wsl.exe"));
+                assert!(command.args.iter().any(|arg| arg == "Ubuntu"));
+            }
+        }
     }
 
     #[tokio::test]

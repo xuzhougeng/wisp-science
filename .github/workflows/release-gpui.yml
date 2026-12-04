@@ -1,9 +1,9 @@
 name: GPUI Release
 
 # Attaches the GPUI desktop preview (apps/gpui, `wisp-gpui`) to an existing
-# GitHub release: one archive per platform, named like the WebView installers
+# GitHub release: one archive per platform and a per-user Windows MSI, named like the WebView installers
 # with `gpui` added to the product name (wisp-science-gpui_<version>_<suffix>:
-# aarch64.app.zip, x64.app.zip, x64.zip, amd64.tar.gz). Like the other platform
+# aarch64.app.zip, x64.app.zip, x64.zip, x64_en-US.msi, amd64.tar.gz). Like the other platform
 # workflows it waits for the release and uploads files only; it never sets
 # the release title or body. The WebView installers stay the release channel:
 # the download picker and the updater manifest do not select these files.
@@ -33,6 +33,10 @@ on:
       - .github/workflows/release-gpui.yml
       - scripts/package_gpui.py
       - scripts/test_package_gpui.py
+      - scripts/gpui-windows.wxs
+      - scripts/gpui_windows_msi.py
+      - scripts/test_gpui_windows_msi.py
+      - src-tauri/icons/icon.ico
       - apps/gpui/Cargo.toml
       - apps/gpui/build.rs
       - apps/gpui/src/resources.rs
@@ -140,7 +144,7 @@ jobs:
       - name: Sign the Windows executable
         if: runner.os == 'Windows' && env.SIGN == 'true'
         shell: pwsh
-        env:
+        env: &windows_signing
           ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
           ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
           ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
@@ -159,6 +163,38 @@ jobs:
         run: |
           python _release_ci/scripts/package_gpui.py stage --repo . \
             --os ${{ matrix.system }} --arch ${{ matrix.arch }} --binary "$BINARY" --out dist
+
+      - name: Locate WiX 3.14
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $wix = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14'
+          if (-not (Test-Path (Join-Path $wix 'bin/candle.exe'))) {
+            choco install wixtoolset --version=3.14.1 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          "WIX=$wix" >> $env:GITHUB_ENV
+
+      - name: Check per-user install, upgrade and uninstall
+        if: runner.os == 'Windows'
+        run: python -m unittest discover -s _release_ci/scripts -p test_gpui_windows_msi.py
+
+      - name: Build the Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          INSTALLER="$(python _release_ci/scripts/gpui_windows_msi.py --repo . --out dist)"
+          test -s "$INSTALLER"
+          echo "INSTALLER=$INSTALLER" >> "$GITHUB_ENV"
+
+      - name: Sign and verify the Windows installer
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        shell: pwsh
+        env: *windows_signing
+        run: |
+          pwsh -NoProfile -File _release_ci/scripts/esigner_sign.ps1 -Path $env:INSTALLER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File _release_ci/scripts/assert_esigner_signatures.ps1 -Path $env:INSTALLER -RequireSignedName wisp-gpui.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # ---- macOS: the Developer ID certificate and notary account macOS
       # Release uses. Import the certificate into a temporary keychain and read
@@ -250,20 +286,25 @@ jobs:
           fi
 
       # Pull requests and dry runs: keep the archive with the run instead.
-      - name: Upload the archive as a workflow artifact
+      - name: Upload the packages as workflow artifacts
         if: env.PUBLISH != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: gpui-${{ matrix.system }}-${{ matrix.arch }}
-          path: ${{ env.ARCHIVE }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.INSTALLER }}
           if-no-files-found: error
           retention-days: 7
 
-      - name: Attach the archive to the existing GitHub release
+      - name: Attach the packages to the existing GitHub release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${RELEASE_TAG}" "${ARCHIVE}" --clobber --repo "${GITHUB_REPOSITORY}"
+        run: |
+          files=("$ARCHIVE")
+          if [[ "$RUNNER_OS" == "Windows" ]]; then files+=("$INSTALLER"); fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
   verify-assets:
     needs: package
@@ -279,7 +320,7 @@ jobs:
           gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[].name' > assets.txt
           cat assets.txt
           version="${RELEASE_TAG#v}"
-          for suffix in aarch64.app.zip x64.app.zip x64.zip amd64.tar.gz; do
+          for suffix in aarch64.app.zip x64.app.zip x64.zip x64_en-US.msi amd64.tar.gz; do
             name="wisp-science-gpui_${version}_${suffix}"
             count=$(grep -cxF "$name" assets.txt || true)
             if [ "$count" -ne 1 ]; then

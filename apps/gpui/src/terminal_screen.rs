@@ -65,6 +65,7 @@ pub struct Spot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Cell,
+    Rectangle,
     Word,
     Line,
 }
@@ -79,6 +80,22 @@ pub struct Selection {
     /// From and up to, in reading order.
     pub start: Spot,
     pub end: Spot,
+}
+
+impl Selection {
+    fn columns(self, line: u64, width: u16) -> (u16, u16) {
+        let from = if self.unit == Unit::Rectangle || line == self.start.line {
+            self.start.col
+        } else {
+            0
+        };
+        let to = if self.unit == Unit::Rectangle || line == self.end.line {
+            self.end.col
+        } else {
+            width
+        };
+        (from.min(width), to.min(width))
+    }
 }
 
 /// The characters xterm.js ends a word at (its `wordSeparator`).
@@ -96,6 +113,15 @@ pub struct Screen {
     /// How the terminal ended, once it has.
     pub exit: Option<u32>,
     selection: Option<Selection>,
+    last_motion: Option<(u16, u16, u8)>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Pointer {
+    Down(u8),
+    Up(u8),
+    Move(Option<u8>),
+    Wheel(i32),
 }
 
 fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
@@ -113,6 +139,7 @@ impl Screen {
             cursor: None,
             exit: None,
             selection: None,
+            last_motion: None,
         }
     }
 
@@ -135,10 +162,10 @@ impl Screen {
             match self.selection {
                 Some(selection) if selection.end.line < first => self.selection = None,
                 Some(ref mut selection) if selection.start.line < first => {
-                    selection.start = Spot {
-                        line: first,
-                        col: 0,
-                    };
+                    selection.start.line = first;
+                    if selection.unit != Unit::Rectangle {
+                        selection.start.col = 0;
+                    }
                 }
                 _ => {}
             }
@@ -225,6 +252,60 @@ impl Screen {
         self.parser.screen().cursor_position()
     }
 
+    /// Arrow keys for an Alt-click on the live grid. Shell line editors move
+    /// across displayed rows with Left/Right. Full-screen programs use the
+    /// vertical arrows between logical (unwrapped) lines.
+    pub fn cursor_keys_to(&self, row: i64, x: f32) -> Vec<u8> {
+        let (height, width) = self.size();
+        if self.scrolled() != 0
+            || !(0..i64::from(height)).contains(&row)
+            || !(0.0..f32::from(width)).contains(&x)
+        {
+            return Vec::new();
+        }
+        let screen = self.parser.screen();
+        let (from_row, from_col) = self.typing_at();
+        let (row, col) = (row as u16, x.floor() as u16);
+        let mut bytes = Vec::new();
+        let mut arrows = |delta: i32, minus, plus| {
+            let prefix = if self.application_cursor() {
+                b'O'
+            } else {
+                b'['
+            };
+            let arrow = if delta < 0 { minus } else { plus };
+            for _ in 0..delta.unsigned_abs() {
+                bytes.extend_from_slice(&[27, prefix, arrow]);
+            }
+        };
+        if screen.alternate_screen() {
+            let logical_position = |row: u16, col: u16| {
+                let line = (0..row).filter(|&r| !screen.row_wrapped(r)).count() as i32;
+                let wraps = (0..row)
+                    .rev()
+                    .take_while(|&r| screen.row_wrapped(r))
+                    .count() as i32;
+                (line, i32::from(col) + wraps * i32::from(width))
+            };
+            let (from_line, from) = logical_position(from_row, from_col);
+            let (to_line, to) = logical_position(row, col);
+            if from_line != to_line {
+                // Return to the starting visual row of the current logical
+                // line before crossing into another.
+                arrows(i32::from(from_col) - from, b'D', b'C');
+                arrows(to_line - from_line, b'A', b'B');
+                arrows(to - i32::from(from_col), b'D', b'C');
+            } else {
+                arrows(to - from, b'D', b'C');
+            }
+        } else {
+            let delta = (i32::from(row) - i32::from(from_row)) * i32::from(width) + i32::from(col)
+                - i32::from(from_col);
+            arrows(delta, b'D', b'C');
+        }
+        bytes
+    }
+
     /// Scrolls the view back (`lines` above zero) or forward; zero is the
     /// live screen.
     pub fn scroll(&mut self, lines: i32) {
@@ -249,6 +330,75 @@ impl Screen {
 
     pub fn bracketed_paste(&self) -> bool {
         self.parser.screen().bracketed_paste()
+    }
+
+    pub fn reports_mouse(&self) -> bool {
+        self.parser.screen().mouse_protocol_mode() != vt100::MouseProtocolMode::None
+            && self.scrolled() == 0
+    }
+
+    /// Encode only the events requested by the foreground terminal application.
+    pub fn mouse_report(&mut self, event: Pointer, row: i64, x: f32, modifiers: u8) -> Vec<u8> {
+        use vt100::{MouseProtocolEncoding as Encoding, MouseProtocolMode as Mode};
+        let mode = self.parser.screen().mouse_protocol_mode();
+        let encoding = self.parser.screen().mouse_protocol_encoding();
+        if !self.reports_mouse() {
+            return Vec::new();
+        }
+        let (height, width) = self.size();
+        let col = (x.floor() as u16).min(width - 1);
+        let row = row.clamp(0, i64::from(height) - 1) as u16;
+        let (button, repeats) = match event {
+            Pointer::Down(b) => (b, 1),
+            Pointer::Up(_) if mode == Mode::Press => return Vec::new(),
+            Pointer::Up(b) => (if encoding == Encoding::Sgr { b } else { 3 }, 1),
+            Pointer::Move(b)
+                if mode == Mode::AnyMotion || mode == Mode::ButtonMotion && b.is_some() =>
+            {
+                (32 + b.unwrap_or(3), 1)
+            }
+            Pointer::Wheel(n) if n != 0 && mode != Mode::Press => (
+                if n > 0 { 64 } else { 65 },
+                n.unsigned_abs().min(64) as usize,
+            ),
+            _ => return Vec::new(),
+        };
+        let code = button | if mode == Mode::Press { 0 } else { modifiers };
+        if matches!(event, Pointer::Move(_)) {
+            if self.last_motion == Some((col, row, code)) {
+                return Vec::new();
+            }
+            self.last_motion = Some((col, row, code));
+        } else {
+            self.last_motion = None;
+        }
+        let packet = match encoding {
+            Encoding::Sgr => {
+                let suffix = if matches!(event, Pointer::Up(_)) {
+                    'm'
+                } else {
+                    'M'
+                };
+                format!("\x1b[<{code};{};{}{suffix}", col + 1, row + 1).into_bytes()
+            }
+            Encoding::Default if col < 223 && row < 223 => vec![
+                27,
+                b'[',
+                b'M',
+                code + 32,
+                (col + 33) as u8,
+                (row + 33) as u8,
+            ],
+            Encoding::Utf8 if col < 2015 && row < 2015 => {
+                let mut message = String::from("\x1b[M");
+                for n in [u16::from(code) + 32, col + 33, row + 33] {
+                    message.push(char::from_u32(u32::from(n)).unwrap());
+                }
+                message.into_bytes()
+            }
+            _ => return Vec::new(),
+        };
+        packet.repeat(repeats)
     }
 
     /// The text on screen.
@@ -428,8 +578,25 @@ impl Screen {
 
     /// Where the selection reaches with its moving end at the pointer.
     fn reach(&mut self, anchor: (Spot, Spot), unit: Unit, row: i64, x: f32) -> (Spot, Spot) {
+        let row = if unit == Unit::Rectangle {
+            row.clamp(0, i64::from(self.size().0) - 1)
+        } else {
+            row
+        };
         let (edge, cell) = self.spot_at(row, x);
         let (from, to) = match unit {
+            Unit::Rectangle => {
+                return (
+                    Spot {
+                        line: anchor.0.line.min(edge.line),
+                        col: anchor.0.col.min(edge.col),
+                    },
+                    Spot {
+                        line: anchor.0.line.max(edge.line),
+                        col: anchor.0.col.max(edge.col),
+                    },
+                );
+            }
             Unit::Cell => (edge, edge),
             Unit::Word => self.word_at(cell),
             Unit::Line => self.line_at(cell.line),
@@ -456,6 +623,29 @@ impl Screen {
             start: anchor.0,
             end: anchor.1,
         });
+    }
+
+    pub fn select_rectangle(&mut self, row: i64, x: f32) {
+        let (edge, _) = self.spot_at(row, x);
+        self.selection = Some(Selection {
+            anchor: (edge, edge),
+            unit: Unit::Rectangle,
+            start: edge,
+            end: edge,
+        });
+    }
+
+    /// On each drag tick, move the viewport toward an out-of-bounds pointer.
+    pub fn scroll_selection(&mut self, row: i64, x: f32) -> bool {
+        let last = i64::from(self.size().0) - 1;
+        let lines = (row.clamp(0, last) - row).clamp(-8, 8) as i32;
+        if lines == 0 {
+            return false;
+        }
+        let was = self.scrolled();
+        self.scroll(lines);
+        self.select_to(row, x);
+        self.scrolled() != was
     }
 
     /// The selection's moving end to the pointer, by what it grows by; a
@@ -498,7 +688,7 @@ impl Screen {
     /// The selection, when it covers anything.
     pub fn selection(&self) -> Option<Selection> {
         self.selection
-            .filter(|selection| selection.start < selection.end)
+            .filter(|s| s.start < s.end && (s.unit != Unit::Rectangle || s.start.col < s.end.col))
     }
 
     /// The columns selected on `row` of the view, from and up to.
@@ -508,16 +698,7 @@ impl Screen {
         if line < selection.start.line || line > selection.end.line {
             return None;
         }
-        let from = if line == selection.start.line {
-            selection.start.col
-        } else {
-            0
-        };
-        let to = if line == selection.end.line {
-            selection.end.col
-        } else {
-            self.size().1
-        };
+        let (from, to) = selection.columns(line, self.size().1);
         (from < to).then_some((from, to))
     }
 
@@ -532,17 +713,8 @@ impl Screen {
             let Some((cells, wraps)) = self.line_cells(line) else {
                 continue;
             };
-            let from = if line == selection.start.line {
-                usize::from(selection.start.col)
-            } else {
-                0
-            };
-            let to = if line == selection.end.line {
-                usize::from(selection.end.col)
-            } else {
-                cells.len()
-            }
-            .min(cells.len());
+            let (from, to) = selection.columns(line, cells.len() as u16);
+            let (from, to) = (usize::from(from), usize::from(to));
             let from = from.min(to);
             // Cells never written at the end are not copied.
             let written = cells
@@ -557,7 +729,7 @@ impl Screen {
                 Some(last) if joined => last.push_str(&text),
                 _ => lines.push(text),
             }
-            joined = wraps;
+            joined = wraps && selection.unit != Unit::Rectangle;
         }
         let end = if system == System::Windows {
             "\r\n"
@@ -937,6 +1109,84 @@ mod tests {
         screen.select_to(0, 5.);
         screen.apply(&output(b"\x1b[?1049h", false, 2));
         assert_eq!(screen.selection(), None);
+    }
+
+    #[test]
+    fn alt_click_uses_shell_or_full_screen_cursor_keys_on_the_live_grid() {
+        let mut term = screen(3, 8, b"abcd");
+        assert_eq!(term.cursor_keys_to(0, 2.), b"\x1b[D\x1b[D");
+        assert_eq!(term.cursor_keys_to(1, 0.), b"\x1b[C".repeat(4));
+        term.apply(&output(b"\x1b[?1049h\x1b[?1h\x1b[2;3H", false, 1));
+        assert_eq!(term.cursor_keys_to(0, 3.), b"\x1bOA\x1bOC");
+        assert!(term.cursor_keys_to(0, -1.).is_empty());
+    }
+
+    #[test]
+    fn application_mouse_modes_choose_their_wire_encoding_and_requested_events() {
+        let mut term = screen(4, 200, b"");
+        assert!(term.mouse_report(Pointer::Down(0), 1, 2., 0).is_empty());
+        term.apply(&output(b"\x1b[?9h", false, 1));
+        assert_eq!(
+            term.mouse_report(Pointer::Down(0), 1, 2., 16),
+            [27, 91, 77, 32, 35, 34]
+        );
+        assert!(term.mouse_report(Pointer::Up(0), 1, 2., 0).is_empty());
+        term.apply(&output(b"\x1b[?1002h\x1b[?1006h", false, 2));
+        assert_eq!(
+            term.mouse_report(Pointer::Move(Some(0)), 2, 4., 16),
+            b"\x1b[<48;5;3M"
+        );
+        assert!(
+            term.mouse_report(Pointer::Move(Some(0)), 2, 4.5, 16)
+                .is_empty()
+        );
+        assert!(term.mouse_report(Pointer::Move(None), 2, 4., 0).is_empty());
+        assert_eq!(term.mouse_report(Pointer::Up(2), 2, 4., 0), b"\x1b[<2;5;3m");
+        assert_eq!(
+            term.mouse_report(Pointer::Wheel(-2), 2, 4., 0),
+            b"\x1b[<65;5;3M\x1b[<65;5;3M"
+        );
+        term.apply(&output(b"\x1b[?1003h\x1b[?1006l\x1b[?1005h", false, 3));
+        assert_eq!(
+            term.mouse_report(Pointer::Move(None), 0, 127., 0),
+            "\x1b[MC\u{a0}!".as_bytes()
+        );
+    }
+
+    #[test]
+    fn holding_a_drag_outside_the_screen_scrolls_and_extends_its_selection() {
+        let mut term = screen(3, 12, b"zero\r\none\r\ntwo\r\nthree\r\nfour");
+        term.select_from(1, 2., 1);
+        assert!(!term.scroll_selection(1, 2.));
+        assert!(term.scroll_selection(-1, 0.));
+        assert!(term.scroll_selection(-1, 0.));
+        assert!(!term.scroll_selection(-1, 0.));
+        assert_eq!(
+            term.selected_text(System::Linux).as_deref(),
+            Some("zero\none\ntwo\nth")
+        );
+        assert!(term.scroll_selection(5, 0.));
+        assert_eq!(term.scrolled(), 0);
+    }
+
+    #[test]
+    fn rectangle_copies_only_the_selected_columns_across_wrapped_rows() {
+        let mut term = screen_wrapped();
+        term.select_rectangle(1, 3.);
+        term.select_to(0, 1.);
+        assert_eq!(term.selected_cols(0), Some((1, 3)));
+        assert_eq!(term.selected_cols(1), Some((1, 3)));
+        assert_eq!(
+            term.selected_text(System::Windows).as_deref(),
+            Some("bc\r\nLM")
+        );
+        term.select_to(2, 3.);
+        assert_eq!(term.selection(), None);
+        term.select_to(-2, 0.);
+        assert_eq!(
+            term.selected_text(System::Linux).as_deref(),
+            Some("abc\nKLM")
+        );
     }
 
     #[test]

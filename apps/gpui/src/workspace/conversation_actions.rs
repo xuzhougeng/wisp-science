@@ -181,6 +181,70 @@ impl Workspace {
         cx.notify();
     }
 
+    fn export_session_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, session)) = self.current_ids() else {
+            return;
+        };
+        let title = self
+            .current_row()
+            .map(|row| row.title.as_str())
+            .unwrap_or("Conversation");
+        let filename = crate::organise::export_name(title);
+        let name = format!("{}.zip", filename.trim_end_matches(".md"));
+        let folder = dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
+        let place = cx.prompt_for_new_path(&folder, Some(&name));
+        let backend = self.backend.clone();
+        let selection = self.state.selection();
+        self.error = None;
+        self.notice = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = async {
+                let Some(path) = place
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
+                receive(backend.export_session_archive(project, session, path))
+                    .await
+                    .map(Some)
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.state.current(&selection) {
+                    return;
+                }
+                match result {
+                    Ok(Some((saved, missing))) if !missing.is_empty() => {
+                        let paths = missing
+                            .into_iter()
+                            .map(|file| file.path)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        this.notice = Some(crate::i18n::fill(
+                            tr("Saved to {}. Files omitted: {}"),
+                            &[&saved.destination_path, &paths],
+                        ));
+                    }
+                    Ok(Some((saved, _))) => {
+                        this.notice = Some(crate::i18n::fill(
+                            tr("Saved to {}"),
+                            &[&saved.destination_path],
+                        ))
+                    }
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn begin_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(title) = self
             .current_row()
@@ -667,16 +731,24 @@ impl Workspace {
             // Copies of it to keep or hand on.
             .child(action(
                 "conversation-export",
-                "archive-export",
-                tr("Export"),
+                "doc",
+                tr("Export Markdown"),
                 !busy,
                 |this, window, cx| this.export_conversation(window, cx),
                 cx,
             ))
             .child(action(
+                "conversation-export-session",
+                "archive-export",
+                tr("Export Wisp session archive"),
+                !busy && !running,
+                |this, window, cx| this.export_session_archive(window, cx),
+                cx,
+            ))
+            .child(action(
                 "conversation-share-page",
                 "share",
-                tr("Share as HTML"),
+                tr("Share conversation"),
                 !busy,
                 |this, window, cx| this.share_conversation_page(window, cx),
                 cx,

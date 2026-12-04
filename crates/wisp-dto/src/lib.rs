@@ -38,6 +38,7 @@ pub mod publication_sources;
 pub mod remote_access;
 pub mod research_checklist;
 pub mod research_graph;
+pub mod share_redaction;
 pub mod source_run;
 pub mod specialist_package;
 pub use project_chat_search::*;
@@ -5961,13 +5962,15 @@ pub struct ProvInput {
     pub produced_here: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProvEnv {
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub packages: Vec<ProvPkg>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProvPkg {
     pub name: String,
     #[serde(default)]

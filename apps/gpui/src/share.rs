@@ -3,7 +3,28 @@
 //! browser without Wisp. Answers are Markdown made safe: raw HTML is shown
 //! as text and links that could run code are dropped.
 use crate::i18n::tr;
+use std::sync::Arc;
 use wisp_dto::native_conversations::ShareRow;
+use wisp_dto::share_redaction::redact_text;
+mod image_export;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Html,
+    Png,
+    Pages,
+}
+
+impl Format {
+    pub fn encode(self, title: &str, rows: &[ShareRow], dark: bool) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Html => html(title, rows, dark).map(String::into_bytes),
+            Self::Png | Self::Pages => {
+                image_export::png(title, rows, dark, matches!(self, Self::Pages))
+            }
+        }
+    }
+}
 
 /// The WebView's `ui/src/styles/share-export.css`; a test keeps the copy
 /// equal to it while the WebView sources exist.
@@ -70,7 +91,11 @@ pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String
                     answer(&row.text)
                 ),
             ),
-            // Only what was said is shared.
+            "reasoning" => (
+                "reasoning",
+                tr("Thinking"),
+                format!("<div class=\"body\">{}</div>", escape(&row.text)),
+            ),
             _ => continue,
         };
         page.push_str(&format!(
@@ -90,15 +115,18 @@ pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String
 /// message, your messages and the answers alike, every one ticked at first.
 #[derive(Clone, Debug, Default)]
 pub struct ShareChoice {
-    rows: Vec<ShareRow>,
+    rows: Arc<Vec<ShareRow>>,
     picked: Vec<bool>,
 }
 
 impl ShareChoice {
     /// The whole conversation, as sharing was before there was a choice.
     pub fn new(rows: Vec<ShareRow>) -> Self {
-        let picked = vec![true; rows.len()];
-        Self { rows, picked }
+        let picked = rows.iter().map(|row| row.role != "reasoning").collect();
+        Self {
+            rows: Arc::new(rows),
+            picked,
+        }
     }
 
     pub fn rows(&self) -> &[ShareRow] {
@@ -126,12 +154,15 @@ impl ShareChoice {
     }
 
     /// The ticked messages, in the order they were said: what the page shows.
-    pub fn chosen(&self) -> Vec<ShareRow> {
+    pub fn chosen(&self, keywords: &[String]) -> Vec<ShareRow> {
         self.rows
             .iter()
             .zip(&self.picked)
             .filter(|(_, picked)| **picked)
-            .map(|(row, _)| row.clone())
+            .map(|(row, _)| ShareRow {
+                role: row.role.clone(),
+                text: redact_text(&row.text, keywords),
+            })
             .collect()
     }
 
@@ -145,24 +176,32 @@ impl ShareChoice {
 /// messages chosen, and whether the page is being saved.
 #[derive(Clone, Debug)]
 pub struct Sharing {
-    pub session: String,
+    pub dialog_id: uuid::Uuid,
     pub title: String,
     pub choice: ShareChoice,
     pub saving: bool,
+    pub format: Format,
 }
 
 /// Who said a message, as its row and the page name them.
 pub fn speaker(row: &ShareRow) -> &'static str {
     match row.role.as_str() {
+        "reasoning" => tr("Thinking"),
         "user" => tr("You"),
         _ => "Wisp Science",
     }
 }
 
 /// The start of a message on one line, for its row in the share dialog.
-pub fn preview(row: &ShareRow) -> String {
+pub fn preview(row: &ShareRow, keywords: &[String]) -> String {
     const LIMIT: usize = 160;
-    let line = row.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = redact_text(&row.text, keywords);
+    let line: String = text
+        .split_whitespace()
+        .enumerate()
+        .flat_map(|(i, word)| (i > 0).then_some(' ').into_iter().chain(word.chars()))
+        .take(LIMIT + 1)
+        .collect();
     if line.chars().count() <= LIMIT {
         return line;
     }
@@ -174,12 +213,15 @@ pub fn preview(row: &ShareRow) -> String {
 
 /// The file name a page is offered under: the conversation's export name
 /// as HTML.
-pub fn file_name(title: &str) -> String {
+pub fn file_name(title: &str, format: Format) -> String {
     let name = crate::organise::export_name(title);
-    match name.strip_suffix(".md") {
-        Some(stem) => format!("{stem}.html"),
-        None => format!("{name}.html"),
-    }
+    let stem = name.strip_suffix(".md").unwrap_or(&name);
+    let extension = match format {
+        Format::Html => "html",
+        Format::Png => "png",
+        Format::Pages => "zip",
+    };
+    format!("{stem}.{extension}")
 }
 
 #[cfg(test)]
@@ -237,17 +279,17 @@ mod tests {
         ]);
         // At first the page is the whole conversation, as it was before.
         assert_eq!(choice.count(), 4);
-        assert_eq!(choice.chosen().len(), 4);
+        assert_eq!(choice.chosen(&[]).len(), 4);
         assert_eq!(choice.count_line(), "4 of 4 selected");
         // A single message goes, its question or answer stays.
         choice.toggle(1);
         assert!(!choice.is_picked(1) && choice.is_picked(0));
-        let said: Vec<_> = choice.chosen().into_iter().map(|row| row.text).collect();
+        let said: Vec<_> = choice.chosen(&[]).into_iter().map(|row| row.text).collect();
         assert_eq!(
             said,
             ["Align the reads", "And the duplicates?", "12% duplicates."]
         );
-        let page = html("Reads", &choice.chosen(), false).unwrap();
+        let page = html("Reads", &choice.chosen(&[]), false).unwrap();
         assert!(!page.contains("98%") && page.contains("12% duplicates."));
         // A row that is not there changes nothing.
         choice.toggle(9);
@@ -256,9 +298,9 @@ mod tests {
         // Clear selection leaves nothing to share; Select all brings all back.
         choice.set_all(false);
         assert_eq!(choice.count(), 0);
-        assert!(html("Reads", &choice.chosen(), false).is_err());
+        assert!(html("Reads", &choice.chosen(&[]), false).is_err());
         choice.set_all(true);
-        assert_eq!(choice.chosen().len(), choice.rows().len());
+        assert_eq!(choice.chosen(&[]).len(), choice.rows().len());
         choice.toggle(1);
         choice.toggle(1);
         assert!(choice.is_picked(1));
@@ -268,16 +310,88 @@ mod tests {
     fn a_row_names_who_spoke_and_begins_the_message_on_one_line() {
         assert_eq!(speaker(&row("user", "x")), "You");
         assert_eq!(speaker(&row("assistant", "x")), "Wisp Science");
-        assert_eq!(preview(&row("user", "  one\n\ntwo  ")), "one two");
-        let long = preview(&row("assistant", &"序列 ".repeat(200)));
+        assert_eq!(preview(&row("user", "  one\n\ntwo  "), &[]), "one two");
+        let long = preview(&row("assistant", &"序列 ".repeat(200)), &[]);
         assert!(long.chars().count() <= 160);
         assert!(long.ends_with('…') && !long.ends_with(" …"));
     }
 
     #[test]
+    fn masked_exports_use_selected_messages_and_keep_the_original() {
+        let mut choice =
+            ShareChoice::new(vec![row("user", "项目 ALICE"), row("assistant", "omitted")]);
+        choice.toggle(1);
+        let keywords = wisp_dto::share_redaction::parse_redact_keywords("Alice，项目,Alic");
+        let title = redact_text("ALICE", &keywords);
+        assert_eq!(preview(&choice.rows()[0], &keywords), "xxx xxx");
+        assert_eq!(file_name(&title, Format::Png), "xxx.png");
+        let chosen = choice.chosen(&keywords);
+        assert_eq!(chosen.len(), 1);
+        let page = html(&title, &chosen, false).unwrap();
+        assert!(page.contains("xxx xxx") && !page.contains("ALICE") && !page.contains("omitted"));
+        assert_eq!(choice.rows()[0].text, "项目 ALICE");
+        let png = Format::Png.encode(&title, &chosen, false).unwrap();
+        let (width, height) = crate::pdf_pages::png_size(&png).unwrap();
+        assert_eq!(width, 900);
+        assert!(height > 80);
+        assert!(
+            Format::Png
+                .encode("", &[row("user", &"data\n".repeat(600))], false)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn a_page_is_offered_as_an_html_file() {
-        assert_eq!(file_name("Read: counts"), "Read- counts.html");
-        assert_eq!(file_name(""), "conversation.html");
+        assert_eq!(file_name("Read: counts", Format::Html), "Read- counts.html");
+        assert_eq!(file_name("", Format::Html), "conversation.html");
+    }
+
+    #[test]
+    fn a_saved_thinking_row_is_only_shared_when_selected() {
+        let mut choice = ShareChoice::new(vec![
+            row("reasoning", "consider <labels>"),
+            row("assistant", "final answer"),
+        ]);
+        assert_eq!(choice.count(), 1);
+        assert!(
+            !html("", &choice.chosen(&[]), false)
+                .unwrap()
+                .contains("labels")
+        );
+        choice.toggle(0);
+        let page = html("", &choice.chosen(&[]), false).unwrap();
+        assert!(page.contains("consider &lt;labels&gt;") && page.contains("msg reasoning"));
+    }
+
+    #[test]
+    fn paged_pngs_keep_the_last_line_and_do_not_split_glyphs() {
+        use std::io::{Cursor, Read};
+        let rows = [row("user", &"有一个结果\n".repeat(68))];
+        let bytes = Format::Pages.encode("研究记录", &rows, true).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(zip.len(), 2);
+        for (index, name) in ["page-001.png", "page-002.png"].iter().enumerate() {
+            let mut bytes = Vec::new();
+            zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+            let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut pixels).unwrap();
+            assert_eq!(info.width, 900);
+            if index == 0 {
+                assert_eq!(info.height, 48 * 32 + 80)
+            } else {
+                assert!(info.height < 48 * 32 + 80)
+            };
+            // Both pages contain ink inside top and bottom margins.
+            assert!(pixels.iter().any(|v| *v != 32));
+            assert!(pixels[..900 * 3 * 30].iter().all(|v| *v == 32));
+            assert!(
+                pixels[pixels.len() - 900 * 3 * 30..]
+                    .iter()
+                    .all(|v| *v == 32)
+            );
+        }
     }
 
     /// While the WebView sources exist, both frontends share one look.

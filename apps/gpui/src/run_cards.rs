@@ -361,6 +361,10 @@ mod tests {
     fn a_finished_run_on_a_host_offers_its_review_and_one_here_does_not() {
         for status in ["succeeded", "failed", "cancelled", "timed_out", "lost"] {
             let remote = run(status, "ssh_direct");
+            let evidence = crate::papers::PendingEvidence::from_run(&remote);
+            assert_eq!(evidence.kind, wisp_server::desktop::PaperSourceKind::Run);
+            assert_eq!(evidence.id, remote.id);
+            assert_eq!(evidence.name, remote.title);
             assert_eq!(
                 actions(&remote, false),
                 [Action::Ask, Action::Review],

@@ -25,6 +25,20 @@ use crate::{
 };
 
 impl Workspace {
+    pub(super) fn run_evidence_button(
+        &self,
+        id: impl Into<ElementId>,
+        run: &wisp_dto::RunRecord,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let pending = crate::papers::PendingEvidence::from_run(run);
+        icon_button(id, "book", "Set as paper evidence")
+            .xsmall()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.use_in_paper(pending.clone(), window, cx);
+            }))
+    }
     /// Works out again which rows draw a run's card, and has the list
     /// measure again each row whose card came, went or changed shape.
     pub(super) fn place_run_cards(&mut self) {
@@ -236,6 +250,13 @@ impl Workspace {
                     .child(chip(state, tone, cx));
         }
         let actions = record.map_or_else(Vec::new, |run| run_cards::actions(run, backgrounded));
+        if let Some(run) = record {
+            head = head.child(self.run_evidence_button(
+                SharedString::from(format!("run-card-paper-{key}")),
+                run,
+                cx,
+            ));
+        }
         for action in actions
             .into_iter()
             .filter(|action| !(under_row && matches!(action, Action::Ask)))

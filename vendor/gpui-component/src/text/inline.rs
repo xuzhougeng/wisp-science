@@ -5,13 +5,13 @@ use std::{
 };
 
 use gpui::{
-    point, px, quad, App, BorderStyle, Bounds, CursorStyle, Edges, Element, ElementId,
-    GlobalElementId, Half, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    LayoutId, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout,
-    Window,
+    App, BorderStyle, Bounds, CursorStyle, Edges, Element, ElementId, GlobalElementId, Half,
+    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, Window,
+    point, px, quad,
 };
 
-use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, ActiveTheme};
+use crate::{ActiveTheme, global_state::GlobalState, input::Selection, text::node::LinkMark};
 
 /// A inline element used to render a inline text and support selectable.
 ///
@@ -22,6 +22,7 @@ pub(super) struct Inline {
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     styled_text: StyledText,
+    link_handler: super::text_view::LinkHandler,
 
     state: Arc<Mutex<InlineState>>,
 }
@@ -29,6 +30,7 @@ pub(super) struct Inline {
 /// The inline text state, used RefCell to keep the selection state.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct InlineState {
+    pub(super) excerpt_ranges: Vec<Range<usize>>,
     hovered_index: Option<usize>,
     /// The text that actually rendering, matched with selection.
     pub(super) text: SharedString,
@@ -48,12 +50,14 @@ impl Inline {
         state: Arc<Mutex<InlineState>>,
         links: Vec<(Range<usize>, LinkMark)>,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
+        link_handler: super::text_view::LinkHandler,
     ) -> Self {
         let text = state.lock().unwrap().text.clone();
         Self {
             id: id.into(),
             links: Rc::new(links),
             highlights,
+            link_handler,
             text: text.clone(),
             styled_text: StyledText::new(text),
             state,
@@ -246,6 +250,21 @@ impl Element for Inline {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text_style = window.text_style();
 
+        let state = self.state.lock().unwrap();
+        if !state.excerpt_ranges.is_empty() {
+            let tint = HighlightStyle {
+                background_color: Some(cx.theme().primary.opacity(0.22)),
+                ..Default::default()
+            };
+            let marks = state
+                .excerpt_ranges
+                .iter()
+                .cloned()
+                .map(|range| (range, tint));
+            self.highlights =
+                gpui::combine_highlights(std::mem::take(&mut self.highlights), marks).collect();
+        }
+        drop(state);
         let mut runs = Vec::new();
         let mut ix = 0;
         for (range, highlight) in self.highlights.iter() {
@@ -346,9 +365,15 @@ impl Element for Inline {
             window.on_mouse_event({
                 let links = self.links.clone();
                 let text_layout = text_layout.clone();
+                let handler = self.link_handler.clone();
+                let hitbox = hitbox.clone();
 
-                move |event: &MouseUpEvent, phase, _, cx| {
-                    if !bounds.contains(&event.position) || !phase.bubble() {
+                move |event: &MouseUpEvent, phase, window, cx| {
+                    if event.button != gpui::MouseButton::Left
+                        || !hitbox.is_hovered(window)
+                        || !bounds.contains(&event.position)
+                        || !phase.bubble()
+                    {
                         return;
                     }
 
@@ -356,7 +381,7 @@ impl Element for Inline {
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
                         cx.stop_propagation();
-                        cx.open_url(&link.url);
+                        handler.open(&link.url, window, cx);
                     }
                 }
             });
@@ -402,7 +427,7 @@ fn point_in_text_selection(
 #[cfg(test)]
 mod tests {
     use super::point_in_text_selection;
-    use gpui::{point, px, size, Bounds};
+    use gpui::{Bounds, point, px, size};
 
     #[test]
     fn test_point_in_text_selection() {

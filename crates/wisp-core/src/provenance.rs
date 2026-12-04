@@ -14,6 +14,7 @@ const MAX_UNDO_CAPTURE_BYTES: u64 = 32 * 1024 * 1024;
 /// Reported to `Output::provenance` after a producing tool writes ≥1 file.
 #[derive(Debug, Clone, Default)]
 pub struct ProvenanceRecord {
+    pub environment: Option<wisp_dto::ProvEnv>,
     pub tool: String,
     pub language: String,
     pub source: String,
@@ -862,6 +863,7 @@ impl Capture {
         }
         let file_changes = undo_file_changes(&before, &root, &written, &preimages);
         Some(ProvenanceRecord {
+            environment: None,
             tool: tool.to_string(),
             language: language_of(tool),
             source,

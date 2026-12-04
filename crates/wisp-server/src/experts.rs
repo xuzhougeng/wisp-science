@@ -139,13 +139,12 @@ fn illustrator() -> Row {
     }
 }
 
-async fn load(store: &Store) -> Vec<Row> {
+async fn load(store: &Store) -> Result<Vec<Row>> {
     let mut rows: Vec<Row> = store
         .get_setting(KEY)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|saved| serde_json::from_str(&saved).ok())
+        .await?
+        .map(|saved| serde_json::from_str(&saved))
+        .transpose()?
         .unwrap_or_default();
     // The illustrator is there whether or not anything was saved, and its
     // instructions are this build's.
@@ -156,7 +155,7 @@ async fn load(store: &Store) -> Vec<Row> {
         }
         None => rows.insert(0, illustrator()),
     }
-    rows
+    Ok(rows)
 }
 
 async fn save(store: &Store, rows: &[Row]) -> Result<()> {
@@ -184,7 +183,46 @@ fn shown(row: &Row) -> Option<Expert> {
 
 /// The experts a conversation can be started as, built-in first.
 pub(crate) async fn list(store: &Store) -> Vec<Expert> {
-    load(store).await.iter().filter_map(shown).collect()
+    load(store)
+        .await
+        .unwrap_or_else(|_| vec![illustrator()])
+        .iter()
+        .filter_map(shown)
+        .collect()
+}
+
+pub(crate) async fn reader_profile(store: &Store) -> Result<String> {
+    let rows = load(store).await?;
+    Ok(rows
+        .iter()
+        .find(|row| row.id == "reader")
+        .and_then(|row| row.rest.get(MODEL))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned())
+}
+
+pub(crate) async fn set_reader_profile(store: &Store, profile: &str) -> Result<()> {
+    let mut rows = load(store).await?;
+    let row = match rows.iter().position(|row| row.id == "reader") {
+        Some(index) => &mut rows[index],
+        None if profile.is_empty() => return Ok(()),
+        None => {
+            rows.push(Row {
+                id: "reader".into(),
+                name: "Reader".into(),
+                builtin: true,
+                description: "Searches project sessions and returns cited evidence.".into(),
+                instructions: wisp_app::project_reader::READER_RUBRIC.into(),
+                rest: serde_json::from_value(
+                    serde_json::json!({"icon":"search","color":"clay","skills":[],"connectors":[]}),
+                )?,
+            });
+            rows.last_mut().unwrap()
+        }
+    };
+    row.rest.insert(MODEL.into(), profile.into());
+    save(store, &rows).await
 }
 
 pub(crate) async fn get(store: &Store, id: &str) -> Option<Expert> {
@@ -210,7 +248,7 @@ pub(crate) async fn upsert(store: &Store, input: ExpertInput) -> Result<Vec<Expe
         instructions.chars().count() <= INSTRUCTIONS_LIMIT,
         "Instructions are at most {INSTRUCTIONS_LIMIT} characters"
     );
-    let mut rows = load(store).await;
+    let mut rows = load(store).await?;
     let taken = rows
         .iter()
         .any(|row| row.id != input.id && row.name.trim().to_lowercase() == name.to_lowercase());
@@ -264,7 +302,7 @@ pub(crate) async fn upsert(store: &Store, input: ExpertInput) -> Result<Vec<Expe
 /// Removes an expert of the user's own. Conversations started as it keep
 /// the instructions they were given.
 pub(crate) async fn remove(store: &Store, id: &str) -> Result<Vec<Expert>> {
-    let mut rows = load(store).await;
+    let mut rows = load(store).await?;
     let Some(row) = rows.iter().find(|row| row.id == id) else {
         bail!("That expert is no longer there");
     };

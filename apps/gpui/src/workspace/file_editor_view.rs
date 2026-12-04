@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     backend::receive,
+    console::{Entry, ScriptScope},
     files::{self, Editing, Reopened, Script},
     layers::Layer,
 };
@@ -91,6 +92,8 @@ impl Workspace {
             None => (disk.clone(), files::editor_text(&disk)),
         };
         self.file_edit = Some(Editing {
+            selected_lines: None,
+            target: "local".into(),
             project,
             path,
             script,
@@ -100,8 +103,10 @@ impl Workspace {
             changed_on_disk,
             problem: None,
         });
-        self.file_view
-            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.file_view.update(cx, |input, cx| {
+            input.set_highlighter(script.statement_language(), cx);
+            input.set_value(text, window, cx);
+        });
     }
 
     /// Keeps what the editor holds as the file's draft, after each change.
@@ -143,6 +148,7 @@ impl Workspace {
         let edited = self.file_view.read(cx).value().to_string();
         let saved = files::saved_text(&edit.base, &edited);
         let original = (!overwrite).then(|| edit.base.clone());
+        let selection = self.state.selection();
         let reply = self.backend.save_project_file(
             edit.project.clone(),
             edit.path.clone(),
@@ -184,7 +190,13 @@ impl Workspace {
                             open.saving = false;
                             open.changed_on_disk = false;
                         }
-                        if live && then == AfterSave::RunScript {
+                        if live
+                            && then == AfterSave::RunScript
+                            && this.state.current(&selection)
+                            && this
+                                .live_edit()
+                                .is_some_and(|current| current.target == edit.target)
+                        {
                             this.run_in_editor_runtime(
                                 edit.script,
                                 EditorRun::Script(edit.path.clone()),
@@ -292,10 +304,23 @@ impl Workspace {
         }
         // The console is above the composer: a script run from the centre
         // keeps the conversation beside it, so what it gives back shows.
+        let Some(edit) = self.live_edit() else {
+            self.console_busy = false;
+            return;
+        };
+        let start = self.backend.start_editor_runtime(
+            project.clone(),
+            session.clone(),
+            edit.target.clone(),
+            script.runtime(),
+        );
+        let scope = ScriptScope {
+            project: project.clone(),
+            session: session.clone(),
+            path: edit.path.clone(),
+            target: edit.target.clone(),
+        };
         self.keep_conversation_beside(window, cx);
-        let start = self
-            .backend
-            .start_runtime(project.clone(), session.clone(), script.runtime());
         let backend = self.backend.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (id, result) = match receive(start).await {
@@ -320,32 +345,20 @@ impl Workspace {
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.console_busy = false;
-                // The console belongs to the conversation that ran it.
-                if this.state.session.as_deref() != Some(session.as_str()) {
-                    cx.notify();
-                    return;
-                }
-                match id {
-                    Some(id) => {
-                        let echo = match &run {
-                            EditorRun::Code(code) => code.clone(),
-                            EditorRun::Script(path) => files::script_echo(path),
-                        };
-                        // An error is what the run gave back, as in the
-                        // WebView's console.
-                        let output =
-                            result.unwrap_or_else(|error| wisp_server::desktop::RuntimeOutput {
-                                text: crate::i18n::host(&error),
-                                plots: Vec::new(),
-                            });
-                        this.show_console_run(id, &echo, output, window, cx);
-                    }
-                    // No interpreter to show it in: said in the editor.
-                    None => {
-                        if let (Some(edit), Err(error)) = (this.file_edit.as_mut(), result) {
-                            edit.problem = Some(error);
-                        }
-                    }
+                let echo = match &run {
+                    EditorRun::Code(code) => code.clone(),
+                    EditorRun::Script(path) => files::script_echo(path),
+                };
+                let output = result.unwrap_or_else(|error| wisp_server::desktop::RuntimeOutput {
+                    text: crate::i18n::host(&error),
+                    plots: Vec::new(),
+                });
+                let entry = Entry::new(&echo, output);
+                let current = this.state.session.as_ref() == Some(&scope.session)
+                    && this.state.project.as_ref() == Some(&scope.project);
+                this.script_outputs.record(scope, &entry);
+                if current && let Some(id) = id {
+                    this.show_console_run(id, entry, window, cx);
                 }
                 cx.notify();
             });
@@ -368,6 +381,7 @@ impl Workspace {
     /// The editor itself: line numbers, the text to edit, and its keys.
     pub(super) fn render_file_editor(&self, cx: &mut Context<Self>) -> Div {
         div()
+            .v_flex()
             .flex_1()
             .min_h_0()
             .key_context(CONTEXT)
@@ -378,7 +392,119 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &RunScript, window, cx| this.run_file_script(window, cx)),
             )
-            .child(super::surfaces::input(&self.file_view, cx).h_full())
+            .child(
+                div()
+                    .min_h_0()
+                    .flex_1()
+                    .child(super::surfaces::input(&self.file_view, cx).h_full()),
+            )
+            .children(self.render_script_output(cx))
+    }
+
+    fn render_script_output(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let edit = self.live_edit()?;
+        let scope = ScriptScope {
+            project: edit.project.clone(),
+            session: self.state.session.clone()?,
+            path: edit.path.clone(),
+            target: edit.target.clone(),
+        };
+        let output = self.script_outputs.get(&scope)?;
+        if output.log.is_empty() && output.plots.is_empty() {
+            return None;
+        }
+        let control = |id, label, disabled, change: fn(&mut crate::console::ScriptOutput)| {
+            let scope = scope.clone();
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .label(label)
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(output) = this.script_outputs.get_mut(&scope) {
+                        change(output);
+                    }
+                    cx.notify();
+                }))
+        };
+        let mut header = div()
+            .h_flex()
+            .flex_wrap()
+            .gap_1()
+            .child(control(
+                "script-output-text",
+                tr("Script output"),
+                !output.show_plots,
+                |o| o.show_plots = false,
+            ))
+            .child(control(
+                "script-output-plots",
+                tr("Plots"),
+                output.show_plots || output.plots.is_empty(),
+                |o| o.show_plots = true,
+            ));
+        let body = if output.show_plots {
+            let index = output.selected_plot()?;
+            let count = output.plots.len();
+            header = header
+                .child(control(
+                    "script-plot-prev",
+                    tr("Previous plot"),
+                    index == 0,
+                    |o| o.step_plot(-1),
+                ))
+                .child(format!("{} / {count}", index + 1))
+                .child(control(
+                    "script-plot-next",
+                    tr("Next plot"),
+                    index + 1 == count,
+                    |o| o.step_plot(1),
+                ))
+                .child(control(
+                    "script-clear-plots",
+                    tr("Clear plots"),
+                    false,
+                    |o| o.clear_plots(),
+                ));
+            img(ImageSource::Image(output.plots[index].clone()))
+                .w_full()
+                .h(px(150.))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        } else {
+            header = header.child(control(
+                "script-clear-text",
+                tr("Clear output"),
+                output.log.is_empty(),
+                |o| o.log.clear(),
+            ));
+            div()
+                .id("script-output-log")
+                .v_flex()
+                .max_h(px(130.))
+                .overflow_y_scroll()
+                .font_family(cx.theme().mono_font_family.clone())
+                .children(
+                    output
+                        .log
+                        .iter()
+                        .rev()
+                        .map(|text| div().child(text.clone())),
+                )
+                .into_any_element()
+        };
+        Some(
+            div()
+                .v_flex()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .child(header)
+                .child(body),
+        )
     }
 
     /// The row over an edited script: how to run it, Run script, Run, and
@@ -411,13 +537,17 @@ impl Workspace {
         };
         let busy = self.console_busy;
         let conversation = self.state.session.is_some();
-        let mut bar = row().child(div().flex_1().min_w_0().text_color(muted).child(
-            if conversation {
-                tr("Ctrl/⌘+Enter runs selection or current statement")
-            } else {
-                tr("Open a conversation to run this script in its interpreter.")
-            },
-        ));
+        let label = match edit.selected_lines {
+            Some((first, last)) if first == last => {
+                crate::i18n::fill(tr("Selected line {}"), &[&first])
+            }
+            Some((first, last)) => crate::i18n::fill(tr("Selected lines {}–{}"), &[&first, &last]),
+            None if conversation => {
+                tr("Ctrl/⌘+Enter runs selection or current statement").to_owned()
+            }
+            None => tr("Open a conversation to run this script in its interpreter.").to_owned(),
+        };
+        let mut bar = row().child(div().flex_1().min_w_0().text_color(muted).child(label));
         if let Some(problem) = &edit.problem {
             bar = bar.child(
                 div()
@@ -425,6 +555,38 @@ impl Workspace {
                     .text_color(danger)
                     .child(crate::i18n::host(problem)),
             );
+        }
+        if let Some(view) = &self.environments {
+            let targets = std::iter::once(("local".to_owned(), tr("This computer").to_owned()))
+                .chain(
+                    view.hosts
+                        .iter()
+                        .map(|host| (format!("ssh:{}", host.alias), host.alias.clone())),
+                )
+                .chain(view.wsl.iter().map(|id| (id.clone(), id.clone())));
+            let mut choices = div()
+                .h_flex()
+                .flex_wrap()
+                .gap_1()
+                .items_center()
+                .child(tr("Run on"));
+            for (id, label) in targets {
+                let selected = edit.target == id;
+                let button = Button::new(SharedString::from(format!("editor-target-{id}")))
+                    .label(label)
+                    .xsmall()
+                    .disabled(edit.saving || busy)
+                    .when(selected, |b| b.primary())
+                    .when(!selected, |b| b.ghost())
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        if let Some(edit) = ws.file_edit.as_mut() {
+                            edit.target = id.clone();
+                        }
+                        cx.notify();
+                    }));
+                choices = choices.child(button);
+            }
+            bar = bar.child(choices);
         }
         if edit.changed_on_disk {
             bar = bar

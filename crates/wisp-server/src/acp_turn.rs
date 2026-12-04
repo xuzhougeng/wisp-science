@@ -704,11 +704,13 @@ pub(crate) async fn run(
     root: PathBuf,
     agent: AcpAgent,
     offered: Offered,
+    evidence: Option<String>,
 ) -> Result<()> {
     let frame = request.session_id.clone();
     let (handle, id) = connect(&store, &session, &frame, &agent, &root, offered).await?;
     let always = crate::runtime::always_allowed(&store, &project).await;
-    let (persist, saved) = crate::runtime::persisting(&store, &frame, &session).await?;
+    let (persist, saved) =
+        crate::runtime::persisting(&store, &frame, &session, &project, &root).await?;
     let out_project = project.clone();
     let out = ServerOutput {
         session: session.clone(),
@@ -727,12 +729,14 @@ pub(crate) async fn run(
         hooks: Default::default(),
     };
     out.on_message(&Message::user(&request.message));
-    let prompt = handle.prompt(
-        id.clone(),
-        vec![ContentBlock::Text(TextContent::new(
-            request.message.clone(),
-        ))],
-    );
+    let mut content = Vec::new();
+    if let Some(note) = evidence {
+        content.push(ContentBlock::Text(TextContent::new(note)));
+    }
+    content.push(ContentBlock::Text(TextContent::new(
+        request.message.clone(),
+    )));
+    let prompt = handle.prompt(id.clone(), content);
     tokio::pin!(prompt);
     let mut turn = Turn::default();
     let mut tick = tokio::time::interval(Duration::from_millis(50));

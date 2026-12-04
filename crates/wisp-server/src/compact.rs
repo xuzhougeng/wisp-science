@@ -270,7 +270,7 @@ impl Server {
                 // The WebView counts its visual turns for this; this host
                 // keeps no such events.
                 kept_from_user_index: None,
-                can_undo,
+                can_undo: can_undo && record.strategy != wisp_store::NEW_DISCUSSION_STRATEGY,
                 undo_reason: reason.map(str::to_owned),
             };
             let mut row = runtime::item("compaction", &serde_json::to_string(&card)?);

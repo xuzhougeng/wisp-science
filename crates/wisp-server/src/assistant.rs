@@ -459,6 +459,61 @@ impl Server {
             .collect())
     }
 
+    /// Keep a single assistant timeline while starting the next model turn
+    /// with only the assistant's instructions. Dispatch delivery and turn
+    /// admission use the same session lock.
+    pub async fn new_assistant_discussion(&self) -> Result<bool> {
+        let (_, frame) = self.open_assistant().await?;
+        let session = self.session(&frame);
+        let _accept = session
+            .accept
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("The research assistant is replying."))?;
+        anyhow::ensure!(
+            !session.live.lock().unwrap().running,
+            "The research assistant is replying."
+        );
+        anyhow::ensure!(
+            session.queue.lock().unwrap().is_empty(),
+            "The research assistant has queued messages."
+        );
+        let current = self.0.store.load_messages(&frame).await?;
+        if current.iter().all(|message| message.role == Role::System) {
+            return Ok(false);
+        }
+        self.seal_timer_turn(&session, &frame).await?;
+        let fresh = [Message::system(ASSISTANT_SYSTEM)];
+        let after = wisp_core::ContextManager::estimated_tokens(&fresh[0]);
+        self.0
+            .store
+            .open_context_epoch(
+                &frame,
+                wisp_store::OpenContextEpoch {
+                    messages: &fresh,
+                    strategy: wisp_store::NEW_DISCUSSION_STRATEGY,
+                    kind: "fresh",
+                    before_tokens: current
+                        .iter()
+                        .map(wisp_core::ContextManager::estimated_tokens)
+                        .sum(),
+                    after_tokens: after,
+                    checkpoint_index: None,
+                    first_kept_seq: None,
+                    archive_ref: None,
+                    ui_event_seq: None,
+                },
+            )
+            .await?;
+        let mut live = session.live.lock().unwrap();
+        live.context = None;
+        live.follow_ups.clear();
+        if let Some(usage) = &mut live.usage {
+            usage.context_tokens = after;
+        }
+        live.generation = live.generation.wrapping_add(1);
+        Ok(true)
+    }
+
     /// Marks a plan item open, done or dropped.
     pub async fn set_assistant_plan_item(&self, id: &str, status: &str) -> Result<()> {
         anyhow::ensure!(

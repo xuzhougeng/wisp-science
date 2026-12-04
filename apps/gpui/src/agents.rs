@@ -144,6 +144,48 @@ pub fn swarm_line(progress: &wisp_dto::SwarmProgress) -> String {
     line
 }
 
+pub fn swarm_dock_visible(progress: &wisp_dto::SwarmProgress, dismissed: Option<&String>) -> bool {
+    !progress.phase.terminal() || dismissed != Some(&progress.id)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReaderAction {
+    Stop,
+    Retry,
+}
+
+/// Once a new attempt starts, its result owns the error banner. A duplicate
+/// click during an active attempt leaves the current feedback alone.
+pub fn begin_reader_retry(
+    active: &mut std::collections::HashSet<String>,
+    session: &str,
+    error: &mut Option<String>,
+) -> bool {
+    if !active.insert(session.to_owned()) {
+        return false;
+    }
+    *error = None;
+    true
+}
+
+pub fn reader_action(
+    progress: &wisp_dto::SwarmProgress,
+    writable: bool,
+    turn_running: bool,
+) -> Option<ReaderAction> {
+    if !writable || turn_running || progress.source != "reader" {
+        return None;
+    }
+    if !progress.phase.terminal() {
+        return Some(ReaderAction::Stop);
+    }
+    progress
+        .tasks
+        .iter()
+        .any(|t| t.status == wisp_dto::SwarmTaskStatus::Failed)
+        .then_some(ReaderAction::Retry)
+}
+
 /// Whether the researcher approves or discards a batch from its card: a
 /// workflow they ran as agents that waits in Draft. An agent's own batch
 /// waits on its plan card instead.
@@ -606,6 +648,20 @@ mod tests {
     }
 
     #[test]
+    fn reader_retry_clears_the_last_error_when_a_new_attempt_starts() {
+        let mut active = Default::default();
+        let mut error = Some("Source unavailable".to_owned());
+        assert!(begin_reader_retry(&mut active, "s", &mut error));
+        assert!(error.is_none());
+        error = Some("Current feedback".to_owned());
+        assert!(!begin_reader_retry(&mut active, "s", &mut error));
+        assert_eq!(error.as_deref(), Some("Current feedback"));
+        active.remove("s");
+        assert!(begin_reader_retry(&mut active, "s", &mut error));
+        assert!(error.is_none());
+    }
+
+    #[test]
     fn work_over_many_items_reads_as_how_far_it_came() {
         let progress: wisp_dto::SwarmProgress = serde_json::from_value(json!({
             "id": "s", "source": "map_items", "title": "Read", "model": "m",
@@ -620,6 +676,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(swarm_line(&progress), "1 of 3 items done · 1 failed");
+        assert!(swarm_dock_visible(&progress, Some(&progress.id)));
+        let mut finished = progress.clone();
+        finished.phase = wisp_dto::SwarmPhase::Completed;
+        assert!(!swarm_dock_visible(&finished, Some(&progress.id)));
+        assert!(swarm_dock_visible(&finished, None));
+        finished.id = "new job".into();
+        assert!(swarm_dock_visible(&finished, Some(&progress.id)));
+        assert_eq!(reader_action(&finished, true, false), None);
+        finished.source = "reader".into();
+        assert_eq!(
+            reader_action(&finished, true, false),
+            Some(ReaderAction::Retry)
+        );
+        assert_eq!(reader_action(&finished, false, false), None);
+        assert_eq!(reader_action(&finished, true, true), None);
+        finished.phase = wisp_dto::SwarmPhase::Running;
+        assert_eq!(
+            reader_action(&finished, true, false),
+            Some(ReaderAction::Stop)
+        );
         assert_eq!(
             swarm_phase(wisp_dto::SwarmPhase::Partial),
             ("Partly done", Tone::Attention)

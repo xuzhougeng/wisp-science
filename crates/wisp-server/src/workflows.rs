@@ -73,6 +73,8 @@ pub struct AgentSettings {
     /// The sub-agent model (`fast`) or the conversation's own (`inherit`).
     #[serde(default)]
     pub model: Option<wisp_core::ModelTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     /// The shape its result must take: a JSON Schema object.
     #[serde(default)]
     pub output_schema: Option<Value>,
@@ -255,6 +257,9 @@ impl Workflow {
                 }
                 if let Some(model) = agent.model {
                     args["model_tier"] = json!(model);
+                }
+                if let Some(profile) = &agent.profile_id {
+                    args["profile_id"] = json!(profile);
                 }
                 if let Some(schema) = &agent.output_schema {
                     args["output_schema"] = schema.clone();
@@ -495,6 +500,14 @@ pub(crate) fn checked(input: &WorkflowInput) -> Result<Workflow> {
             }
         }
         let mut agent = task.agent.clone();
+        agent.profile_id = agent
+            .profile_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        ensure!(
+            agent.profile_id.is_none() || agent.model.is_none(),
+            "Task {number} must choose one model"
+        );
         agent.expert = agent
             .expert
             .map(|expert| expert.trim().to_owned())
@@ -648,6 +661,7 @@ fn from_proposal(proposal: wisp_dto::DynamicAgentWorkflowProposal, name: &str) -
                 agent: AgentSettings {
                     expert: task.specialist_id.clone(),
                     model: None,
+                    profile_id: None,
                     output_schema: task.output_schema.clone(),
                     isolated: task.isolated,
                     max_tokens: task.budget.as_ref().and_then(|budget| budget.max_tokens),
@@ -957,6 +971,7 @@ mod tests {
         planned.agent = AgentSettings {
             expert: Some(" statistician ".into()),
             model: Some(wisp_core::ModelTier::Inherit),
+            profile_id: None,
             output_schema: Some(json!({
                 "type": "object",
                 "properties": {"r2": {"type": "number"}},

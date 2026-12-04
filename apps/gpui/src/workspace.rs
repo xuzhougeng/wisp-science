@@ -10,6 +10,7 @@ mod centre_view;
 mod compact_view;
 mod conversation_actions;
 mod demos_view;
+mod docx_review_view;
 mod explore_view;
 mod favorites_view;
 mod file_editor_view;
@@ -36,12 +37,14 @@ mod organise_view;
 mod palette_view;
 mod panel_tabs;
 mod papers_view;
+mod pdf_reader;
 mod pet_view;
 mod picture_view;
 mod privacy_view;
 mod project_settings;
 mod project_sync_view;
 mod queue_view;
+mod recovery_notice;
 mod remote_files_view;
 mod reuse_view;
 mod review_view;
@@ -71,14 +74,18 @@ mod settings_workflows;
 mod share_view;
 mod shell;
 mod slash_view;
+mod snapshot_view;
 mod stream_recovery_view;
 mod surfaces;
 mod tabs_view;
 mod terminal_view;
 mod trajectory_view;
+mod transcript_links;
 mod transfer_view;
 mod transfers_view;
 mod webview_import_view;
+#[cfg(feature = "window-benchmark")]
+pub(crate) mod window_benchmark;
 
 use crate::i18n::tr;
 use std::{
@@ -285,6 +292,7 @@ pub struct Workspace {
     console_runtime: Option<String>,
     console_objects: Option<wisp_server::desktop::RuntimeObjectList>,
     console_entries: Vec<crate::console::Entry>,
+    script_outputs: crate::console::ScriptOutputs,
     console_input: Entity<InputState>,
     console_busy: bool,
     /// Kept at the newest run, so what was just run is what shows.
@@ -336,6 +344,7 @@ pub struct Workspace {
     paper_pending: Option<crate::papers::PendingEvidence>,
     /// The item that evidence is being set on.
     paper_source_item: Option<String>,
+    paper_supported_claim: Option<String>,
     /// Why it was chosen.
     paper_source_field: Entity<InputState>,
     /// Whether what is chosen is meant for the paper, and who may see it.
@@ -390,6 +399,7 @@ pub struct Workspace {
     aside_quotes: Vec<crate::aside::Quote>,
     palette_scroll: ScrollHandle,
     sessions: Vec<SessionSearchInfo>,
+    recoveries: Vec<wisp_dto::ProjectDatabaseRecovery>,
     /// Conversations in any project that are waiting for the user.
     inbox: Vec<SessionSearchInfo>,
     /// Rows seen in any list, so the open conversation keeps its title and
@@ -400,6 +410,7 @@ pub struct Workspace {
     /// The project files each conversation has open in the centre, as tabs
     /// after its own, and the split that puts it beside the one shown.
     centre: crate::centre::Centre,
+    snapshot_preview: Option<Result<snapshot_view::Preview, String>>,
     /// The document tab whose menu is open, by its path.
     centre_menu: Option<String>,
     /// How wide the split centre was when last drawn, for its widths.
@@ -429,6 +440,7 @@ pub struct Workspace {
         String,
         Result<Option<wisp_server::desktop::FileOrigin>, String>,
     )>,
+    file_origin_request: u64,
     pinned: Vec<String>,
     show_archived: bool,
     /// Only the latest list request may replace the rows on screen.
@@ -475,6 +487,8 @@ pub struct Workspace {
     /// The messages being chosen for the open conversation's shared page,
     /// while that dialog is open.
     sharing: Option<crate::share::Sharing>,
+    share_keywords: Entity<InputState>,
+    selected_passage: Option<String>,
     /// Something that went as asked and is worth a line.
     notice: Option<String>,
     /// The project's memos; `None` until they were read.
@@ -532,6 +546,7 @@ pub struct Workspace {
     review_model: String,
     /// The model profile sub-agents work on; empty is the conversation's.
     subagent_model: String,
+    reader_model: String,
     /// The model profile that describes pictures for a model that cannot
     /// see; empty is the first saved one that can.
     picture_model: String,
@@ -833,6 +848,8 @@ pub struct Workspace {
     backgrounded_runs: HashSet<String>,
     /// The latest work over many items the open conversation ran.
     swarm: Option<wisp_dto::SwarmProgress>,
+    dismissed_swarms: HashMap<String, String>,
+    reader_retries: HashSet<String>,
     batches_request: u64,
     /// The task whose token budget is being changed, by batch and task id,
     /// and the field it is typed in.
@@ -877,6 +894,9 @@ pub struct Workspace {
     storage: Option<wisp_server::desktop::StorageView>,
     /// What the open conversation saved to the favorites, newest first.
     saved: Vec<LibraryItem>,
+    excerpt_marks: gpui_component::text::ExcerptMarks,
+    pending_reveal: Option<String>,
+    reveal_request: u64,
     saved_request: u64,
     /// The Favorites page's list; `None` until it was read.
     favorites: Option<Vec<LibraryItemSummary>>,
@@ -911,13 +931,11 @@ pub struct Workspace {
     file_image: Option<(String, std::sync::Arc<Image>)>,
     /// The document being previewed, turned into text, with its path.
     file_document: Option<(String, Result<String, String>)>,
+    docx_review: Option<Entity<docx_review_view::Review>>,
     /// The PDF being previewed, its first pages drawn, with its path and
     /// the line that says how many there are.
     /// Each page with its height over its width.
-    file_pages: Option<(
-        String,
-        Result<(Vec<(std::sync::Arc<Image>, f32)>, String), String>,
-    )>,
+    file_pages: Option<(String, Result<Entity<pdf_reader::Reader>, String>)>,
     /// The alignment or FASTA file being previewed, read once, and the
     /// page of columns shown.
     file_sequences: Option<(String, std::sync::Arc<crate::sequences::Alignment>)>,
@@ -951,6 +969,9 @@ pub struct Workspace {
     search: Entity<InputState>,
     rows: Vec<Item>,
     history: Vec<Item>,
+    rows_history_len: Option<usize>,
+    #[cfg(feature = "window-benchmark")]
+    frame_sample: window_benchmark::PaintSample,
     before: Option<i64>,
     /// How many of the user's messages come before the rows held: the
     /// host's `user_offset` for the earliest page loaded. Entry numbers
@@ -980,8 +1001,11 @@ pub struct Workspace {
     file_view: Entity<InputState>,
     /// The text of a host's file being looked at, read only.
     remote_text: Entity<InputState>,
+    remote_folder: Entity<InputState>,
+    remote_folder_request: u64,
     /// The picture of a host's file being looked at, by its key.
     remote_image: Option<(String, std::sync::Arc<Image>)>,
+    remote_pdf: Option<Entity<pdf_reader::Reader>>,
     /// The script being edited in the preview, when the previewed file is
     /// one that can be.
     file_edit: Option<crate::files::Editing>,
@@ -1128,6 +1152,8 @@ impl Workspace {
                 .code_editor("text")
                 .searchable(false)
         });
+        let remote_folder =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Go to remote folder")));
         let remote_text = cx.new(|cx| {
             InputState::new(window, cx)
                 .code_editor("text")
@@ -1169,6 +1195,9 @@ impl Workspace {
         let find_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find in this conversation…")));
         let file_name_input = cx.new(|cx| InputState::new(window, cx));
+        let share_keywords = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("Keywords to hide, separated by commas"))
+        });
         let custom_credential_fields = [
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Name, for you"))),
             cx.new(|cx| InputState::new(window, cx).placeholder("LAB_API_TOKEN")),
@@ -1441,6 +1470,11 @@ impl Workspace {
                     this.save_budget(window, cx);
                 }
             }),
+            cx.subscribe_in(&remote_folder, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.open_typed_remote_folder(window, cx);
+                }
+            }),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.load_sessions(window, cx);
@@ -1456,6 +1490,11 @@ impl Workspace {
                 },
             ),
             // Filtering is done as the page is drawn.
+            cx.subscribe_in(&share_keywords, window, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&journey_search, window, |_, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -1545,6 +1584,19 @@ impl Workspace {
                 },
             ),
             // Each change to an edited script is kept as its draft.
+            cx.observe(&file_view, |this, input, cx| {
+                if let Some(edit) = &mut this.file_edit {
+                    let input = input.read(cx);
+                    let lines = crate::files::selected_script_lines(
+                        input.text(),
+                        input.selected_byte_range(),
+                    );
+                    if edit.selected_lines != lines {
+                        edit.selected_lines = lines;
+                        cx.notify();
+                    }
+                }
+            }),
             cx.subscribe_in(&file_view, window, |this, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.note_file_edit(cx);
@@ -1790,6 +1842,7 @@ impl Workspace {
             console_runtime: None,
             console_objects: None,
             console_entries: Vec::new(),
+            script_outputs: Default::default(),
             console_input,
             console_busy: false,
             console_scroll: ScrollHandle::new(),
@@ -1822,6 +1875,7 @@ impl Workspace {
             paper_item_editing: None,
             paper_pending: None,
             paper_source_item: None,
+            paper_supported_claim: None,
             paper_source_field,
             paper_source_selection: Default::default(),
             paper_source_audience: Default::default(),
@@ -1846,10 +1900,12 @@ impl Workspace {
             file_as_text: false,
             palette_scroll: ScrollHandle::new(),
             sessions: vec![],
+            recoveries: Vec::new(),
             inbox: vec![],
             known: HashMap::new(),
             tabs: Default::default(),
             centre: Default::default(),
+            snapshot_preview: None,
             centre_menu: None,
             centre_width: std::rc::Rc::default(),
             panel_width: std::rc::Rc::default(),
@@ -1861,6 +1917,7 @@ impl Workspace {
             search_problem: None,
             search_output: None,
             file_origin: None,
+            file_origin_request: 0,
             pinned: vec![],
             show_archived: false,
             list_request: 0,
@@ -1883,6 +1940,8 @@ impl Workspace {
             transfer_artifacts: false,
             transfer_preview: None,
             sharing: None,
+            share_keywords,
+            selected_passage: None,
             notice: None,
             memos: None,
             memos_request: 0,
@@ -1913,6 +1972,7 @@ impl Workspace {
             failure_analysis: None,
             review_model: String::new(),
             subagent_model: String::new(),
+            reader_model: String::new(),
             picture_model: String::new(),
             steps_input,
             grants: vec![],
@@ -2065,6 +2125,8 @@ impl Workspace {
             dismissed_runs: HashSet::new(),
             backgrounded_runs: HashSet::new(),
             swarm: None,
+            dismissed_swarms: HashMap::new(),
+            reader_retries: HashSet::new(),
             batches_request: 0,
             budget_target: None,
             budget_input,
@@ -2091,6 +2153,9 @@ impl Workspace {
             usage: None,
             storage: None,
             saved: vec![],
+            excerpt_marks: Default::default(),
+            pending_reveal: None,
+            reveal_request: 0,
             saved_request: 0,
             favorites: None,
             favorites_request: 0,
@@ -2104,6 +2169,7 @@ impl Workspace {
             favorite_edit_base: String::new(),
             file_image: None,
             file_document: None,
+            docx_review: None,
             file_pages: None,
             file_sequences: None,
             sequence_page: 0,
@@ -2129,6 +2195,9 @@ impl Workspace {
             search,
             rows: vec![],
             history: vec![],
+            rows_history_len: None,
+            #[cfg(feature = "window-benchmark")]
+            frame_sample: Default::default(),
             earlier_users: 0,
             before: None,
             history_under: (None, 0),
@@ -2143,7 +2212,10 @@ impl Workspace {
             files: FilesState::default(),
             file_view,
             remote_text,
+            remote_folder,
+            remote_folder_request: 0,
             remote_image: None,
+            remote_pdf: None,
             file_edit: None,
             file_drafts: Default::default(),
             close_confirmed: false,
@@ -2297,6 +2369,7 @@ impl Workspace {
             Some(Layer::ConfirmRemoveWorkflow) => self.workflow_editing = None,
             Some(Layer::WorkflowFromSkills) => self.workflow_skill_picks.clear(),
             Some(Layer::TerminalHosts) => {}
+            Some(Layer::TerminalMenu) => self.terminal.focus.focus(window),
             Some(Layer::SkillTags) => self.skill_tags_editing = None,
             Some(Layer::HookForm) => self.hook_editing = None,
             Some(Layer::PluginAddress | Layer::SkillFromGithub) => {}
@@ -2753,6 +2826,7 @@ impl Workspace {
         self.centre_menu = None;
         self.run_review = None;
         self.sharing = None;
+        self.selected_passage = None;
         self.archive = None;
         self.merge = None;
         self.clear_trajectory();
@@ -2765,6 +2839,8 @@ impl Workspace {
         self.find.clear();
         if self.state.session != session {
             self.saved.clear();
+            self.excerpt_marks = Default::default();
+            self.pending_reveal = None;
             self.rewind_turn = None;
             self.status = None;
             self.conversation_hosts = None;
@@ -2781,6 +2857,7 @@ impl Workspace {
         }
         if self.state.project != project {
             // Paths are the project's own; another project's mean others.
+            self.recoveries.clear();
             self.inline_images.clear();
         }
         self.files.set_project(project.as_deref());
@@ -3255,6 +3332,7 @@ impl Workspace {
                 match result {
                     Ok(list) => {
                         this.paging.answered(&key, pages, list.more);
+                        this.recoveries = list.recoveries;
                         for row in &list.rows {
                             this.known.insert(row.id.clone(), row.clone());
                         }
@@ -3471,6 +3549,7 @@ impl Workspace {
         if selection.session.is_none() {
             return;
         }
+        self.load_swarm(true, window, cx);
         if self.agents_wanted() {
             self.load_batches(window, cx);
         }
@@ -3508,6 +3587,12 @@ impl Workspace {
                                     .as_ref()
                                     .is_some_and(|s| !s.approvals.is_empty());
                                 let running = snapshot.running;
+                                let changed_while_idle = !running
+                                    && !was_running
+                                    && this.state.snapshot.as_ref().is_some_and(|old| {
+                                        old.items.last().and_then(|item| item.seq)
+                                            != snapshot.items.last().and_then(|item| item.seq)
+                                    });
                                 // What to tell a user who is looking elsewhere.
                                 let event = if was_running && !running {
                                     Some(match snapshot.error {
@@ -3521,6 +3606,21 @@ impl Workspace {
                                 };
                                 let active_runs = panel::active_runs(&snapshot.run_cards);
                                 if this.state.accept(&selection, snapshot) {
+                                    if changed_while_idle {
+                                        this.load_swarm(true, window, cx);
+                                    } else if !running
+                                        && (this.agents_visible()
+                                            || selection
+                                                .session
+                                                .as_ref()
+                                                .is_some_and(|id| this.reader_retries.contains(id))
+                                            || this
+                                                .swarm
+                                                .as_ref()
+                                                .is_some_and(|p| !p.phase.terminal()))
+                                    {
+                                        this.load_swarm(false, window, cx);
+                                    }
                                     if let Some(event) = event {
                                         this.tell_user(event, window);
                                     }
@@ -3540,6 +3640,7 @@ impl Workspace {
                                         this.status_tick = this.status_tick.wrapping_add(1);
                                         if this.status_tick % 7 == 0 {
                                             this.load_status(window, cx);
+                                            this.load_swarm(false, window, cx);
                                         }
                                         // A batch the turn delegates shows
                                         // up while the turn waits for it.
@@ -3547,6 +3648,7 @@ impl Workspace {
                                             this.load_batches(window, cx);
                                         }
                                     } else if was_running {
+                                        this.load_swarm(true, window, cx);
                                         this.load_status(window, cx);
                                         this.load_turn_tokens(window, cx);
                                         // The turn may have written files and
@@ -3598,6 +3700,7 @@ impl Workspace {
     /// asked for again as the user scrolls up.
     pub(super) fn drop_history(&mut self) {
         self.history.clear();
+        self.rows_history_len = None;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         self.loading_history = false;
     }
@@ -3626,24 +3729,21 @@ impl Workspace {
         }
         // A turn's answer delivered through its completion reads as Wisp's
         // answer everywhere the rows are read (`present::as_answer`).
-        let mut rows: Vec<Item> = self
-            .history
-            .iter()
-            .cloned()
-            .map(present::as_answer)
-            .collect();
-        rows.extend(snapshot.items.iter().cloned().map(present::as_answer));
-        // Keep cached heights for unchanged rows. Streaming invalidates just its
-        // changing suffix; GPUI lays out only visible rows and the overdraw area.
-        let prefix = self
-            .rows
-            .iter()
-            .zip(&rows)
-            .take_while(|(a, b)| present::same_row(a, b))
-            .count();
+        let previous_len = self.rows.len();
+        let changed = present::reconcile_rows(
+            &mut self.rows,
+            &self.history,
+            &snapshot.items,
+            self.rows_history_len,
+        );
+        self.rows_history_len = Some(self.history.len());
+        let Some(prefix) = changed else {
+            // Run status can change independently of a transcript message.
+            self.place_run_cards();
+            return;
+        };
         self.list
-            .splice(prefix..self.rows.len(), rows.len() - prefix);
-        self.rows = rows;
+            .splice(prefix..previous_len, self.rows.len() - prefix);
         self.place_generated();
         self.place_agent_cards();
         self.place_run_cards();
@@ -3687,8 +3787,12 @@ impl Workspace {
                         this.update_rows();
                         this.ensure_batches(window, cx);
                         this.load_inline_images(window, cx);
+                        this.reveal_after_history(window, cx);
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        this.pending_reveal = None;
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -3748,7 +3852,10 @@ impl Workspace {
                 this.ensure_batches(window, cx);
                 this.load_inline_images(window, cx);
                 if let Some(error) = failure {
+                    this.pending_reveal = None;
                     this.error = Some(error);
+                } else {
+                    this.reveal_after_history(window, cx);
                 }
                 cx.notify();
             });
@@ -4586,7 +4693,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn choose_effort(&mut self, effort: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_effort(&mut self, effort: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.layers.close(Layer::EffortMenu);
         let options = ConversationOptions {
             reasoning_effort: effort.into(),
@@ -4758,8 +4865,12 @@ impl Workspace {
         let Some(text) = self.row_text(index) else {
             return;
         };
+        self.ask_aside_about_text(&text, window, cx);
+    }
+
+    fn ask_aside_about_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // The aside's field is one line: a line break there would not draw.
-        let filled = compose::with_inline_quote(&self.aside_input.read(cx).value(), &text);
+        let filled = compose::with_inline_quote(&self.aside_input.read(cx).value(), text);
         self.open_aside(window, cx);
         self.aside_input.update(cx, |input, cx| {
             let (line, character) = compose::end_of(&filled);
@@ -4877,6 +4988,8 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "window-benchmark")]
+        self.frame_sample.begin_render();
         // How tall this window's menus may be (`surfaces::menu_room`).
         surfaces::note_window_height(f32::from(window.viewport_size().height));
         let root = div()
@@ -4886,6 +4999,8 @@ impl Render for Workspace {
             .text_sm()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
+        #[cfg(feature = "window-benchmark")]
+        let root = root.child(self.frame_sample.marker());
         if !self.ready {
             let bar = surfaces::window_bar(None, window, cx);
             return root.child(surfaces::window_frame(bar, self.render_startup(cx)));
@@ -4934,7 +5049,12 @@ impl Render for Workspace {
                     if self.layers.contains(Layer::FilesPanel) {
                         row = row.child(self.render_files(window, cx));
                     }
-                    row.into_any_element()
+                    div()
+                        .v_flex()
+                        .size_full()
+                        .children(self.recovery_notice(cx))
+                        .child(row.flex_1().min_h_0())
+                        .into_any_element()
                 }
             }
         };

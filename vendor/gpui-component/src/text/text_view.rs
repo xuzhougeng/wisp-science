@@ -39,8 +39,10 @@ pub(crate) fn init(cx: &mut App) {
 
 #[derive(IntoElement, Clone)]
 struct TextViewElement {
+    excerpt_marks: super::ExcerptMarks,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
+    link_handler: LinkHandler,
 }
 
 impl RenderOnce for TextViewElement {
@@ -49,12 +51,19 @@ impl RenderOnce for TextViewElement {
             v_flex()
                 .size_full()
                 .map(|this| match &mut state.parsed_result {
-                    Some(Ok(content)) => this.child(content.root_node.render_root(
-                        self.list_state.clone(),
-                        &content.node_cx,
-                        window,
-                        cx,
-                    )),
+                    Some(Ok(content)) => {
+                        if !content.node_cx.excerpt_marks.same(&self.excerpt_marks) {
+                            content.root_node.mark_excerpts(&self.excerpt_marks);
+                            content.node_cx.excerpt_marks = self.excerpt_marks;
+                        }
+                        content.node_cx.link_handler = self.link_handler;
+                        this.child(content.root_node.render_root(
+                            self.list_state.clone(),
+                            &content.node_cx,
+                            window,
+                            cx,
+                        ))
+                    }
                     Some(Err(err)) => this.child(
                         v_flex()
                             .gap_1()
@@ -70,6 +79,20 @@ impl RenderOnce for TextViewElement {
 /// Type for code block actions generator function.
 pub(crate) type CodeBlockActionsFn =
     dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
+
+type LinkCallback = dyn Fn(&str, &mut Window, &mut App) + Send + Sync;
+type SelectionCallback = dyn Fn(&str, &mut Window, &mut App);
+#[derive(Clone, Default)]
+pub(super) struct LinkHandler(Option<Arc<LinkCallback>>);
+
+impl LinkHandler {
+    pub(super) fn open(&self, url: &str, window: &mut Window, cx: &mut App) {
+        match &self.0 {
+            Some(callback) => callback(url, window, cx),
+            None => cx.open_url(url),
+        }
+    }
+}
 
 /// A text view that can render Markdown or HTML.
 ///
@@ -89,12 +112,15 @@ pub(crate) type CodeBlockActionsFn =
 /// See also [`MarkdownElement`], [`HtmlElement`]
 #[derive(Clone)]
 pub struct TextView {
+    excerpt_marks: super::ExcerptMarks,
     id: ElementId,
     init_state: Option<InitState>,
     raw: SharedString,
     state: Entity<TextViewState>,
     style: StyleRefinement,
     selectable: bool,
+    link_handler: LinkHandler,
+    selection_callback: Option<std::rc::Rc<SelectionCallback>>,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
 }
@@ -426,11 +452,14 @@ impl TextView {
             id,
             init_state: Some(init_state),
             raw: markdown.clone(),
+            excerpt_marks: Default::default(),
             style: StyleRefinement::default(),
             state,
             selectable: false,
             scrollable: false,
             code_block_actions: None,
+            link_handler: LinkHandler::default(),
+            selection_callback: None,
         }
     }
 
@@ -459,9 +488,12 @@ impl TextView {
             style: StyleRefinement::default(),
             state,
             raw: html,
+            excerpt_marks: Default::default(),
             selectable: false,
             scrollable: false,
             code_block_actions: None,
+            link_handler: LinkHandler::default(),
+            selection_callback: None,
         }
     }
 
@@ -513,6 +545,30 @@ impl TextView {
     /// This mode is suitable for small content, such as a few lines of text, a label, etc.
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
+        self
+    }
+
+    /// Mark saved passages on the rendered text across links, formatting and blocks.
+    pub fn excerpt_marks(mut self, marks: super::ExcerptMarks) -> Self {
+        self.excerpt_marks = marks;
+        self
+    }
+
+    /// Let the host resolve links against the document that supplied them.
+    pub fn on_link(
+        mut self,
+        callback: impl Fn(&str, &mut Window, &mut App) + Send + Sync + 'static,
+    ) -> Self {
+        self.link_handler = LinkHandler(Some(Arc::new(callback)));
+        self
+    }
+
+    /// Report the rendered text selected when a primary-button drag finishes.
+    pub fn on_selection(
+        mut self,
+        callback: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.selection_callback = Some(std::rc::Rc::new(callback));
         self
     }
 
@@ -654,6 +710,8 @@ impl Element for TextView {
                 }
             })
             .child(TextViewElement {
+                excerpt_marks: self.excerpt_marks.clone(),
+                link_handler: self.link_handler.clone(),
                 list_state: if self.scrollable {
                     Some(list_state.clone())
                 } else {
@@ -712,7 +770,10 @@ impl Element for TextView {
             window.on_mouse_event({
                 let state = self.state.clone();
                 move |event: &MouseDownEvent, phase, _, cx| {
-                    if !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left
+                        || !bounds.contains(&event.position)
+                        || !phase.bubble()
+                    {
                         return;
                     }
 
@@ -742,14 +803,24 @@ impl Element for TextView {
                 // up to end selection
                 window.on_mouse_event({
                     let state = self.state.clone();
-                    move |_: &MouseUpEvent, phase, _, cx| {
-                        if !phase.bubble() {
+                    let callback = self.selection_callback.clone();
+                    move |event: &MouseUpEvent, phase, window, cx| {
+                        if event.button != gpui::MouseButton::Left || !phase.bubble() {
                             return;
                         }
 
                         state.update(cx, |state, _| {
                             state.end_selection();
                         });
+                        if let Some(callback) = &callback {
+                            let state = state.read(cx);
+                            let selected = state
+                                .has_selection()
+                                .then(|| state.selection_text())
+                                .flatten()
+                                .unwrap_or_default();
+                            callback(selected.trim_end_matches('\n'), window, cx);
+                        }
                         cx.notify(entity_id);
                     }
                 });

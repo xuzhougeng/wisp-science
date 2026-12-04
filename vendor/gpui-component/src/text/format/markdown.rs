@@ -1,17 +1,17 @@
 use gpui::SharedString;
 use markdown::{
-    mdast::{self, Node},
     ParseOptions,
+    mdast::{self, Node},
 };
 
 use crate::{
     highlighter::HighlightTheme,
     text::{
+        TextViewStyle,
         node::{
             self, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span, Table,
             TableRow, TextMark,
         },
-        TextViewStyle,
     },
 };
 
@@ -25,6 +25,76 @@ pub(crate) fn parse(
     markdown::to_mdast(&raw, &ParseOptions::gfm())
         .map(|n| ast_to_node(n, style, cx, highlight_theme))
         .map_err(|e| e.to_string().into())
+}
+
+#[cfg(test)]
+#[test]
+fn saved_excerpts_mark_the_rendered_heading_link_and_table_cells_and_can_be_removed() {
+    let style = TextViewStyle::default();
+    let root = parse(
+        "## **根** [表皮](https://example.org)\n\n| Cells |\n|---|\n| β |",
+        &style,
+        &mut NodeContext::default(),
+        &style.highlight_theme,
+    )
+    .unwrap();
+    let marks = crate::text::ExcerptMarks::new(["根表皮 Cells β"]);
+    root.mark_excerpts(&marks);
+    let node::Node::Root { children } = &root else {
+        panic!("expected blocks")
+    };
+    let node::Node::Heading {
+        children: heading, ..
+    } = &children[0]
+    else {
+        panic!("expected heading")
+    };
+    let node::Node::Table(table) = &children[1] else {
+        panic!("expected table")
+    };
+    assert_eq!(
+        heading.state.lock().unwrap().excerpt_ranges,
+        vec![0.."根 表皮".len()]
+    );
+    assert_eq!(
+        table.children[1].children[0]
+            .children
+            .state
+            .lock()
+            .unwrap()
+            .excerpt_ranges,
+        vec![0.."β".len()]
+    );
+    root.mark_excerpts(&Default::default());
+    assert!(heading.state.lock().unwrap().excerpt_ranges.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn table_copy_preserves_visible_cells_and_distinguishes_tables() {
+    let source = "| Sample | Reads |\n|---|---|\n| **根** | [42](https://example.org) |\n| a   b | |\n\n| x |\n|---|\n| 1 |";
+    let style = TextViewStyle::default().table_copy_label("Copy table");
+    let root = parse(
+        source,
+        &style,
+        &mut NodeContext::default(),
+        &style.highlight_theme,
+    )
+    .unwrap();
+    let node::Node::Root { children } = root else {
+        panic!("expected document")
+    };
+    let tables: Vec<_> = children
+        .into_iter()
+        .filter_map(|child| match child {
+            node::Node::Table(table) => table.clipboard,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 2);
+    assert_ne!(tables[0].0, tables[1].0);
+    assert_eq!(tables[0].1.as_ref(), "Sample\tReads\n根\t42\na b\t");
+    assert_eq!(tables[1].1.as_ref(), "x\n1");
 }
 
 fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeContext) {
@@ -351,6 +421,10 @@ fn ast_to_node(
                 }
             });
 
+            if style.table_copy_label.is_some() {
+                let offset = val.position.as_ref().map_or(0, |pos| pos.start.offset);
+                table.clipboard = Some((offset, table.tab_separated_text().into()));
+            }
             node::Node::Table(table)
         }
         Node::FootnoteDefinition(def) => {

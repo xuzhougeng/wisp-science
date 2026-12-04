@@ -155,6 +155,7 @@ impl Workspace {
         };
         browse.look = Some(RemoteLook::new(alias.clone(), path.clone(), listed));
         self.remote_image = None;
+        self.remote_pdf = None;
         self.reset_picture(false);
         self.file_as_text = false;
         self.layers.open(Layer::RemotePreview);
@@ -177,6 +178,9 @@ impl Workspace {
                     Ok(file) => {
                         look.answered(&file);
                         match file.body {
+                            wisp_server::desktop::RemoteFileBody::Pdf(bytes) => {
+                                this.remote_pdf = Some(super::pdf_reader::Reader::open(bytes, cx));
+                            }
                             wisp_server::desktop::RemoteFileBody::Text { text, .. } => this
                                 .remote_text
                                 .update(cx, |input, cx| input.set_value(text, window, cx)),
@@ -215,6 +219,7 @@ impl Workspace {
             browse.look = None;
         }
         self.remote_image = None;
+        self.remote_pdf = None;
         self.layers.close(Layer::RemotePreview);
     }
 
@@ -222,6 +227,13 @@ impl Workspace {
     pub(super) fn leave_host(&mut self) {
         self.close_remote_look();
         self.remote = None;
+    }
+
+    pub(super) fn open_typed_remote_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browse) = &self.remote {
+            let path = self.remote_folder.read(cx).value().to_string();
+            self.browse_host(browse.alias.clone(), path, window, cx);
+        }
     }
 
     /// Lists `path` on `alias`; an empty path is the home folder.
@@ -233,6 +245,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close_remote_look();
+        self.remote_folder_request = self.remote_folder_request.wrapping_add(1);
+        let request = self.remote_folder_request;
+        self.remote_folder
+            .update(cx, |input, cx| input.set_value(path.clone(), window, cx));
         self.remote = Some(files::RemoteBrowse {
             alias: alias.clone(),
             path: path.clone(),
@@ -243,8 +259,11 @@ impl Workspace {
         let reply = self.backend.remote_directory(alias.clone(), path.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 // Another folder, or the project again, was chosen meanwhile.
+                if request != this.remote_folder_request {
+                    return;
+                }
                 let Some(browse) = this
                     .remote
                     .as_mut()
@@ -253,7 +272,20 @@ impl Workspace {
                     return;
                 };
                 match result {
-                    Ok(listing) => browse.listing = Some(listing),
+                    Ok(listing) => {
+                        // Resolve ~ to the host's actual path unless the user
+                        // has already started typing the next destination.
+                        if let Some(resolved) = files::resolved_folder(
+                            &path,
+                            &this.remote_folder.read(cx).value(),
+                            &listing.path,
+                        ) {
+                            this.remote_folder.update(cx, |input, cx| {
+                                input.set_value(resolved.to_owned(), window, cx)
+                            });
+                        }
+                        browse.listing = Some(listing);
+                    }
                     Err(error) => browse.error = Some(error),
                 }
                 cx.notify();
@@ -367,8 +399,19 @@ impl Workspace {
                     }
                 }
             }
-            (Some(Ok(RemoteShown::Text { text, .. })), None) => {
-                if files::shows_as_markdown(&look.path, text) {
+            (Some(Ok(RemoteShown::Pdf)), None) => div()
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(self.remote_pdf.clone())
+                .into_any_element(),
+            (
+                Some(Ok(shown @ (RemoteShown::Document(text) | RemoteShown::Text { text, .. }))),
+                None,
+            ) => {
+                if matches!(shown, RemoteShown::Document(_))
+                    || files::shows_as_markdown(&look.path, text)
+                {
                     div()
                         .flex_1()
                         .min_h_0()
@@ -446,12 +489,8 @@ impl Workspace {
         let alias = browse.alias.clone();
         let (up_alias, again_alias, again_path) =
             (alias.clone(), alias.clone(), browse.path.clone());
-        let place = match shown {
-            "" => tr("Home folder").to_owned(),
-            path => path.to_owned(),
-        };
         let mut view = div().v_flex().flex_1().min_h_0().child(
-            surfaces::panel_header(place, None, cx)
+            surfaces::panel_header(alias.clone(), None, cx)
                 .child(
                     icon_button("remote-up", "up", "Up")
                         .disabled(parent.is_none())
@@ -490,6 +529,26 @@ impl Workspace {
                             this.browse_host(again_alias.clone(), again_path.clone(), window, cx)
                         },
                     )),
+                ),
+        );
+        view = view.child(
+            div()
+                .h_flex()
+                .px_3()
+                .py_1()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(surfaces::input(&self.remote_folder, cx)),
+                )
+                .child(
+                    icon_button("remote-go", "arrow-right", tr("Go to remote folder")).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.open_typed_remote_folder(window, cx)
+                        }),
+                    ),
                 ),
         );
         let note = |text: String, color: Hsla| surfaces::panel_empty(text, cx).text_color(color);

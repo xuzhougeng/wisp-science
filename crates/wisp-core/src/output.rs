@@ -231,6 +231,9 @@ pub trait Output: Send + Sync {
     /// Fired once per producing tool call that wrote ≥1 file, with the code,
     /// result text, and diffed inputs/outputs. Default: no-op (CLI ignores it).
     fn provenance(&self, _rec: &crate::provenance::ProvenanceRecord) {}
+    fn collect_runtime_packages(&self) -> bool {
+        false
+    }
     /// Opaque identity of the conversation tree this loop belongs to (a root
     /// frame id). Producing-tool windows of the same scope — one conversation
     /// and its subagents — are not foreign to each other when disambiguating
@@ -295,6 +298,7 @@ pub struct ToolEnvAdapter<'a> {
     /// drained unconditionally after every tool call so a stale report can
     /// never leak into the next call's record.
     reported_writes: std::sync::Mutex<Vec<String>>,
+    environment: std::sync::Mutex<Option<wisp_dto::ProvEnv>>,
     /// A PreToolUse hook asked for approval of the in-flight call.
     hook_ask: std::sync::atomic::AtomicBool,
 }
@@ -307,6 +311,7 @@ impl<'a> ToolEnvAdapter<'a> {
             cancel: None,
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
+            environment: Default::default(),
             hook_ask: Default::default(),
         }
     }
@@ -322,6 +327,7 @@ impl<'a> ToolEnvAdapter<'a> {
             cancel: Some(cancel),
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
+            environment: Default::default(),
             hook_ask: Default::default(),
         }
     }
@@ -339,6 +345,12 @@ impl<'a> ToolEnvAdapter<'a> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         )
+    }
+    pub(crate) fn take_environment(&self) -> Option<wisp_dto::ProvEnv> {
+        self.environment
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
     }
     /// Let long-running tools see that the host has queued mid-turn guidance
     /// without draining it. The agent loop still injects at the iteration
@@ -427,6 +439,26 @@ impl<'a> wisp_tools::ToolEnv for ToolEnvAdapter<'a> {
     fn note_shell_outcome(&self, cmd: &str, success: bool, detail: &str) {
         self.out.note_shell_outcome(cmd, success, detail);
     }
+    fn collect_runtime_packages(&self) -> bool {
+        self.out.collect_runtime_packages()
+    }
+    fn report_runtime_packages(
+        &self,
+        name: String,
+        packages: std::collections::BTreeMap<String, String>,
+    ) {
+        *self
+            .environment
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(wisp_dto::ProvEnv {
+            name: Some(name),
+            packages: packages
+                .into_iter()
+                .map(|(name, version)| wisp_dto::ProvPkg { name, version })
+                .collect(),
+        });
+    }
+
     fn report_written_paths(&self, paths: &[String]) {
         self.reported_writes
             .lock()
