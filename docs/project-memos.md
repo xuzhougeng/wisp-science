@@ -54,4 +54,4 @@ the draft; with no memos the only row opens the Memos pane.
 
 ## 当前状态 / Status
 
-存储层、命令、右侧面板 UI 和 `/memo` 选择器均已实现，见设计稿 [docs/superpowers/specs/2026-10-15-project-memos-design.md](superpowers/specs/2026-10-15-project-memos-design.md)。面板采用现有右侧面板标签而不是独立抽屉，宽度随右侧面板设置。
+存储层、命令、右侧面板 UI 和 `/memo` 选择器均已实现。面板采用现有右侧面板标签而不是独立抽屉，宽度随右侧面板设置。
