@@ -3,7 +3,7 @@
 use crate::i18n::tr;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, Sizable, StyledExt,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
 };
 use serde_json::json;
@@ -762,13 +762,20 @@ impl Workspace {
                     .child(icon("circle-help").text_color(info))
                     .child(div().child(if waiting {
                         tr("Wisp needs your decision")
+                    } else if question.state == wisp_dto::QuestionState::Expired {
+                        tr("Question expired")
                     } else {
                         tr("Wisp asked")
                     })),
             )
             .child(surfaces::markdown(id, question.question, window, cx).selectable(true));
         if waiting {
-            for (n, (label, description)) in question.options.into_iter().enumerate() {
+            for (n, option) in question.options.into_iter().enumerate() {
+                let wisp_dto::QuestionOption { label, description } = option;
+                let request = question
+                    .request_id
+                    .clone()
+                    .filter(|_| question.source == wisp_dto::PlanSource::Acp);
                 let answer = label.clone();
                 let mut option = div()
                     .id(("answer", index * 100 + n))
@@ -795,7 +802,17 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(|style| style.border_color(info))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.send_text(answer.clone(), false, window, cx)
+                            if let Some(request) = &request {
+                                this.answer_acp_question(
+                                    request.clone(),
+                                    answer.clone(),
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.send_text(answer.clone(), false, window, cx);
+                            }
                         }));
                 }
                 card = card.child(option);
@@ -1039,11 +1056,7 @@ impl Workspace {
         use surfaces::{IconTone, StampKind};
         let item = self.rows.get(index);
         let tool_ms = item.and_then(|row| row.duration_ms);
-        let record = self
-            .state
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.run_cards.iter().find(|card| card.id == run));
+        let record = self.stored_run(run);
         let row = match record {
             Some(card) => self.run_record_row(key, card, tool_ms, cx),
             // The state the row was saved with, when the record is not
@@ -1408,6 +1421,7 @@ impl Workspace {
                 self.transcript_record(index, record, cx)
             }
             // Where the conversation was compacted, as the host placed it.
+            "review_transition" => self.review_transition_row(item, cx),
             "compaction" => match crate::compaction::card(item) {
                 Some(card) => self.compaction_row(index, card, window, cx),
                 None => div().into_any_element(),
@@ -2297,26 +2311,72 @@ impl Workspace {
         }
         if self.layers.contains(Layer::QuickMenu) {
             let mut menu = Self::composer_menu(320., cx);
-            for action in &self.quick_actions {
-                let (prompt, id) = (action.prompt.clone(), action.id.clone());
-                let starts = !action.workflow.is_empty();
+            if let Some(passage) = &self.quick_passage {
+                menu = menu
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .child(tr("Quick actions on selected text")),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_xs()
+                            .truncate()
+                            .child(crate::present::one_line(&passage.input.selection)),
+                    );
+            }
+            let selected = self.quick_passage.is_some();
+            if !self
+                .quick_actions
+                .iter()
+                .any(|action| action.offered(selected))
+            {
+                menu = menu.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_sm()
+                        .child(tr("Add quick actions in Settings.")),
+                );
+            }
+            let busy = self.quick_submissions.busy();
+            for action in self
+                .quick_actions
+                .iter()
+                .filter(|action| action.offered(selected))
+            {
+                let id = action.id.clone();
+                let starts = action.starts_workflow();
+                let description = crate::quick_actions::description(action);
                 menu = menu.child(
                     Self::menu_row(
                         SharedString::from(format!("quick-choice-{}", action.id)),
-                        action.name.clone(),
-                        if starts {
+                        crate::quick_actions::label(action),
+                        if starts && busy {
+                            tr("Preparing workflow…")
+                        } else if !action.description.is_empty() {
+                            &description
+                        } else if starts && selected {
+                            tr("Starts a workflow on the selected text")
+                        } else if starts {
                             tr("Starts a workflow on what is typed")
                         } else {
                             ""
-                        },
+                        }
+                        .to_owned(),
                         false,
                         cx,
                     )
+                    .child(icon(crate::quick_actions::icon_name(action)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if starts {
                             this.start_quick_action(id.clone(), window, cx)
                         } else {
-                            this.use_quick_action(prompt.clone(), window, cx)
+                            this.use_quick_action(id.clone(), window, cx)
                         }
                     })),
                 );
@@ -2334,7 +2394,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         type Toggle = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
-        let full = options.full_access;
+        let full = self
+            .session_permission()
+            .is_some_and(|permission| permission.enabled);
         let planning = options.plan_first;
         let started = !self.rows.is_empty() || running;
         let by_agent = !options.acp_agent.is_empty();
@@ -2547,6 +2609,7 @@ impl Workspace {
             actions = actions.child(
                 div()
                     .id("context-meter")
+                    .relative()
                     .cursor_pointer()
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(crate::i18n::fill(
@@ -2556,6 +2619,7 @@ impl Workspace {
                         .build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.open_model_view(window, cx)))
+                    .child(self.model_view_anchor_measure(cx))
                     .child(
                         surfaces::fact(format!("{percent}%"), cx)
                             .when(percent >= 90, |meter| meter.text_color(warning))
@@ -2570,7 +2634,13 @@ impl Workspace {
             && !sendable.trim().is_empty()
             && self.state.snapshot.as_ref().is_some_and(|s| !s.read_only);
         if running {
-            if can_queue {
+            if controls::pending_acp_question(&self.rows, running).is_some() {
+                actions = actions.child(
+                    surfaces::send_button("answer-question", "arrow-up", tr("Answer question"), cx)
+                        .disabled(!can_send)
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                );
+            } else if can_queue {
                 actions = actions.child(
                     surfaces::icon_action(
                         "queue",
@@ -2614,7 +2684,15 @@ impl Workspace {
         } else {
             typed.as_ref()
         };
-        let can_send = self.state.can_send(sendable, self.pending) && !self.loading_history;
+        let can_send = if let Some(question) = controls::pending_acp_question(&self.rows, running) {
+            !self.pending
+                && !self.loading_history
+                && attached.is_empty()
+                && self.state.snapshot.as_ref().is_some_and(|s| !s.read_only)
+                && question.validate_answer(&typed).is_ok()
+        } else {
+            self.state.can_send(sendable, self.pending) && !self.loading_history
+        };
         let options = self.options();
         let muted = cx.theme().muted_foreground;
         let attention = tone_color(Tone::Attention, cx);
@@ -2783,27 +2861,15 @@ impl Workspace {
         if let Some(strip) = self.timer_strip(cx) {
             area = area.child(strip);
         }
-        // A conversation that cannot be written to says why in place of
-        // the box, so nothing looks typed into and refused.
-        if let Some(why) = self.read_only() {
-            return div()
-                .v_flex()
-                .flex_shrink_0()
-                .pb_4()
-                .child(surfaces::column_box(
-                    area.child(self.read_only_card(&why, cx)),
-                ));
-        }
         if self.layers.contains(Layer::ConfirmFullAccess) {
             area = area.child(
                 surfaces::bar("full-access-question", cx)
                     .h_flex()
                     .gap_2()
                     .child(icon("bolt").text_color(attention))
-                    .child(div().flex_1().min_w_0().text_sm().child(tr(
-                        "Let Wisp change files and run commands in this conversation without \
-                         asking? Dangerous shell commands still ask.",
-                    )))
+                    .child(div().flex_1().min_w_0().text_sm().child(
+                        tr("Allow pending and future operations in this conversation, including dangerous commands, without asking until the app closes? Explicit choices, tool blocks and review constraints still apply.")
+                    ))
                     .child(
                         Button::new("full-access-confirm")
                             .label(tr("Turn on"))
@@ -2818,10 +2884,23 @@ impl Workspace {
                             .label(tr("Cancel"))
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_full_access(window, cx)
+                                this.layers.close(Layer::ConfirmFullAccess);
+                                this.restore_focus(window, cx);
+                                cx.notify();
                             })),
                     ),
             );
+        }
+        // A conversation that cannot be written to says why in place of
+        // the box, so nothing looks typed into and refused.
+        if let Some(why) = self.read_only() {
+            return div()
+                .v_flex()
+                .flex_shrink_0()
+                .pb_4()
+                .child(surfaces::column_box(
+                    area.child(self.read_only_card(&why, cx)),
+                ));
         }
         // The text, the chips and the `+` icon start where an answer's
         // text does: the box is wider than the text by its own padding
@@ -3020,8 +3099,11 @@ impl Workspace {
             "shield",
             tr("Full access"),
             None,
-            Some(options.full_access),
-            true,
+            Some(
+                self.session_permission()
+                    .is_some_and(|permission| permission.enabled),
+            ),
+            self.session_permission().is_some() && !self.session_permission_busy(),
             |this, window, cx| this.toggle_full_access(window, cx),
             cx,
         ));
@@ -3093,6 +3175,17 @@ impl Workspace {
                     .text_sm()
                     .child(compose::read_only_reason(why, &parent_title)),
             )
+            .children(self.session_permission().map(|permission| {
+                Button::new("subagent-full-permission")
+                    .icon(glyph("shield"))
+                    .label(tr("Full access"))
+                    .selected(permission.enabled)
+                    .disabled(self.session_permission_busy())
+                    .small()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_full_access(window, cx)),
+                    )
+            }))
             .children(action)
     }
 
@@ -3180,6 +3273,42 @@ impl Workspace {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notice = None;
+                        cx.notify();
+                    })),
+                ),
+            ));
+        }
+        if let Some(notice) = &self.run_notice {
+            let (state, tone) = present::run_state(&notice.status, None);
+            let run = notice.run.clone();
+            content = content.child(surfaces::above_transcript(
+                surfaces::status_bar(
+                    "run-completion-notice",
+                    crate::run_cards::status_icon(&notice.status),
+                    super::tone_color(tone, cx),
+                    format!("{} · {state}", notice.text),
+                    cx,
+                )
+                .child(
+                    Button::new("run-completion-open")
+                        .label(tr("Show in Runs"))
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.expanded_run = Some(run.clone());
+                            this.show_panel_tab(PanelTab::Runs, window, cx);
+                        })),
+                )
+                .child(
+                    surfaces::icon_action(
+                        "run-completion-dismiss",
+                        "close",
+                        tr("Dismiss"),
+                        surfaces::IconTone::Faded,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run_notice = None;
                         cx.notify();
                     })),
                 ),
@@ -3303,6 +3432,16 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .pr(margin)
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.button == MouseButton::Right
+                        && !this.selection_popup.enabled
+                        && this.selected_passage.is_some()
+                    {
+                        this.layers.open(Layer::TranscriptSelectionActions);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .child(
                     // Every row keeps the reading column, centred in what the
                     // sidebar and the side panel leave.
@@ -3325,6 +3464,8 @@ impl Workspace {
             self.render_stream_recovery(cx)
                 .map(IntoElement::into_any_element),
             self.render_context_recovery(cx)
+                .map(IntoElement::into_any_element),
+            self.render_idle_compaction(cx)
                 .map(IntoElement::into_any_element),
             self.render_approvals(cx).map(IntoElement::into_any_element),
             self.render_review_banner(cx)

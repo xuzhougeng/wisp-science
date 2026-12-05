@@ -25,6 +25,118 @@ use crate::{
 };
 
 impl Workspace {
+    pub(super) fn stored_run(&self, id: &str) -> Option<&wisp_dto::RunRecord> {
+        self.state
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.run_cards.iter().find(|run| run.id == id))
+            .or_else(|| self.run_details.record(id))
+    }
+
+    fn run_detail_open(&self, id: &str) -> bool {
+        self.run_card_rows.iter().any(|(index, (run, _))| {
+            run == id
+                && self
+                    .rows
+                    .get(*index)
+                    .is_some_and(|row| self.open_tools.contains(&present::tool_key(row, *index)))
+        })
+    }
+
+    fn needs_run_detail(&self, id: &str) -> bool {
+        !self
+            .state
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.run_cards.iter().any(|run| run.id == id))
+    }
+
+    /// A fresh snapshot can evict a card which is already open from its recent
+    /// window; older history pages can also restore expanded rows.
+    pub(super) fn load_open_run_details(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self
+            .run_card_rows
+            .values()
+            .map(|(id, _)| id)
+            .filter(|id| self.run_detail_open(id) && self.needs_run_detail(id))
+            .cloned()
+            .collect();
+        for id in ids {
+            self.load_run_detail(id, false, cx);
+        }
+    }
+
+    /// Fetch only an opened historical card. Active records keep refreshing
+    /// while open, even when the conversation itself has stopped polling.
+    pub(super) fn load_run_detail(&mut self, id: String, refresh: bool, cx: &mut Context<Self>) {
+        if !self.needs_run_detail(&id) {
+            return;
+        }
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        let Some(mut ticket) = self.run_details.begin(&id, refresh) else {
+            return;
+        };
+        let mut reply = self
+            .backend
+            .conversation_run(project.clone(), session.clone(), id.clone());
+        self.place_run_cards();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let result = receive(reply).await;
+                let again = this
+                    .update(cx, |this, cx| {
+                        if !this.state.current(&selection)
+                            || !this.run_details.finish(&id, ticket, result)
+                        {
+                            return false;
+                        }
+                        this.place_run_cards();
+                        cx.notify();
+                        this.run_details.refreshable(&id) && this.run_detail_open(&id)
+                    })
+                    .unwrap_or(false);
+                if !again {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let next = this
+                    .update(cx, |this, cx| {
+                        if !this.state.current(&selection)
+                            || !this.run_detail_open(&id)
+                            || !this.needs_run_detail(&id)
+                        {
+                            return None;
+                        }
+                        let ticket = this.run_details.refresh(&id, ticket)?;
+                        this.place_run_cards();
+                        cx.notify();
+                        Some((
+                            ticket,
+                            this.backend.conversation_run(
+                                project.clone(),
+                                session.clone(),
+                                id.clone(),
+                            ),
+                        ))
+                    })
+                    .ok()
+                    .flatten();
+                let Some((next_ticket, next_reply)) = next else {
+                    break;
+                };
+                ticket = next_ticket;
+                reply = next_reply;
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn run_evidence_button(
         &self,
         id: impl Into<ElementId>,
@@ -49,18 +161,23 @@ impl Workspace {
             .map(|snapshot| snapshot.run_cards.as_slice())
             .unwrap_or_default();
         let running = self.state.snapshot.as_ref().is_some_and(|s| s.running);
-        let placed: std::collections::HashMap<usize, (String, u64)> =
-            run_cards::placed(&self.rows, runs, running)
-                .into_iter()
-                .map(|(index, id)| {
-                    let record = runs.iter().find(|run| run.id == id);
-                    let backgrounded = record.is_some_and(|run| {
-                        run_cards::backgrounded(run, self.backgrounded_runs.contains(&id))
-                    });
-                    let shape = run_cards::shape(record, backgrounded);
-                    (index, (id, shape))
-                })
-                .collect();
+        self.run_details.forget_recent(runs);
+        let placed: std::collections::HashMap<usize, (String, u64)> = run_cards::placed(
+            &self.rows,
+            runs.iter().chain(self.run_details.records()),
+            running,
+        )
+        .into_iter()
+        .map(|(index, id)| {
+            let record = self.stored_run(&id);
+            let backgrounded = record.is_some_and(|run| {
+                run_cards::backgrounded(run, self.backgrounded_runs.contains(&id))
+            });
+            let shape = run_cards::shape(record, backgrounded, self.run_environments.contains(&id));
+            let shape = self.run_details.shape(&id, shape);
+            (index, (id, shape))
+        })
+        .collect();
         // Runs no row names: a card of their own, by when they were made.
         let mut own: std::collections::HashMap<usize, Vec<(run_cards::Anchor, String, u64)>> =
             std::collections::HashMap::new();
@@ -75,7 +192,7 @@ impl Workspace {
             let backgrounded = record.is_some_and(|run| {
                 run_cards::backgrounded(run, self.backgrounded_runs.contains(&id))
             });
-            let shape = run_cards::shape(record, backgrounded);
+            let shape = run_cards::shape(record, backgrounded, self.run_environments.contains(&id));
             own.entry(anchor.row())
                 .or_default()
                 .push((anchor, id, shape));
@@ -215,11 +332,7 @@ impl Workspace {
         // What tells this card's controls apart from those of another.
         let key = index.map_or_else(|| format!("own-{id}"), |index| index.to_string());
         let muted = cx.theme().muted_foreground;
-        let record = self
-            .state
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.run_cards.iter().find(|run| run.id == id));
+        let record = self.stored_run(id);
         // The state the row was saved with, when the record is not there.
         let status = record.map(|run| run.status.clone()).or_else(|| {
             self.rows
@@ -348,6 +461,40 @@ impl Workspace {
             .gap_1()
             .when(!under_row, |card| card.px_3().pb_2())
             .child(head);
+        if open {
+            if self.run_details.pending(id) && record.is_none() {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(tr("Loading run details…")),
+                );
+            } else if let Some(error) = self.run_details.error(id) {
+                let wanted = id.to_owned();
+                card = card.child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(error.to_owned()),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("run-detail-retry-{key}")))
+                                .label(tr("Retry"))
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.load_run_detail(wanted.clone(), true, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        }
         let Some(run) = record else {
             return card.into_any_element();
         };
@@ -388,6 +535,11 @@ impl Workspace {
             );
         }
         if open {
+            if let Some(environment) =
+                self.render_run_environment(run, &format!("card-{key}"), window, cx)
+            {
+                card = card.child(environment);
+            }
             if let Some(workdir) = &run.remote_workdir {
                 card = card.child(
                     div()
@@ -416,6 +568,53 @@ impl Workspace {
             );
         }
         card.into_any_element()
+    }
+
+    /// The captured environment is read-only and shared by the transcript and
+    /// Runs panel. Expanding it must also invalidate the virtual transcript row.
+    pub(super) fn render_run_environment(
+        &self,
+        run: &wisp_dto::RunRecord,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let body = run_cards::environment(run)?;
+        let open = self.run_environments.contains(&run.id);
+        let wanted = run.id.clone();
+        let mut section = div().v_flex().gap_1().child(
+            div().h_flex().child(
+                Button::new(SharedString::from(format!("run-env-toggle-{key}")))
+                    .label(tr("Environment snapshot"))
+                    .icon(super::shell::glyph(if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    }))
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if !this.run_environments.remove(&wanted) {
+                            this.run_environments.insert(wanted.clone());
+                        }
+                        this.place_run_cards();
+                        cx.notify();
+                    })),
+            ),
+        );
+        if open {
+            section = section.child(
+                surfaces::markdown(
+                    SharedString::from(format!("run-env-body-{key}")),
+                    body,
+                    window,
+                    cx,
+                )
+                .selectable(true),
+            );
+        }
+        Some(section)
     }
 
     /// Ends a turn's wait on `run` without touching the run; the card says

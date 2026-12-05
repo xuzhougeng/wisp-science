@@ -1,12 +1,17 @@
-//! A conversation as one HTML page to pass on: your messages and its
-//! answers, styled with the WebView's share stylesheet, readable in any
-//! browser without Wisp. Answers are Markdown made safe: raw HTML is shown
-//! as text and links that could run code are dropped.
+//! Selected conversation snapshots as native PNG/ZIP or self-contained HTML.
+//! Prepared figures and static HTML reuse shared Rust services; the saved page
+//! retains the legacy share stylesheet without running a WebView in the app.
 use crate::i18n::tr;
 use std::sync::Arc;
+use wisp_dto::native_conversations::PreparedShare;
 use wisp_dto::native_conversations::ShareRow;
 use wisp_dto::share_redaction::redact_text;
+mod assets;
+#[cfg(test)]
+mod content_tests;
+mod html_export;
 mod image_export;
+mod markup;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -15,12 +20,64 @@ pub enum Format {
     Pages,
 }
 
+/// A checked PNG width. Invalid input uses the same default as the legacy
+/// share dialog; valid integers are clamped before any shaping/allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageWidth(u32);
+
+impl Default for ImageWidth {
+    fn default() -> Self {
+        Self(840)
+    }
+}
+
+impl ImageWidth {
+    pub fn parse(raw: &str) -> Self {
+        Self(raw.trim().parse::<u32>().unwrap_or(840).clamp(320, 2400))
+    }
+
+    pub fn pixels(self) -> u32 {
+        self.0
+    }
+}
+
 impl Format {
-    pub fn encode(self, title: &str, rows: &[ShareRow], dark: bool) -> Result<Vec<u8>, String> {
+    pub fn encode_prepared(
+        self,
+        title: &str,
+        share: &PreparedShare,
+        dark: bool,
+        width: ImageWidth,
+    ) -> Result<Vec<u8>, String> {
+        if share.rows.is_empty() {
+            return Err(tr("This conversation has nothing to share yet.").into());
+        }
+        let rows = export_rows(share);
+        match self {
+            Self::Html => html_with_images(title, &rows, dark, Some(share)).map(String::into_bytes),
+            Self::Png | Self::Pages => image_export::png_with_images(
+                title,
+                &rows,
+                dark,
+                matches!(self, Self::Pages),
+                width,
+                Some(share),
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn encode(
+        self,
+        title: &str,
+        rows: &[ShareRow],
+        dark: bool,
+        width: ImageWidth,
+    ) -> Result<Vec<u8>, String> {
         match self {
             Self::Html => html(title, rows, dark).map(String::into_bytes),
             Self::Png | Self::Pages => {
-                image_export::png(title, rows, dark, matches!(self, Self::Pages))
+                image_export::png(title, rows, dark, matches!(self, Self::Pages), width)
             }
         }
     }
@@ -34,6 +91,17 @@ const LIMIT: usize = 16 * 1024 * 1024;
 /// The dark palette the WebView puts over the stylesheet.
 const DARK: &str = ":root{color-scheme:dark;--bg-app:#191817;--bg-elev:#242220;--bg-sunken:#201e1c;--text:#e9e6df;--text-muted:#b2aea3;--text-faint:#979287;--border:#38342f}";
 
+/// Preparation notices travel with the saved snapshot, separately attributed
+/// from user/assistant messages and the model's selected thinking text.
+fn export_rows(share: &PreparedShare) -> Vec<ShareRow> {
+    let mut rows = share.rows.clone();
+    rows.extend(share.notices.iter().map(|text| ShareRow {
+        role: "export_notice".into(),
+        text: crate::i18n::host(text),
+    }));
+    rows
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -41,19 +109,22 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// An answer's Markdown as HTML. With GitHub's extensions and nothing
-/// dangerous allowed; if it cannot be read, it is shown as it was written.
-fn answer(text: &str) -> String {
-    markdown::to_html_with_options(text, &markdown::Options::gfm())
-        .unwrap_or_else(|_| format!("<pre>{}</pre>", escape(text)))
+/// The page, in the window's language and light or dark as the window is.
+#[cfg(test)]
+pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String> {
+    html_with_images(title, rows, dark, None)
 }
 
-/// The page, in the window's language and light or dark as the window is.
-pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String> {
+fn html_with_images(
+    title: &str,
+    rows: &[ShareRow],
+    dark: bool,
+    images: Option<&PreparedShare>,
+) -> Result<String, String> {
     if rows.is_empty() {
         return Err(tr("This conversation has nothing to share yet.").into());
     }
-    if rows.iter().map(|row| row.text.len()).sum::<usize>() > LIMIT {
+    if title.len() + rows.iter().map(|row| row.text.len()).sum::<usize>() > LIMIT {
         return Err(tr("This conversation is too long to share as one page.").into());
     }
     let title = match title.trim() {
@@ -67,12 +138,14 @@ pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String
     let mut page = format!(
         "<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{}</title><style>{STYLE}{}</style></head><body><main class=\"share-page\">\
+         <title>{}</title><style>{STYLE}{}{}</style></head><body><main class=\"share-page\">\
          <header class=\"share-head\"><h1>{}</h1></header><div class=\"thread\">",
         escape(title),
         if dark { DARK } else { "" },
+        html_export::STYLE,
         escape(title),
     );
+    let mut renderer = html_export::Renderer::with_images(dark, images);
     for row in rows {
         let (class, label, body) = match row.role.as_str() {
             "user" => (
@@ -88,7 +161,7 @@ pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String
                 "Wisp Science",
                 format!(
                     "<div class=\"assistant-wrap\"><div class=\"body md\">{}</div></div>",
-                    answer(&row.text)
+                    renderer.answer(&row.text)?
                 ),
             ),
             "reasoning" => (
@@ -96,8 +169,16 @@ pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String
                 tr("Thinking"),
                 format!("<div class=\"body\">{}</div>", escape(&row.text)),
             ),
+            "export_notice" => (
+                "export-notice",
+                tr("Export notes"),
+                format!("<div class=\"body\">{}</div>", escape(&row.text)),
+            ),
             _ => continue,
         };
+        if page.len() + body.len() > LIMIT {
+            return Err(tr("This conversation is too long to share as one page.").into());
+        }
         page.push_str(&format!(
             "<article class=\"msg {class}\"><div class=\"role\">{}</div>{body}</article>",
             escape(label)
@@ -107,6 +188,9 @@ pub fn html(title: &str, rows: &[ShareRow], dark: bool) -> Result<String, String
         "</div><footer class=\"share-foot\">{}</footer></main></body></html>",
         escape(tr("Shared from Wisp Science"))
     ));
+    if page.len() > LIMIT {
+        return Err(tr("This conversation is too long to share as one page.").into());
+    }
     Ok(page)
 }
 
@@ -177,6 +261,7 @@ impl ShareChoice {
 #[derive(Clone, Debug)]
 pub struct Sharing {
     pub dialog_id: uuid::Uuid,
+    pub project: String,
     pub title: String,
     pub choice: ShareChoice,
     pub saving: bool,
@@ -187,6 +272,7 @@ pub struct Sharing {
 pub fn speaker(row: &ShareRow) -> &'static str {
     match row.role.as_str() {
         "reasoning" => tr("Thinking"),
+        "export_notice" => tr("Export notes"),
         "user" => tr("You"),
         _ => "Wisp Science",
     }
@@ -330,15 +416,116 @@ mod tests {
         let page = html(&title, &chosen, false).unwrap();
         assert!(page.contains("xxx xxx") && !page.contains("ALICE") && !page.contains("omitted"));
         assert_eq!(choice.rows()[0].text, "项目 ALICE");
-        let png = Format::Png.encode(&title, &chosen, false).unwrap();
+        let png = Format::Png
+            .encode(&title, &chosen, false, ImageWidth::default())
+            .unwrap();
         let (width, height) = crate::pdf_pages::png_size(&png).unwrap();
-        assert_eq!(width, 900);
+        assert_eq!(width, 840);
         assert!(height > 80);
         assert!(
             Format::Png
-                .encode("", &[row("user", &"data\n".repeat(600))], false)
+                .encode(
+                    "",
+                    &[row("user", &"data\n".repeat(600))],
+                    false,
+                    ImageWidth::default()
+                )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn share_image_width_uses_legacy_default_and_clamping() {
+        for raw in ["", " ", "abc", "-320", "840.5", "4294967296"] {
+            assert_eq!(ImageWidth::parse(raw), ImageWidth::default(), "{raw}");
+        }
+        for (raw, expected) in [
+            (" 320 ", 320),
+            ("0", 320),
+            ("319", 320),
+            ("1200", 1200),
+            ("2401", 2400),
+        ] {
+            assert_eq!(ImageWidth::parse(raw).pixels(), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn share_png_width_changes_pixels_and_reflows_text() {
+        let rows = [row(
+            "user",
+            &"Shared research results must remain readable. ".repeat(25),
+        )];
+        let dimensions: Vec<_> = ["320", "840", "2400"]
+            .into_iter()
+            .map(|width| {
+                let png = Format::Png
+                    .encode("研究记录", &rows, false, ImageWidth::parse(width))
+                    .unwrap();
+                crate::pdf_pages::png_size(&png).unwrap()
+            })
+            .collect();
+        assert_eq!(
+            dimensions.iter().map(|size| size.0).collect::<Vec<_>>(),
+            [320, 840, 2400]
+        );
+        assert!(dimensions[0].1 > dimensions[1].1 && dimensions[1].1 > dimensions[2].1);
+    }
+
+    #[test]
+    fn share_width_keeps_the_wide_image_allocation_bounded() {
+        // This fits the old height limit, but would exceed its pixel budget at
+        // 2400 px. Fail before allocating a larger surface or dropping the tail.
+        let rows = [row("user", &"results\n".repeat(200))];
+        assert!(
+            Format::Png
+                .encode("", &rows, false, ImageWidth::parse("2400"))
+                .is_err()
+        );
+        assert!(
+            Format::Png
+                .encode("", &rows, false, ImageWidth::default())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn share_width_does_not_change_html_or_redaction() {
+        let choice = ShareChoice::new(vec![row("assistant", "**ALICE** results")]);
+        let rows = choice.chosen(&["ALICE".into()]);
+        let narrow = Format::Html
+            .encode("xxx", &rows, false, ImageWidth::parse("320"))
+            .unwrap();
+        let wide = Format::Html
+            .encode("xxx", &rows, false, ImageWidth::parse("2400"))
+            .unwrap();
+        assert_eq!(narrow, wide);
+        assert!(
+            String::from_utf8(narrow)
+                .unwrap()
+                .contains("<strong>xxx</strong>")
+        );
+        assert_eq!(choice.rows()[0].text, "**ALICE** results");
+    }
+
+    #[test]
+    fn share_paged_png_respects_the_selected_width_on_every_page() {
+        use std::io::{Cursor, Read};
+        let rows = [row("user", &"研究结果\n".repeat(68))];
+        let bytes = Format::Pages
+            .encode("", &rows, false, ImageWidth::parse("320"))
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert!(archive.len() > 1);
+        for index in 0..archive.len() {
+            let mut bytes = Vec::new();
+            archive
+                .by_index(index)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert_eq!(crate::pdf_pages::png_size(&bytes).unwrap().0, 320);
+        }
     }
 
     #[test]
@@ -368,26 +555,25 @@ mod tests {
     fn paged_pngs_keep_the_last_line_and_do_not_split_glyphs() {
         use std::io::{Cursor, Read};
         let rows = [row("user", &"有一个结果\n".repeat(68))];
-        let bytes = Format::Pages.encode("研究记录", &rows, true).unwrap();
+        let bytes = Format::Pages
+            .encode("研究记录", &rows, true, ImageWidth::default())
+            .unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(zip.len(), 2);
-        for (index, name) in ["page-001.png", "page-002.png"].iter().enumerate() {
+        assert!(zip.len() > 1);
+        for index in 0..zip.len() {
+            let name = format!("page-{:03}.png", index + 1);
             let mut bytes = Vec::new();
-            zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+            zip.by_name(&name).unwrap().read_to_end(&mut bytes).unwrap();
             let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
             let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
             let info = reader.next_frame(&mut pixels).unwrap();
-            assert_eq!(info.width, 900);
-            if index == 0 {
-                assert_eq!(info.height, 48 * 32 + 80)
-            } else {
-                assert!(info.height < 48 * 32 + 80)
-            };
-            // Both pages contain ink inside top and bottom margins.
+            assert_eq!(info.width, 840);
+            assert_eq!(info.height, 1120);
+            // Every 3:4 page has content and uncut top/bottom margins.
             assert!(pixels.iter().any(|v| *v != 32));
-            assert!(pixels[..900 * 3 * 30].iter().all(|v| *v == 32));
+            assert!(pixels[..840 * 3 * 30].iter().all(|v| *v == 32));
             assert!(
-                pixels[pixels.len() - 900 * 3 * 30..]
+                pixels[pixels.len() - 840 * 3 * 30..]
                     .iter()
                     .all(|v| *v == 32)
             );

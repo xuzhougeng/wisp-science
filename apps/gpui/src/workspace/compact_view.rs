@@ -24,17 +24,111 @@ use crate::{
     backend::receive,
     compaction::{self, Kind, Recovery},
     compose::Chip,
-    i18n::tr,
+    i18n::{fill, tr},
     layers::Layer,
     slash,
 };
 
 impl Workspace {
-    /// Asks which kind of compaction to run in the open conversation.
-    pub(super) fn open_compact(&mut self, cx: &mut Context<Self>) {
-        if self.state.session.is_none() {
+    pub(super) fn compact_refusal(&self) -> Option<&'static str> {
+        let snapshot = self.state.snapshot.as_ref();
+        compaction::refusal(
+            snapshot.is_some_and(|snapshot| snapshot.running),
+            self.read_only().is_some(),
+            !self.options().acp_agent.is_empty()
+                || snapshot.is_some_and(|snapshot| snapshot.acp_agent_id.is_some()),
+        )
+    }
+    fn idle_compaction_eligible(&self) -> bool {
+        !self.pending
+            && !self.compacting
+            && self.read_only().is_none()
+            && self.options().acp_agent.is_empty()
+            && self.state.snapshot.as_ref().is_some_and(|snapshot| {
+                !snapshot.running && snapshot.acp_agent_id.is_none() && snapshot.error.is_none()
+            })
+    }
+
+    pub(super) fn check_idle_compaction(&mut self, cx: &mut Context<Self>) {
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        if !self
+            .idle_compact
+            .begin(&session, self.idle_compaction_eligible())
+        {
             return;
         }
+        let sequence = self
+            .state
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.sequence);
+        let reply = self.backend.idle_compaction_offer(project, session.clone());
+        cx.spawn(async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.state.current(&selection)
+                    || !this.idle_compaction_eligible()
+                    || this
+                        .state
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.sequence)
+                        != sequence
+                {
+                    return;
+                }
+                // A reminder failure does not interrupt opening the conversation.
+                if let Ok(hours) = result {
+                    this.idle_compact.receive(&session, hours);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn dismiss_idle_compaction(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.state.session {
+            self.idle_compact.dismiss(session);
+        }
+        cx.notify();
+    }
+
+    /// An inline offer, not an overlay: accepting opens the existing compact
+    /// dialog in the window's Escape stack, with semantic mode selected.
+    pub(super) fn render_idle_compaction(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let hours = self.idle_compact.visible(self.idle_compaction_eligible())?;
+        Some(surfaces::bar("idle-compaction", cx).v_flex().gap_2()
+            .child(div().text_sm().child(fill(tr("This conversation has been idle for at least {} hours. Summarize older turns before continuing?"), &[&hours])))
+            .child(div().h_flex().gap_2()
+                .child(Button::new("idle-compaction-accept").label(tr("Semantic compact")).icon(glyph("context-compact")).small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_compact(window, cx);
+                        this.compact_kind = Kind::Semantic;
+                    })))
+                .child(Button::new("idle-compaction-dismiss").label(tr("Not now")).small().ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_idle_compaction(cx)))))
+        )
+    }
+
+    /// Asks which kind of compaction to run in the open conversation.
+    pub(super) fn open_compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.session.is_none() || self.compacting {
+            return;
+        }
+        if let Some(reason) = self.compact_refusal() {
+            self.notice = Some(reason.to_owned());
+            cx.notify();
+            return;
+        }
+        self.dismiss_idle_compaction(cx);
+        self.compact_kind = Kind::Regular;
+        self.compact_instruction
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.layers.close(Layer::Palette);
         self.compact_error = None;
         // Asked for on its own, it only compacts.
@@ -46,11 +140,11 @@ impl Workspace {
     /// The WebView's Compact and continue: the compact dialog, set to
     /// semantic, and once that compaction is done the turn the model
     /// refused goes on. Cancelling the dialog cancels the going on.
-    fn compact_and_continue(&mut self, cx: &mut Context<Self>) {
+    fn compact_and_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.state.session.clone() else {
             return;
         };
-        self.open_compact(cx);
+        self.open_compact(window, cx);
         self.compact_kind = Kind::Semantic;
         self.compact_resume = Some(session);
     }
@@ -78,12 +172,23 @@ impl Workspace {
         if self.compacting {
             return;
         }
+        if let Some(reason) = self.compact_refusal() {
+            self.compact_error = Some(reason.to_owned());
+            cx.notify();
+            return;
+        }
         self.compacting = true;
         self.compact_error = None;
         self.notice = Some(tr("Compacting…").to_owned());
-        let reply = self
-            .backend
-            .compact_conversation(project, session, self.compact_kind.host());
+        let instruction = self.compact_instruction.read(cx).value().trim().to_owned();
+        let instruction =
+            (self.compact_kind == Kind::Semantic && !instruction.is_empty()).then_some(instruction);
+        let reply = self.backend.compact_conversation(
+            project,
+            session,
+            self.compact_kind.host(),
+            instruction,
+        );
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -432,10 +537,11 @@ impl Workspace {
                 .disabled(busy)
                 .tooltip(recovery.hint());
             let button = match recovery {
-                Recovery::CompactAndContinue => button
-                    .icon(glyph("context-compact"))
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.compact_and_continue(cx))),
+                Recovery::CompactAndContinue => {
+                    button.icon(glyph("context-compact")).primary().on_click(
+                        cx.listener(|this, _, window, cx| this.compact_and_continue(window, cx)),
+                    )
+                }
                 Recovery::NewConversation => button.icon(glyph("chat")).on_click(
                     cx.listener(|this, _, window, cx| this.continue_elsewhere(window, cx)),
                 ),
@@ -521,6 +627,22 @@ impl Workspace {
         card = card.child(div().text_xs().text_color(muted).child(tr(
             "The full transcript is archived first, and the latest compaction can be undone until the conversation goes on.",
         )));
+        if self.compact_kind == Kind::Semantic {
+            card = card
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(tr("Optional summarization instruction")),
+                )
+                .child(
+                    div().h(px(88.)).child(
+                        surfaces::input(&self.compact_instruction, cx)
+                            .h_full()
+                            .disabled(self.compacting),
+                    ),
+                );
+        }
         if self.compact_resume.is_some() {
             card = card.child(div().text_xs().text_color(muted).child(tr(
                 "Once it is compacted, the unfinished response goes on from what was saved, without running finished tools again.",
@@ -552,7 +674,9 @@ impl Workspace {
                 })
                 .small()
                 .primary()
-                .disabled(self.compacting || running || read_only)
+                .disabled(
+                    self.compacting || running || read_only || self.compact_refusal().is_some(),
+                )
                 .on_click(cx.listener(|this, _, window, cx| this.start_compaction(window, cx))),
         )
     }

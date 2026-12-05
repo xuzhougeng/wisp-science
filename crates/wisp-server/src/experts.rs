@@ -192,14 +192,46 @@ pub(crate) async fn list(store: &Store) -> Vec<Expert> {
 }
 
 pub(crate) async fn reader_profile(store: &Store) -> Result<String> {
+    one_shot_profile(store, "reader").await
+}
+
+pub(crate) async fn archive_profile(store: &Store) -> Result<String> {
+    one_shot_profile(store, "archivist").await
+}
+
+async fn one_shot_profile(store: &Store, id: &str) -> Result<String> {
     let rows = load(store).await?;
     Ok(rows
         .iter()
-        .find(|row| row.id == "reader")
+        .find(|row| row.id == id)
         .and_then(|row| row.rest.get(MODEL))
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
+        .trim()
         .to_owned())
+}
+
+pub(crate) async fn set_archive_profile(store: &Store, profile: &str) -> Result<()> {
+    let mut rows = load(store).await?;
+    let row = match rows.iter().position(|row| row.id == "archivist") {
+        Some(index) => &mut rows[index],
+        None if profile.is_empty() => return Ok(()),
+        None => {
+            rows.push(Row {
+                id: "archivist".into(),
+                name: "Archivist".into(),
+                builtin: true,
+                description: "Drafts research archives: findings, rejected alternatives and assembled scripts for review.".into(),
+                instructions: crate::research_archive::SYSTEM.into(),
+                rest: serde_json::from_value(
+                    serde_json::json!({"icon":"archive","color":"clay","skills":[],"connectors":[]}),
+                )?,
+            });
+            rows.last_mut().unwrap()
+        }
+    };
+    row.rest.insert(MODEL.into(), profile.into());
+    save(store, &rows).await
 }
 
 pub(crate) async fn set_reader_profile(store: &Store, profile: &str) -> Result<()> {

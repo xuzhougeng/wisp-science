@@ -148,6 +148,10 @@ pub trait Output: Send + Sync {
     fn confirm_async<'a>(&'a self, message: &'a str) -> OutputFuture<'a, bool> {
         Box::pin(async move { self.confirm(message) })
     }
+    /// A user choice that a host's general permission switch cannot answer.
+    fn confirm_explicit_async<'a>(&'a self, message: &'a str) -> OutputFuture<'a, bool> {
+        self.confirm_async(message)
+    }
     /// Async variant carrying rejection feedback.
     fn confirm_decision_async<'a>(
         &'a self,
@@ -304,6 +308,15 @@ pub struct ToolEnvAdapter<'a> {
 }
 
 impl<'a> ToolEnvAdapter<'a> {
+    async fn cancelled(&self) {
+        let Some(cancel) = self.cancel else {
+            return std::future::pending().await;
+        };
+        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
     pub fn new(root: std::path::PathBuf, out: &'a dyn Output) -> Self {
         Self {
             root,
@@ -376,10 +389,27 @@ impl<'a> wisp_tools::ToolEnv for ToolEnvAdapter<'a> {
         self.out.project_id()
     }
     async fn confirm(&self, message: &str) -> bool {
-        self.out.confirm_async(message).await
+        tokio::select! {
+            biased;
+            () = self.cancelled() => false,
+            approved = self.out.confirm_async(message) => approved,
+        }
+    }
+    async fn confirm_explicit(&self, message: &str) -> bool {
+        tokio::select! {
+            biased;
+            () = self.cancelled() => false,
+            approved = self.out.confirm_explicit_async(message) => approved,
+        }
     }
     async fn confirm_decision(&self, message: &str) -> wisp_tools::ConfirmDecision {
-        self.out.confirm_decision_async(message).await
+        tokio::select! {
+            biased;
+            () = self.cancelled() => wisp_tools::ConfirmDecision::Denied {
+                feedback: Some("Turn stopped".into()),
+            },
+            decision = self.out.confirm_decision_async(message) => decision,
+        }
     }
     async fn approval_mode(&self, tool: &str) -> wisp_tools::Approval {
         let mode = self.out.approval_mode(tool);
@@ -634,6 +664,38 @@ mod tests {
             !output.sync_called.load(Ordering::SeqCst),
             "the adapter must not fall back to the runtime-blocking sync hook"
         );
+    }
+
+    #[tokio::test]
+    async fn tool_env_cancels_pending_confirmation_and_refuses_late_approval() {
+        use wisp_tools::ToolEnv;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let output = AsyncConfirmOutput {
+            receiver: Mutex::new(Some(receiver)),
+            sync_called: AtomicBool::new(false),
+        };
+        let cancel = AtomicBool::new(false);
+        let env = ToolEnvAdapter::with_cancel(".".into(), &output, &cancel);
+        let decision = env.confirm_decision("Start batch?");
+        tokio::pin!(decision);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut decision)
+                .await
+                .is_err()
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), decision)
+                .await
+                .unwrap(),
+            wisp_tools::ConfirmDecision::Denied {
+                feedback: Some("Turn stopped".into())
+            }
+        );
+        assert!(sender.is_closed());
+        let env = ToolEnvAdapter::with_cancel(".".into(), &NullOutput, &cancel);
+        assert!(!env.confirm("Already approved?").await);
+        assert!(!env.confirm_decision("Already approved?").await.approved());
     }
 
     #[test]

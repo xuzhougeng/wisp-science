@@ -1,0 +1,21 @@
+Hydrogen bond display options
+Wisp                3D
+Default, HBOND1 and HBOND2 do not contribute covalent valence.
+  0  0  0  0  0  0  0  0  0  0999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 6 3 0 0 0
+M  V30 BEGIN ATOM
+M  V30 10 N -2 2 0 0
+M  V30 20 O 2 2 1 0
+M  V30 30 N -2 0 0 0
+M  V30 40 O 2 0 1 0
+M  V30 50 N -2 -2 0 0
+M  V30 60 O 2 -2 1 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 11 10 10 20
+M  V30 22 10 30 40 DISP=HBOND1
+M  V30 33 10 50 60 DISP=HBOND2
+M  V30 END BOND
+M  V30 END CTAB
+M  END

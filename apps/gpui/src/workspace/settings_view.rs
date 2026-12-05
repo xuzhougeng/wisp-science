@@ -82,6 +82,26 @@ impl SettingsForm {
         }
     }
 
+    pub(super) fn word_fields(&self, window: &mut Window, cx: &mut Context<Workspace>) {
+        for (field, hint) in [
+            (&self.name, tr("Shown in lists; defaults to the model ID")),
+            (&self.model, tr("Model ID, for example gpt-4o")),
+            (&self.context, tr("From the model catalog")),
+            (&self.output, tr("From the model catalog")),
+            (&self.effort, tr("Provider default")),
+            (&self.route, tr("Follows the Network page")),
+            (
+                &self.key,
+                settings::key_placeholder(
+                    self.profile().is_some_and(|profile| profile.has_api_key),
+                ),
+            ),
+        ] {
+            // Placeholder updates leave typed values, selections and focus alone.
+            field.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
+    }
+
     /// Whether new turns have a model to run on.
     pub(super) fn configured(&self) -> bool {
         self.current.as_ref().is_none_or(settings::has_model)
@@ -921,6 +941,7 @@ impl Workspace {
                 .child(self.render_model_form(cx))
                 .child(self.render_subscriptions(cx)),
             Section::General => self.render_general_settings(cx),
+            Section::Media => self.render_media_settings(cx),
             Section::Conversation => self.render_conversation_settings(cx),
             Section::Skills => self.render_skill_settings(cx),
             Section::Connections => self.render_connection_settings(cx),

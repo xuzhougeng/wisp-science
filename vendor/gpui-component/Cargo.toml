@@ -113,6 +113,24 @@ features = ["proposed"]
 [dependencies.markdown]
 version = "1.0.0"
 
+# Wisp's native math renderer. Embedded outlined fonts; no browser or TeX process.
+[dependencies.ratex-parser]
+version = "=0.1.16"
+
+[dependencies.ratex-layout]
+version = "=0.1.16"
+
+[dependencies.ratex-types]
+version = "=0.1.16"
+
+[dependencies.ratex-svg]
+version = "=0.1.16"
+default-features = false
+features = ["embed-fonts"]
+
+[dependencies.unicode-linebreak]
+version = "0.1.5"
+
 [dependencies.markup5ever_rcdom]
 version = "0.3.0"
 

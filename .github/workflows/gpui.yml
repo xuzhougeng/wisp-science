@@ -27,6 +27,8 @@ jobs:
         os: [macos-latest, windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
+      - name: Exercise authorized update transactions with fake native commands
+        run: python -X utf8 scripts/test_gpui_authorized_install.py -v
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:

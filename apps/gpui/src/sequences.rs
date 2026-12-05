@@ -63,25 +63,37 @@ pub fn is_fasta_file(path: &str) -> bool {
     )
 }
 
+/// Never present a cut source file as a complete sequence/alignment.
+pub fn preview(path: &str, text: &str, truncated: bool) -> Option<Alignment> {
+    (!truncated).then(|| parse(path, text)).flatten()
+}
+
 /// The sequences of an alignment or FASTA file, or `None` when the text
 /// is not one.
 pub fn parse(path: &str, text: &str) -> Option<Alignment> {
     if !is_alignment_file(path) && !is_fasta_file(path) {
         return None;
     }
-    let first = text.lines().find(|line| !line.trim().is_empty())?.trim();
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with(';'))?;
     let records = if first.starts_with('>') {
-        fasta(text)
+        fasta(text)?
     } else if first.starts_with("# STOCKHOLM") {
-        blocks(text, |line| line.starts_with('#') || line.starts_with("//"))
+        blocks(text, |line| line.starts_with('#'))?
     } else if first.to_ascii_uppercase().starts_with("CLUSTAL") || first.starts_with("MUSCLE") {
         blocks(text, |line| {
             line.to_ascii_uppercase().starts_with("CLUSTAL") || line.starts_with("MUSCLE")
-        })
+        })?
     } else {
         return None;
     };
-    if records.is_empty() {
+    if records.is_empty()
+        || records
+            .iter()
+            .any(|(name, row)| name.is_empty() || row.is_empty())
+    {
         return None;
     }
     let total_rows = records.len();
@@ -105,44 +117,157 @@ pub fn parse(path: &str, text: &str) -> Option<Alignment> {
     })
 }
 
-/// `>name description` records with their sequence lines joined; anything
-/// but residue letters, gaps and stops is dropped.
-fn fasta(text: &str) -> Vec<(String, String)> {
+/// All grid coordinates are byte indices into ASCII residues. Invalid symbols
+/// stay available in the source input rather than being silently removed.
+fn residue(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, '-' | '.' | '*' | '?')
+}
+
+fn fasta(text: &str) -> Option<Vec<(String, String)>> {
     let mut records: Vec<(String, String)> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
         if let Some(header) = line.strip_prefix('>') {
             let name = header.split_whitespace().next().unwrap_or_default();
             records.push((name.to_owned(), String::new()));
-        } else if let Some((_, row)) = records.last_mut() {
-            row.extend(
-                line.chars()
-                    .filter(|c| c.is_ascii_alphabetic() || matches!(c, '-' | '.' | '*')),
-            );
+        } else {
+            let (_, row) = records.last_mut()?;
+            for ch in line.chars().filter(|c| !c.is_whitespace()) {
+                if !residue(ch) {
+                    return None;
+                }
+                row.push(ch);
+            }
         }
     }
-    records
+    Some(records)
 }
 
-/// Interleaved `name residues` lines, in blocks; a name seen again carries
-/// on its row. `skip` marks header and annotation lines; a line that starts
-/// with a space is a consensus line.
-fn blocks(text: &str, skip: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+/// Interleaved blocks retain their row order. An indented data row is valid;
+/// consensus-only lines and Stockholm annotations do not become residues.
+fn blocks(text: &str, skip: impl Fn(&str) -> bool) -> Option<Vec<(String, String)>> {
     let mut records: Vec<(String, String)> = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() || line.starts_with(char::is_whitespace) || skip(line) {
+    let mut indices = std::collections::HashMap::<&str, usize>::new();
+    let mut ended = false;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if ended {
+            return None;
+        }
+        if line == "//" {
+            ended = true;
+            continue;
+        }
+        if skip(line)
+            || line
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '*' | ':' | '.'))
+        {
             continue;
         }
         let mut parts = line.split_whitespace();
-        let (Some(name), Some(residues)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        match records.iter_mut().find(|(kept, _)| kept == name) {
-            Some((_, row)) => row.push_str(residues),
-            None => records.push((name.to_owned(), residues.to_owned())),
+        let (name, residues) = (parts.next()?, parts.next()?);
+        if !residues.chars().all(residue)
+            || parts
+                .next()
+                .is_some_and(|n| !n.bytes().all(|c| c.is_ascii_digit()))
+            || parts.next().is_some()
+        {
+            return None;
+        }
+        if let Some(&index) = indices.get(name) {
+            records[index].1.push_str(residues);
+        } else {
+            indices.insert(name, records.len());
+            records.push((name.to_owned(), residues.to_owned()));
         }
     }
-    records
+    Some(records)
+}
+
+/// A rectangle of alignment columns, including gap characters. These are not
+/// ungapped biological residue numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub row: usize,
+    pub column: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: Cell,
+    pub head: Cell,
+}
+impl Selection {
+    pub fn rows(self) -> Range<usize> {
+        self.anchor.row.min(self.head.row)..self.anchor.row.max(self.head.row).saturating_add(1)
+    }
+    pub fn columns(self) -> Range<usize> {
+        self.anchor.column.min(self.head.column)
+            ..self.anchor.column.max(self.head.column).saturating_add(1)
+    }
+    pub fn contains(self, cell: Cell) -> bool {
+        self.rows().contains(&cell.row) && self.columns().contains(&cell.column)
+    }
+    pub fn all(read: &Alignment) -> Option<Self> {
+        Some(Self {
+            anchor: Cell { row: 0, column: 0 },
+            head: Cell {
+                row: read.rows.len().checked_sub(1)?,
+                column: read.rows.iter().map(String::len).max()?.checked_sub(1)?,
+            },
+        })
+    }
+    pub fn clamped(cell: Cell, read: &Alignment) -> Option<Cell> {
+        let all = Self::all(read)?;
+        Some(Cell {
+            row: cell.row.min(all.head.row),
+            column: cell.column.min(all.head.column),
+        })
+    }
+    pub fn fasta(self, read: &Alignment) -> String {
+        let columns = self.columns();
+        let mut out = String::new();
+        for index in self.rows().start..self.rows().end.min(read.rows.len()) {
+            let row = &read.rows[index];
+            let Some(part) = row.get(columns.start.min(row.len())..columns.end.min(row.len()))
+            else {
+                continue;
+            };
+            // A short, unaligned FASTA record has no residues in this range.
+            if part.is_empty() {
+                continue;
+            }
+            let Some(name) = read.names.get(index) else {
+                continue;
+            };
+            out.push('>');
+            out.push_str(name);
+            out.push('\n');
+            out.push_str(part);
+            out.push('\n');
+        }
+        out
+    }
+    pub fn evidence(self, read: &Alignment) -> String {
+        let text = self.fasta(read);
+        if text.is_empty() {
+            return text;
+        }
+        let columns = self.columns();
+        let rows = self.rows();
+        format!(
+            "{} · {}:\n{text}",
+            fill(
+                tr("Alignment columns {}–{}"),
+                &[&columns.start.saturating_add(1), &columns.end]
+            ),
+            fill(
+                tr("Sequence rows {}–{}"),
+                &[&rows.start.saturating_add(1), &rows.end]
+            )
+        )
+    }
 }
 
 /// Whether the rows read as DNA or RNA: nearly all their letters are
@@ -184,20 +309,6 @@ pub fn classify(residue: char, nucleic: bool) -> Residue {
         'C' => Residue::Cysteine,
         _ => Residue::Other,
     }
-}
-
-/// A row as runs of one kind of residue, for colouring.
-pub fn runs(row: &str, nucleic: bool) -> Vec<(Range<usize>, Residue)> {
-    let mut runs: Vec<(Range<usize>, Residue)> = Vec::new();
-    for (at, residue) in row.char_indices() {
-        let kind = classify(residue, nucleic);
-        let end = at + residue.len_utf8();
-        match runs.last_mut() {
-            Some((range, last)) if *last == kind && range.end == at => range.end = end,
-            _ => runs.push((at..end, kind)),
-        }
-    }
-    runs
 }
 
 /// The line over the grid: what was read, and what of it is shown.
@@ -269,20 +380,123 @@ mod tests {
     }
 
     #[test]
-    fn residues_are_coloured_by_kind_in_runs() {
+    fn residues_are_coloured_by_kind() {
         assert_eq!(classify('-', false), Residue::Gap);
         assert_eq!(classify('k', false), Residue::Positive);
         assert_eq!(classify('W', false), Residue::Aromatic);
         assert_eq!(classify('C', false), Residue::Cysteine);
         assert_eq!(classify('C', true), Residue::Cytosine);
         assert_eq!(classify('U', true), Residue::Thymine);
+    }
+
+    #[test]
+    fn invalid_residues_fall_back_without_dropping_or_splitting_unicode() {
+        for (path, text) in [
+            ("reads.fa", ">one\nAC中GT".to_owned()),
+            ("reads.fa", ">one\nAC1GT".to_owned()),
+            ("reads.fa", ">\nACGT".to_owned()),
+            ("reads.fa", ">empty".to_owned()),
+            (
+                "reads.aln",
+                format!("CLUSTAL\none {}中", "A".repeat(MAX_COLUMNS - 1)),
+            ),
+            (
+                "reads.sto",
+                "# STOCKHOLM 1.0\none ACGT\n//\n# STOCKHOLM 1.0\ntwo AAAA\n//".into(),
+            ),
+        ] {
+            assert!(parse(path, &text).is_none(), "{path}");
+        }
+        let read = parse("reads.fa", "; annotation before header\n>中文 description\nAC? -.*\n; comment is not a sequence\nGT").unwrap();
+        assert_eq!(read.names, ["中文"]);
+        assert_eq!(read.rows, ["AC?-.*GT"]);
+        let read = parse(
+            "reads.aln",
+            "CLUSTAL W\n  first AC-G 4\n  second ACGG 4\n         ** *\n",
+        )
+        .unwrap();
+        assert_eq!(read.rows, ["AC-G", "ACGG"]);
+    }
+
+    #[test]
+    fn rectangle_copy_preserves_gaps_case_and_unicode_names_in_both_directions() {
+        let read = parse("reads.fa", ">中文😀\naC-GT*\n>second\nAC?gt.\n>short\nAC\n").unwrap();
+        let selection = Selection {
+            anchor: Cell { row: 0, column: 2 },
+            head: Cell { row: 2, column: 4 },
+        };
+        let reverse = Selection {
+            anchor: selection.head,
+            head: selection.anchor,
+        };
+        for selected in [selection, reverse] {
+            assert_eq!(selected.rows(), 0..3);
+            assert_eq!(selected.columns(), 2..5);
+            assert_eq!(selected.fasta(&read), ">中文😀\n-GT\n>second\n?gt\n");
+            assert_eq!(
+                selected.evidence(&read),
+                "Alignment columns 3–5 · Sequence rows 1–3:\n>中文😀\n-GT\n>second\n?gt\n"
+            );
+            assert!(selected.contains(Cell { row: 1, column: 3 }));
+            assert!(!selected.contains(Cell { row: 1, column: 1 }));
+        }
+        let blank = Selection {
+            anchor: Cell { row: 2, column: 3 },
+            head: Cell { row: 2, column: 5 },
+        };
+        assert!(blank.fasta(&read).is_empty());
+        assert!(blank.evidence(&read).is_empty());
+    }
+
+    #[test]
+    fn selection_crosses_column_pages_and_clamps_to_the_loaded_preview() {
+        let read = parse(
+            "reads.fa",
+            &format!(">one\n{}\n>two\n{}\n", "ACGT".repeat(2000), "N".repeat(120)),
+        )
+        .unwrap();
+        let selected = Selection {
+            anchor: Cell { row: 0, column: 98 },
+            head: Cell {
+                row: 1,
+                column: 102,
+            },
+        };
+        assert_eq!(selected.fasta(&read), ">one\nGTACG\n>two\nNNNNN\n");
+        let all = Selection::all(&read).unwrap();
+        assert_eq!(all.columns(), 0..MAX_COLUMNS);
+        assert_eq!(all.rows(), 0..2);
         assert_eq!(
-            runs("KR-DE", false),
-            vec![
-                (0..2, Residue::Positive),
-                (2..3, Residue::Gap),
-                (3..5, Residue::Negative),
-            ]
+            Selection::clamped(
+                Cell {
+                    row: usize::MAX,
+                    column: usize::MAX
+                },
+                &read
+            ),
+            Some(all.head)
         );
+        assert_eq!(all.fasta(&read).lines().nth(1).unwrap().len(), MAX_COLUMNS);
+        let empty = Alignment {
+            rows: vec![],
+            names: vec![],
+            total_rows: 0,
+            width: 0,
+            nucleic: false,
+        };
+        assert_eq!(Selection::all(&empty), None);
+        assert!(selected.fasta(&empty).is_empty());
+    }
+
+    #[test]
+    fn a_truncated_source_keeps_the_raw_preview_even_when_its_head_parses() {
+        for (path, text) in [
+            ("reads.fa", ">one\nACGT"),
+            ("reads.aln", "CLUSTAL\none ACGT"),
+            ("reads.sto", "# STOCKHOLM 1.0\none ACGT\n//"),
+        ] {
+            assert!(preview(path, text, false).is_some());
+            assert!(preview(path, text, true).is_none());
+        }
     }
 }

@@ -26,6 +26,25 @@ pub struct WorkflowSource {
 }
 
 impl WorkflowSource {
+    /// Check a retained snapshot without loading its original package. The
+    /// digest covers complete document contents and the conversion request.
+    pub fn verify(&self) -> Result<()> {
+        if self.files.is_empty()
+            || self.files.values().map(String::len).sum::<usize>() > MAX_SOURCE_BYTES
+            || self
+                .files
+                .keys()
+                .any(|path| path.is_empty() || path.len() > 4096)
+        {
+            bail!("Invalid or oversized Workflow source snapshot");
+        }
+        let actual = format!("{:x}", Sha256::digest(serde_json::to_vec(&self.files)?));
+        if actual != self.sha256 {
+            bail!("Workflow source snapshot checksum does not match its documents");
+        }
+        Ok(())
+    }
+
     /// Combine conversion inputs while preserving their complete, hashed
     /// method documents. This is provenance, not an executable Skill binding.
     pub fn combine(sources: &[Self], request: &str) -> Result<Self> {
@@ -318,6 +337,40 @@ mod tests {
     use super::*;
     use wisp_dto::WorkflowConversionStage::{Generating, Repairing, Validating};
     use wisp_llm::{ScriptedCompletion, ScriptedProvider};
+
+    #[test]
+    fn retained_source_verification_requires_the_complete_bounded_document_snapshot() {
+        let original = WorkflowSource {
+            skill_name: "method".into(),
+            sha256: String::new(),
+            files: BTreeMap::from([("SKILL.md".into(), "Read the records".into())]),
+        };
+        let mut source = WorkflowSource::combine(&[original], "Find the evidence").unwrap();
+        source.verify().unwrap();
+        let kept = source.clone();
+        source
+            .files
+            .insert("method/SKILL.md".into(), "Changed".into());
+        assert!(source
+            .verify()
+            .unwrap_err()
+            .to_string()
+            .contains("checksum"));
+        source = kept.clone();
+        source.files.remove("conversion-request.md");
+        assert!(source.verify().is_err());
+        source = kept;
+        source
+            .files
+            .insert("huge.md".into(), "x".repeat(MAX_SOURCE_BYTES + 1));
+        assert!(source
+            .verify()
+            .unwrap_err()
+            .to_string()
+            .contains("oversized"));
+        source.files.clear();
+        assert!(source.verify().is_err());
+    }
 
     #[tokio::test]
     async fn conversion_progress_tracks_generation_validation_and_one_repair() {

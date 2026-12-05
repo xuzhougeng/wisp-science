@@ -16,14 +16,18 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Weak};
 use wisp_dto::remote_access::RemoteRequest;
 use wisp_store::Store;
 
 use crate::Server;
 
 pub(crate) const KEY: &str = "desktop.workflows";
+pub(crate) const RUN_SELECTED: &str = "run_selected_workflow";
 const NAME_LIMIT: usize = 100;
 const GOAL_LIMIT: usize = 2_000;
+const DESCRIPTION_LIMIT: usize = 4_000;
 const INSTRUCTION_LIMIT: usize = 8_000;
 pub const TASK_LIMIT: usize = 20;
 pub(crate) const LIMIT: usize = 40;
@@ -32,13 +36,20 @@ const CONTEXT_LIMIT: usize = 11_000;
 
 /// What a task run as an agent may be given, as the delegation registry
 /// names it: thinking only, reading the project, changing it, running
-/// code, or reviewing work.
-pub const CAPABILITIES: [&str; 5] = [
+/// code, reviewing work, inspecting images, making figures, delegating,
+/// or using the project's enabled research connectors.
+/// Runtime/model availability is checked when the batch is drafted.
+pub const CAPABILITIES: [&str; 10] = [
     "reasoning",
     "project_read",
     "project_write",
     "code_run",
     "review",
+    "image_inspection",
+    "visualization",
+    "delegation",
+    "literature_search",
+    "external_research",
 ];
 
 /// What a task is given when the template names nothing.
@@ -47,6 +58,10 @@ const DEFAULT_CAPABILITY: &str = "project_read";
 /// One task of a workflow.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowTask {
+    /// An imported/compiled node's stable identity. Older editable tasks derive it
+    /// from their title until one is supplied.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub title: String,
     pub instructions: String,
     /// The tasks this one needs, by their place in the list from 0. Only
@@ -61,6 +76,9 @@ pub struct WorkflowTask {
     /// Studio sets it per task.
     #[serde(default, skip_serializing_if = "AgentSettings::is_default")]
     pub agent: AgentSettings,
+    /// A host-managed local method search instead of an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method_search: Option<wisp_dto::WorkflowMethodSearch>,
 }
 
 /// How one task's agent works when the workflow runs as agents; each
@@ -75,6 +93,9 @@ pub struct AgentSettings {
     pub model: Option<wisp_core::ModelTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
+    /// A saved local ACP agent; mutually exclusive with a native model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_agent_id: Option<String>,
     /// The shape its result must take: a JSON Schema object.
     #[serde(default)]
     pub output_schema: Option<Value>,
@@ -83,6 +104,10 @@ pub struct AgentSettings {
     pub isolated: bool,
     #[serde(default)]
     pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub max_tool_calls: Option<u32>,
+    #[serde(default)]
+    pub max_cost_microunits: Option<u64>,
     /// Seconds before it is stopped; zero is no limit.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
@@ -113,6 +138,9 @@ pub enum WorkflowApproval {
 pub struct Workflow {
     pub id: String,
     pub name: String,
+    /// Library metadata for discovery, never injected into execution context.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// What the whole workflow is to achieve.
     pub goal: String,
     pub tasks: Vec<WorkflowTask>,
@@ -122,6 +150,9 @@ pub struct Workflow {
     pub context: String,
     #[serde(default)]
     pub approval: WorkflowApproval,
+    /// Retained conversion inputs, never injected into execution context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<wisp_dto::WorkflowConversionProvenance>,
 }
 
 /// A workflow drafted as agents: the conversation that holds it, its
@@ -137,6 +168,14 @@ pub struct DraftedWorkflow {
 pub type WorkflowInput = Workflow;
 
 impl Workflow {
+    pub fn is_builtin(&self) -> bool {
+        wisp_core::builtin_workflows::is_builtin(&self.id)
+    }
+
+    pub fn requires_agents(&self) -> bool {
+        self.tasks.iter().any(|task| task.method_search.is_some())
+    }
+
     /// The workflow with `input` told to every task besides its context, as
     /// a quick action starts it on what was typed. Nothing typed leaves it
     /// as it is.
@@ -251,6 +290,14 @@ impl Workflow {
                     "depends_on": task.after.iter().map(|needed| &ids[*needed]).collect::<Vec<_>>(),
                     "capabilities": capabilities,
                 });
+                if let Some(activity) = &task.method_search {
+                    args["capabilities"] = json!([]);
+                    args["task_kind"] = json!("run_activity");
+                    args["run_activity"] = json!(activity.proposal(
+                        ids.get(activity.input_task).cloned().unwrap_or_default()
+                    ));
+                    return args;
+                }
                 let agent = &task.agent;
                 if let Some(expert) = &agent.expert {
                     args["specialist_id"] = json!(expert);
@@ -261,14 +308,17 @@ impl Workflow {
                 if let Some(profile) = &agent.profile_id {
                     args["profile_id"] = json!(profile);
                 }
+                if let Some(id) = &agent.acp_agent_id {
+                    args["acp_agent_id"] = json!(id);
+                }
                 if let Some(schema) = &agent.output_schema {
                     args["output_schema"] = schema.clone();
                 }
                 if agent.isolated {
                     args["isolated"] = json!(true);
                 }
-                if let Some(tokens) = agent.max_tokens {
-                    args["budget"] = json!({"max_tokens": tokens});
+                if agent.max_tokens.is_some() || agent.max_tool_calls.is_some() || agent.max_cost_microunits.is_some() {
+                    args["budget"] = json!({"max_tokens": agent.max_tokens, "max_tool_calls": agent.max_tool_calls, "max_cost_microunits": agent.max_cost_microunits});
                 }
                 if let Some(seconds) = agent.timeout_secs {
                     args["timeout_secs"] = json!(seconds);
@@ -287,24 +337,28 @@ impl Workflow {
         })
     }
 
-    /// What a message the workflow was attached to tells the model for
-    /// that turn, after the WebView's selected-workflow block: apply the
-    /// template to the request it came with, keeping its tasks and their
-    /// order. Here the tasks are carried out in the conversation, as a
-    /// workflow run in one conversation does.
+    pub(crate) fn revision(&self) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(self).expect("workflow metadata"))
+        )
+    }
+
+    /// The graph is context for the parent, while the host supplies the actual
+    /// saved task definitions. The model cannot rewrite their execution grants.
     pub(crate) fn reference(&self) -> String {
         format!(
             "<selected_workflow_template>\n\
              The user explicitly selected the reusable Workflow “{}”. Apply it to the current \
-             request: carry out its tasks in the order of their stages, preserve every \
-             dependency, and bind the current request as workflow context. Do not merely \
-             describe the template. If the request supplies a more specific goal, use that goal \
-             without changing the tasks.\n\
-             Template id: {}\n\n{}\
-             </selected_workflow_template>",
-            self.name,
-            self.id,
-            self.message()
+             request: call `run_selected_workflow` once with workflow_id and revision below. \
+             The host keeps the saved graph, model/ACP bindings, expert, capabilities, activity \
+             inputs, budgets and approval policy. Do not copy it into delegate_tasks or perform \
+             its tasks in the parent conversation. Optionally supply a more specific goal and a \
+             bounded context summary of the current request; do not change the task graph. \
+             Execution is in the background. Report the returned status, and wait for the \
+             completion delivery before claiming success.\n\
+             Template id: {}\nTemplate revision: {}\nWorkflow batch JSON:\n{:#}\n</selected_workflow_template>",
+            self.name, self.id, self.revision(), self.batch()
         )
     }
 }
@@ -312,19 +366,177 @@ impl Workflow {
 /// The turn context for a workflow a message was sent with, by its id;
 /// one that is gone fails the send.
 pub(crate) async fn reference(store: &Store, id: &str) -> Result<String> {
-    list(store)
+    let workflow = list(store)
         .await
         .into_iter()
         .find(|workflow| workflow.id == id)
-        .map(|workflow| workflow.reference())
-        .with_context(|| format!("Selected Workflow '{id}' is unavailable or was removed."))
+        .with_context(|| format!("Selected Workflow '{id}' is unavailable or was removed."))?;
+    checked(&workflow)?;
+    crate::delegation::validate_template_batch(workflow.batch()).map_err(anyhow::Error::msg)?;
+    Ok(workflow.reference())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedWorkflowArgs {
+    workflow_id: String,
+    revision: String,
+    goal: Option<String>,
+    context: Option<String>,
+}
+
+struct SelectedWorkflowTool {
+    server: Weak<crate::Inner>,
+    project: String,
+    root: String,
+    frame: String,
+}
+
+pub(crate) fn selected_tool(
+    server: &Server,
+    project: &str,
+    root: &str,
+    frame: &str,
+) -> Box<dyn wisp_tools::Tool> {
+    Box::new(SelectedWorkflowTool {
+        server: Arc::downgrade(&server.0),
+        project: project.into(),
+        root: root.into(),
+        frame: frame.into(),
+    })
+}
+
+impl SelectedWorkflowTool {
+    async fn selected(
+        &self,
+        server: &Server,
+        args: &SelectedWorkflowArgs,
+        env: &dyn wisp_tools::ToolEnv,
+    ) -> Result<Workflow> {
+        ensure!(
+            env.project_id() == Some(self.project.as_str())
+                && env.frame_id() == Some(self.frame.as_str()),
+            "The selected workflow belongs to another conversation"
+        );
+        let turn = env
+            .turn_id()
+            .context("Select a workflow in the current message first")?;
+        let current = server
+            .0
+            .store
+            .latest_server_turn(&self.frame)
+            .await?
+            .context("The selected workflow has no active turn")?;
+        ensure!(
+            current.request_id == turn && current.status == "accepted",
+            "The selected workflow's turn is no longer active"
+        );
+        let raw = server
+            .0
+            .store
+            .server_turn_request(&self.frame, turn)
+            .await?
+            .context("The selected workflow has no user request")?;
+        let request: wisp_dto::native_conversations::SendRequest = serde_json::from_str(&raw)?;
+        ensure!(
+            request.session_id == self.frame && request.request_id == turn,
+            "The selected workflow's request does not match this turn"
+        );
+        ensure!(
+            request
+                .references
+                .iter()
+                .any(|reference| matches!(reference,
+            wisp_dto::ComposerReferenceArg::Workflow{id} if id == &args.workflow_id)),
+            "This workflow was not selected in the current message"
+        );
+        let workflow = list(&server.0.store)
+            .await
+            .into_iter()
+            .find(|workflow| workflow.id == args.workflow_id)
+            .context("The selected workflow was removed; select another workflow")?;
+        ensure!(
+            workflow.revision() == args.revision,
+            "The selected workflow changed; select it again in a new message"
+        );
+        let mut workflow = workflow.given(
+            args.context
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(&request.message),
+        );
+        if let Some(goal) = &args.goal {
+            workflow.goal = goal.clone();
+        }
+        let workflow = checked(&workflow)?;
+        crate::delegation::validate_template_batch(workflow.batch()).map_err(anyhow::Error::msg)?;
+        Ok(workflow)
+    }
+}
+
+#[async_trait::async_trait]
+impl wisp_tools::Tool for SelectedWorkflowTool {
+    fn name(&self) -> &str {
+        RUN_SELECTED
+    }
+    fn schema(&self) -> wisp_llm::ToolSchema {
+        wisp_llm::ToolSchema::new(RUN_SELECTED,
+            "Run the saved workflow explicitly attached to this user message. The host preserves its tasks, dependencies, model/ACP bindings, capabilities, budgets and approval policy. Returns a background handle after approval; completion is delivered later. Do not poll or claim success before delivery. Arbitrary or earlier-turn templates are refused.",
+            json!({"type":"object","additionalProperties":false,"properties":{
+                "workflow_id":{"type":"string","description":"Template id from the current selected_workflow_template block"},
+                "revision":{"type":"string","description":"Exact Template revision from the same block"},
+                "goal":{"type":"string","minLength":1,"maxLength":GOAL_LIMIT,"description":"Optional more specific goal from the user's current request"},
+                "context":{"type":"string","maxLength":8000,"description":"Optional bounded summary of the current request, appended to the saved context; omitted uses the user's message"}
+            },"required":["workflow_id","revision"]}))
+    }
+    fn preview(&self, _: &Value) -> String {
+        "Run selected workflow".into()
+    }
+    async fn run(&self, value: &Value, env: &dyn wisp_tools::ToolEnv) -> wisp_tools::ToolResult {
+        let result = async {
+            let args: SelectedWorkflowArgs = serde_json::from_value(value.clone())?;
+            let server = self
+                .server
+                .upgrade()
+                .map(Server)
+                .context("The workflow host is no longer available")?;
+            let workflow = self.selected(&server, &args, env).await?;
+            server
+                .delegate_workflow(&self.project, &self.root, &self.frame, &workflow, env)
+                .await
+                .map_err(anyhow::Error::msg)
+        }
+        .await;
+        match result {
+            Ok(value) => {
+                let denied = value.get("status").and_then(Value::as_str) == Some("denied");
+                let result = wisp_tools::ToolResult::ok(value.to_string());
+                if denied {
+                    result.stop_batch()
+                } else {
+                    result
+                }
+            }
+            Err(error) => wisp_tools::ToolResult::fail(format!("Selected workflow: {error:#}")),
+        }
+    }
 }
 
 /// A task id for each task, from its title: lower case, words joined by
 /// `-`, at most 31 bytes, starting with a letter, and each one once.
 fn task_ids(tasks: &[WorkflowTask]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::with_capacity(tasks.len());
+    let reserved: std::collections::HashSet<&str> = tasks
+        .iter()
+        .map(|task| task.id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
     for (index, task) in tasks.iter().enumerate() {
+        if !task.id.is_empty() {
+            ids.push(task.id.clone());
+            continue;
+        }
         let mut slug = String::new();
         for ch in task.title.chars() {
             if ch.is_ascii_alphanumeric() {
@@ -341,7 +553,7 @@ fn task_ids(tasks: &[WorkflowTask]) -> Vec<String> {
         let base = base.trim_end_matches('-').to_owned();
         let mut id = base.clone();
         let mut copy = 2;
-        while ids.contains(&id) {
+        while ids.contains(&id) || reserved.contains(id.as_str()) {
             id = format!("{base}-{copy}");
             copy += 1;
         }
@@ -352,31 +564,37 @@ fn task_ids(tasks: &[WorkflowTask]) -> Vec<String> {
 
 pub(crate) fn starters() -> Vec<Workflow> {
     let task = |title: &str, instructions: &str, after: &[usize]| WorkflowTask {
+        id: String::new(),
         title: title.into(),
         instructions: instructions.into(),
         after: after.to_vec(),
         capabilities: Vec::new(),
         agent: AgentSettings::default(),
+        method_search: None,
+    };
+    let research_task = |title, instructions| {
+        let mut task = task(title, instructions, &[]);
+        task.capabilities = vec!["literature_search".into()];
+        task
     };
     vec![
         Workflow {
             id: "starter-evidence".into(),
-            name: "Literature evidence review".into(),
+            name: "Simple literature evidence review".into(),
+            description: String::new(),
             goal: "Check what the literature says about the claim named in the first message \
                    after this one, and report how well it is supported."
                 .into(),
             tasks: vec![
-                task(
+                research_task(
                     "Find the papers",
                     "Search the literature for work that tests the claim directly. List each \
                      paper with its source and one line on what it measured.",
-                    &[],
                 ),
-                task(
+                research_task(
                     "Find the counter-evidence",
                     "Search for work that contradicts or fails to replicate the claim. List \
                      each with its source and what it found instead.",
-                    &[],
                 ),
                 task(
                     "Weigh the evidence",
@@ -393,10 +611,12 @@ pub(crate) fn starters() -> Vec<Workflow> {
             ],
             approval: WorkflowApproval::ReviewAll,
             context: String::new(),
+            conversion: None,
         },
         Workflow {
             id: "starter-design".into(),
-            name: "Data-driven research design".into(),
+            name: "Simple data-driven research design".into(),
+            description: String::new(),
             goal: "Turn the question named in the first message after this one into an \
                    analysis plan grounded in the data this project holds."
                 .into(),
@@ -422,31 +642,93 @@ pub(crate) fn starters() -> Vec<Workflow> {
             ],
             approval: WorkflowApproval::ReviewAll,
             context: String::new(),
+            conversion: None,
         },
     ]
 }
 
+/// Compiled templates always come from the shared catalog. Their graphs are
+/// never read from editable settings, even if an old/corrupt record uses an id.
+fn builtins() -> &'static [Workflow] {
+    static BUILTINS: std::sync::LazyLock<Vec<Workflow>> = std::sync::LazyLock::new(|| {
+        wisp_core::builtin_workflows::templates()
+            .into_iter()
+            .map(|template| {
+                crate::webview_import::workflow_from_contract(template)
+                    .expect("compiled workflow passes the native graph contract")
+            })
+            .collect()
+    });
+    &BUILTINS
+}
+
 pub(crate) async fn list(store: &Store) -> Vec<Workflow> {
-    match store.get_setting(KEY).await.ok().flatten() {
-        // Saved, even as an empty list: the user removed them all.
+    let personal: Vec<Workflow> = match store.get_setting(KEY).await.ok().flatten() {
         Some(saved) => serde_json::from_str(&saved).unwrap_or_default(),
         None => starters(),
-    }
+    };
+    // Keep the old editable preset ids usable by saved quick actions. The shared
+    // catalog precedes personal additions, so existing appended workflows stay last.
+    let (mut presets, personal): (Vec<_>, Vec<_>) = personal
+        .into_iter()
+        .filter(|workflow| !workflow.is_builtin())
+        .partition(|workflow| {
+            matches!(workflow.id.as_str(), "starter-evidence" | "starter-design")
+        });
+    presets.extend_from_slice(builtins());
+    presets.extend(personal);
+    presets
 }
 
 pub(crate) async fn save(store: &Store, workflows: &[Workflow]) -> Result<()> {
+    let personal: Vec<_> = workflows
+        .iter()
+        .filter(|workflow| !workflow.is_builtin())
+        .collect();
     store
-        .set_setting(KEY, &serde_json::to_string(workflows)?)
+        .set_setting(KEY, &serde_json::to_string(&personal)?)
         .await
 }
 
-/// Checks a form and gives the workflow it describes, trimmed.
 pub(crate) fn checked(input: &WorkflowInput) -> Result<Workflow> {
+    if let Some(source) = &input.conversion {
+        ensure!(
+            !source.source_skills.is_empty()
+                && source.source_skills.len() <= wisp_core::MAX_DELEGATION_TASKS,
+            "A conversion must name 1 to 8 source skills"
+        );
+        ensure!(
+            source.rationale.chars().count() <= INSTRUCTION_LIMIT
+                && source
+                    .source_skills
+                    .iter()
+                    .all(|name| !name.trim().is_empty() && name.len() <= 256)
+                && [&source.planner_provider, &source.planner_model]
+                    .iter()
+                    .all(|value| value.len() <= 1024)
+                && source
+                    .planner_profile_id
+                    .as_ref()
+                    .is_none_or(|id| id.len() <= 256),
+            "Workflow conversion metadata is too long"
+        );
+        wisp_core::workflow_conversion::WorkflowSource {
+            skill_name: source.source_skills.join(", "),
+            sha256: source.source_sha256.clone(),
+            files: source.files.clone(),
+        }
+        .verify()?;
+    }
     let name = input.name.trim();
     ensure!(!name.is_empty(), "Give the workflow a name");
     ensure!(
         name.chars().count() <= NAME_LIMIT,
         "A name is at most {NAME_LIMIT} characters"
+    );
+    let description = input.description.trim();
+    ensure!(
+        description.chars().count() <= DESCRIPTION_LIMIT,
+        "A workflow description is at most 4000 characters"
     );
     let goal = input.goal.trim();
     ensure!(
@@ -467,8 +749,20 @@ pub(crate) fn checked(input: &WorkflowInput) -> Result<Workflow> {
         "A workflow has at most {TASK_LIMIT} tasks"
     );
     let mut tasks = Vec::with_capacity(input.tasks.len());
+    let mut node_ids = std::collections::HashSet::new();
     for (index, task) in input.tasks.iter().enumerate() {
         let number = index + 1;
+        let id = task.id.trim();
+        ensure!(
+            id.is_empty()
+                || (id.len() <= 31
+                    && id.as_bytes()[0].is_ascii_lowercase()
+                    && id.bytes().all(|c| c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || matches!(c, b'_' | b'-'))
+                    && node_ids.insert(id.to_owned())),
+            "A workflow task has an invalid or duplicate identifier"
+        );
         let title = task.title.trim();
         let instructions = task.instructions.trim();
         ensure!(!title.is_empty(), "Task {number} needs a title");
@@ -488,6 +782,16 @@ pub(crate) fn checked(input: &WorkflowInput) -> Result<Workflow> {
             after.iter().all(|needed| *needed < index),
             "Task {number} can only come after tasks listed before it"
         );
+        if let Some(activity) = &task.method_search {
+            ensure!(
+                after.contains(&activity.input_task),
+                "Task {number}'s method search input must be a direct dependency"
+            );
+            ensure!(
+                task.agent == AgentSettings::default() && task.capabilities.is_empty(),
+                "Task {number}'s method search cannot include agent settings or capabilities"
+            );
+        }
         let mut capabilities: Vec<String> = Vec::new();
         for capability in &task.capabilities {
             let capability = capability.trim();
@@ -508,6 +812,14 @@ pub(crate) fn checked(input: &WorkflowInput) -> Result<Workflow> {
             agent.profile_id.is_none() || agent.model.is_none(),
             "Task {number} must choose one model"
         );
+        agent.acp_agent_id = agent
+            .acp_agent_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        ensure!(
+            agent.acp_agent_id.is_none() || (agent.model.is_none() && agent.profile_id.is_none()),
+            "Task {number} must choose either an ACP agent or a native model"
+        );
         agent.expert = agent
             .expert
             .map(|expert| expert.trim().to_owned())
@@ -521,48 +833,64 @@ pub(crate) fn checked(input: &WorkflowInput) -> Result<Workflow> {
             );
         }
         ensure!(
-            agent.max_tokens != Some(0),
-            "Task {number} needs a token budget above zero, or none"
-        );
-        ensure!(
             agent
                 .timeout_secs
                 .is_none_or(|seconds| seconds <= TIMEOUT_LIMIT),
             "Task {number} can be given at most a week"
         );
         tasks.push(WorkflowTask {
+            id: id.into(),
             title: title.into(),
             instructions: instructions.into(),
             after,
             capabilities,
             agent,
+            method_search: task.method_search.clone(),
         });
     }
-    Ok(Workflow {
+    let workflow = Workflow {
         id: input.id.clone(),
         name: name.into(),
+        description: description.into(),
         goal: goal.into(),
         tasks,
         approval: input.approval,
         context: input.context.trim().to_owned(),
-    })
+        conversion: input.conversion.clone(),
+    };
+    if workflow.requires_agents() {
+        crate::delegation::validate_template_batch(workflow.batch()).map_err(anyhow::Error::msg)?;
+    }
+    Ok(workflow)
 }
 
 /// Adds a workflow or changes one.
 pub(crate) async fn upsert(store: &Store, input: WorkflowInput) -> Result<Vec<Workflow>> {
+    ensure!(
+        !input.is_builtin(),
+        "Built-in workflows cannot be changed; make a copy first"
+    );
     let mut workflow = checked(&input)?;
     let mut workflows = list(store).await;
+    let same_name = !workflow.id.is_empty()
+        && workflows
+            .iter()
+            .any(|old| old.id == workflow.id && old.name == workflow.name);
     let taken = workflows.iter().any(|other| {
         other.id != workflow.id && other.name.to_lowercase() == workflow.name.to_lowercase()
     });
     ensure!(
-        !taken,
+        !taken || same_name,
         "Another workflow is already called \"{}\"",
         workflow.name
     );
     if workflow.id.is_empty() {
         ensure!(
-            workflows.len() < LIMIT,
+            workflows
+                .iter()
+                .filter(|workflow| !workflow.is_builtin())
+                .count()
+                < LIMIT,
             "There are already {LIMIT} workflows; remove one first"
         );
         workflow.id = uuid::Uuid::new_v4().to_string();
@@ -578,6 +906,10 @@ pub(crate) async fn upsert(store: &Store, input: WorkflowInput) -> Result<Vec<Wo
 }
 
 pub(crate) async fn remove(store: &Store, id: &str) -> Result<Vec<Workflow>> {
+    ensure!(
+        !wisp_core::builtin_workflows::is_builtin(id),
+        "Built-in workflows cannot be removed"
+    );
     let mut workflows = list(store).await;
     let before = workflows.len();
     workflows.retain(|workflow| workflow.id != id);
@@ -596,6 +928,8 @@ const SOURCE_SELECTION: &str = "Select the smallest sufficient set of source Ski
 #[derive(Deserialize)]
 struct SourceSelection {
     skill_ids: Vec<String>,
+    #[serde(default)]
+    rationale: String,
 }
 
 /// A task's title from its id in a proposal: `-` and `_` read as spaces,
@@ -649,22 +983,30 @@ fn from_proposal(proposal: wisp_dto::DynamicAgentWorkflowProposal, name: &str) -
         .map(|&index| {
             let task = &proposal.tasks[index];
             WorkflowTask {
+                id: task.id.clone(),
                 title: task_title(&task.id),
+                method_search: None,
                 instructions: task.instruction.clone(),
                 after: task.depends_on.iter().filter_map(|id| place(id)).collect(),
-                capabilities: task
-                    .capabilities
-                    .iter()
-                    .filter(|name| CAPABILITIES.contains(&name.as_str()))
-                    .cloned()
-                    .collect(),
+                // Reject an unsupported capability in `checked` instead of
+                // silently changing a converted task's execution authority.
+                capabilities: task.capabilities.clone(),
                 agent: AgentSettings {
                     expert: task.specialist_id.clone(),
                     model: None,
                     profile_id: None,
+                    acp_agent_id: None,
                     output_schema: task.output_schema.clone(),
                     isolated: task.isolated,
                     max_tokens: task.budget.as_ref().and_then(|budget| budget.max_tokens),
+                    max_tool_calls: task
+                        .budget
+                        .as_ref()
+                        .and_then(|budget| budget.max_tool_calls),
+                    max_cost_microunits: task
+                        .budget
+                        .as_ref()
+                        .and_then(|budget| budget.max_cost_microunits),
                     timeout_secs: task.timeout_secs,
                 },
             }
@@ -673,10 +1015,12 @@ fn from_proposal(proposal: wisp_dto::DynamicAgentWorkflowProposal, name: &str) -
     let workflow = Workflow {
         id: String::new(),
         name: name.chars().take(NAME_LIMIT).collect(),
+        description: String::new(),
         goal: proposal.goal,
         tasks,
         approval: WorkflowApproval::ReviewAll,
         context: proposal.context.chars().take(CONTEXT_LIMIT).collect(),
+        conversion: None,
     };
     checked(&workflow)
 }
@@ -695,6 +1039,33 @@ impl Server {
         request: &str,
         skills: &[String],
     ) -> Result<Workflow> {
+        self.workflow_from_skills_with_progress(project, request, skills, &|_| {})
+            .await
+    }
+
+    /// Progress comes from the shared converter. Dropping this future cancels
+    /// its model request; no workflow is saved before the caller reviews it.
+    pub async fn workflow_from_skills_with_progress(
+        &self,
+        project: &str,
+        request: &str,
+        skills: &[String],
+        progress: &(dyn Fn(wisp_dto::WorkflowConversionStage) + Send + Sync),
+    ) -> Result<Workflow> {
+        self.workflow_from_skills_using(project, request, skills, None, progress)
+            .await
+    }
+
+    pub async fn workflow_from_skills_using(
+        &self,
+        project: &str,
+        request: &str,
+        skills: &[String],
+        profile: Option<&str>,
+        progress: &(dyn Fn(wisp_dto::WorkflowConversionStage) + Send + Sync),
+    ) -> Result<Workflow> {
+        use wisp_dto::WorkflowConversionStage as Stage;
+        progress(Stage::Preparing);
         let request = request.trim();
         ensure!(
             !request.is_empty() && request.chars().count() <= 10_000,
@@ -703,9 +1074,14 @@ impl Server {
         let root = std::path::PathBuf::from(self.project_root(project).await?);
         let index =
             crate::runtime::skill_index(&self.0.config, &self.0.store, project, &root).await;
-        let provider = self.profile_provider("worker", None, None).await?;
+        let provider = match profile {
+            Some(id) => self.workflow_profile_provider(id).await?,
+            None => self.profile_provider("worker", None, None).await?,
+        };
+        let mut rationale = "Convert the selected method documents into independent node instructions and output contracts.".to_owned();
         let mut selected: Vec<String> = skills.to_vec();
         if selected.is_empty() {
+            progress(Stage::SelectingSources);
             let catalog: Vec<Value> = index
                 .all()
                 .iter()
@@ -725,12 +1101,14 @@ impl Server {
             )
             .await
             .context("Picking the skills took too long")??;
-            selected = crate::delegation::json_candidates(&answer.content)
+            let selection = crate::delegation::json_candidates(&answer.content)
                 .into_iter()
                 .find_map(|value| serde_json::from_value::<SourceSelection>(value).ok())
-                .context("The model did not say which skills to use")?
-                .skill_ids;
+                .context("The model did not say which skills to use")?;
+            selected = selection.skill_ids;
+            rationale = selection.rationale;
         }
+        progress(Stage::ReadingSources);
         let mut seen = std::collections::HashSet::new();
         selected.retain(|name| seen.insert(name.clone()));
         ensure!(
@@ -750,16 +1128,32 @@ impl Server {
             .collect::<Result<Vec<_>>>()?;
         let source = wisp_core::workflow_conversion::WorkflowSource::combine(&sources, request)?;
         let (registry, host) = self
-            .delegation_policy("")
+            .policy_for_project("", Some(project), Default::default(), Default::default())
             .await
             .map_err(anyhow::Error::msg)?;
         let proposal = tokio::time::timeout(
             CONVERSION_TIMEOUT,
-            wisp_core::workflow_conversion::convert(&source, provider.as_ref(), &registry, &host),
+            wisp_core::workflow_conversion::convert_with_progress(
+                &source,
+                provider.as_ref(),
+                &registry,
+                &host,
+                progress,
+            ),
         )
         .await
         .context("Writing the workflow took too long")??;
-        from_proposal(proposal, &format!("From {}", source.skill_name))
+        let mut workflow = from_proposal(proposal, &format!("From {}", source.skill_name))?;
+        workflow.conversion = Some(wisp_dto::WorkflowConversionProvenance {
+            planner_profile_id: profile.map(str::to_owned),
+            planner_provider: provider.name().into(),
+            planner_model: provider.model().into(),
+            rationale,
+            source_skills: selected,
+            source_sha256: source.sha256,
+            files: source.files,
+        });
+        checked(&workflow)
     }
     /// The workflow templates, in the order they were added.
     pub async fn workflows(&self) -> Result<Vec<Workflow>> {
@@ -782,6 +1176,10 @@ impl Server {
             .into_iter()
             .find(|workflow| workflow.id == id)
             .context("That workflow is no longer there")?;
+        ensure!(
+            !workflow.requires_agents(),
+            "This workflow contains a method search; use Run as agents from Settings > Workflows"
+        );
         let session = self.create_conversation(project).await?;
         self.execute(RemoteRequest {
             nonce: "workflow".into(),
@@ -866,8 +1264,496 @@ impl Server {
 mod tests {
     use super::*;
 
+    struct ReferenceEnv {
+        root: std::path::PathBuf,
+        frame: String,
+        turn: String,
+        confirmations: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl wisp_tools::ToolEnv for ReferenceEnv {
+        fn project_root(&self) -> &std::path::Path {
+            &self.root
+        }
+        fn project_id(&self) -> Option<&str> {
+            Some(crate::PROJECT)
+        }
+        fn frame_id(&self) -> Option<&str> {
+            Some(&self.frame)
+        }
+        fn turn_id(&self) -> Option<&str> {
+            Some(&self.turn)
+        }
+        fn approval_bypass(&self) -> bool {
+            true
+        }
+        async fn confirm(&self, _: &str) -> bool {
+            self.confirmations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        }
+        async fn emit(&self, _: wisp_tools::ToolEvent) {}
+    }
+
+    #[tokio::test]
+    async fn selected_workflow_requires_current_selection_and_preserves_all_saved_bindings() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = Server::open_with_models(
+            crate::tests::config(temp.path()),
+            crate::tests::models(Arc::default(), false),
+        )
+        .await
+        .unwrap();
+        let mut first = task("Native", &[]);
+        first.agent = AgentSettings {
+            profile_id: Some("saved-model".into()),
+            expert: Some("expert".into()),
+            max_tokens: Some(1234),
+            max_tool_calls: Some(4),
+            max_cost_microunits: Some(10000),
+            timeout_secs: Some(50),
+            ..Default::default()
+        };
+        first.capabilities = vec!["literature_search".into()];
+        let mut second = task("ACP", &[0]);
+        second.agent.acp_agent_id = Some("saved-acp".into());
+        let template = server
+            .save_workflow(workflow(vec![first, second]))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let frame = server.create_conversation(crate::PROJECT).await.unwrap();
+        let request = wisp_dto::native_conversations::SendRequest {
+            session_id: frame.clone(),
+            request_id: "selected-turn".into(),
+            message: "Analyze batch 7".into(),
+            resume: false,
+            resume_after: None,
+            attachments: vec![],
+            references: vec![wisp_dto::ComposerReferenceArg::Workflow {
+                id: template.id.clone(),
+            }],
+            acp_agent_id: None,
+        };
+        server
+            .0
+            .store
+            .accept_server_turn(
+                &frame,
+                &request.request_id,
+                &serde_json::to_string(&request).unwrap(),
+            )
+            .await
+            .unwrap();
+        let tool = SelectedWorkflowTool {
+            server: Arc::downgrade(&server.0),
+            project: crate::PROJECT.into(),
+            root: server.project_root(crate::PROJECT).await.unwrap(),
+            frame: frame.clone(),
+        };
+        let mut env = ReferenceEnv {
+            root: tool.root.clone().into(),
+            frame: frame.clone(),
+            turn: request.request_id.clone(),
+            confirmations: Default::default(),
+        };
+        let mut args = SelectedWorkflowArgs {
+            workflow_id: template.id.clone(),
+            revision: template.revision(),
+            goal: Some("Analyze batch 7 accurately".into()),
+            context: None,
+        };
+        let selected = tool.selected(&server, &args, &env).await.unwrap();
+        assert_eq!(selected.tasks, template.tasks);
+        assert_eq!(selected.approval, template.approval);
+        assert_eq!(selected.goal, "Analyze batch 7 accurately");
+        assert!(selected
+            .context
+            .ends_with("What it was started on:\nAnalyze batch 7"));
+        assert!(serde_json::from_value::<SelectedWorkflowArgs>(
+            json!({"workflow_id":template.id,"revision":template.revision(),"tasks":[]})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<SelectedWorkflowArgs>(
+            json!({"workflow_id":template.id,"revision":template.revision(),"profile_id":"other"})
+        )
+        .is_err());
+        args.workflow_id = "not-selected".into();
+        assert!(tool
+            .selected(&server, &args, &env)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not selected"));
+        args.workflow_id = template.id.clone();
+        args.revision = "stale".into();
+        assert!(tool
+            .selected(&server, &args, &env)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("changed"));
+        args.revision = template.revision();
+        let mut changed = template.clone();
+        changed.tasks[0].agent.profile_id = Some("another-model".into());
+        server.save_workflow(changed).await.unwrap();
+        assert!(tool
+            .selected(&server, &args, &env)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("changed"));
+        server.save_workflow(template.clone()).await.unwrap();
+        env.frame = "different-conversation".into();
+        assert!(tool
+            .selected(&server, &args, &env)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("another conversation"));
+        env.frame = frame.clone();
+        server
+            .0
+            .store
+            .finish_server_turn(&frame, &request.request_id, None)
+            .await
+            .unwrap();
+        assert!(tool
+            .selected(&server, &args, &env)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no longer active"));
+        let next = wisp_dto::native_conversations::SendRequest {
+            request_id: "next-turn".into(),
+            references: vec![],
+            ..request
+        };
+        server
+            .0
+            .store
+            .accept_server_turn(
+                &frame,
+                &next.request_id,
+                &serde_json::to_string(&next).unwrap(),
+            )
+            .await
+            .unwrap();
+        env.turn = next.request_id;
+        assert!(tool
+            .selected(&server, &args, &env)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not selected"));
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn selected_workflow_review_policy_cannot_be_bypassed_by_full_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = Server::open_with_models(
+            crate::tests::config(temp.path()),
+            crate::tests::models(Arc::default(), false),
+        )
+        .await
+        .unwrap();
+        let mut template = workflow(vec![task("Read", &[])]);
+        template.approval = WorkflowApproval::ReviewAll;
+        let template = server.save_workflow(template).await.unwrap().pop().unwrap();
+        let frame = server.create_conversation(crate::PROJECT).await.unwrap();
+        let request = wisp_dto::native_conversations::SendRequest {
+            session_id: frame.clone(),
+            request_id: "review".into(),
+            message: "Inspect the data".into(),
+            resume: false,
+            resume_after: None,
+            attachments: vec![],
+            references: vec![wisp_dto::ComposerReferenceArg::Workflow {
+                id: template.id.clone(),
+            }],
+            acp_agent_id: None,
+        };
+        server
+            .0
+            .store
+            .accept_server_turn(
+                &frame,
+                &request.request_id,
+                &serde_json::to_string(&request).unwrap(),
+            )
+            .await
+            .unwrap();
+        let root = server.project_root(crate::PROJECT).await.unwrap();
+        let env = ReferenceEnv {
+            root: root.clone().into(),
+            frame: frame.clone(),
+            turn: request.request_id,
+            confirmations: Default::default(),
+        };
+        let tool = selected_tool(&server, crate::PROJECT, &root, &frame);
+        let result = tool
+            .run(
+                &json!({"workflow_id":template.id,"revision":template.revision()}),
+                &env,
+            )
+            .await;
+        assert!(result.success, "{}", result.content);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.content).unwrap()["status"],
+            "denied"
+        );
+        assert_eq!(
+            env.confirmations.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert!(server
+            .delegated_batches(crate::PROJECT, &frame)
+            .await
+            .unwrap()
+            .is_empty());
+        server.shutdown().await;
+    }
+
+    fn method_search_template() -> Workflow {
+        let mut prepare = task("Prepare", &[]);
+        prepare.capabilities = vec!["code_run".into()];
+        prepare.agent.output_schema = Some(json!({"type":"object", "properties":{
+            "method_search_spec_artifact_version_id":{"type":"string"}
+        }, "required":["method_search_spec_artifact_version_id"]}));
+        let mut search = task("Search", &[0]);
+        search.method_search = Some(wisp_dto::WorkflowMethodSearch {
+            input_task: 0,
+            max_candidates: 3,
+            max_wall_seconds: 600,
+            max_evaluator_seconds: 30,
+            max_cost_microunits: 123456,
+        });
+        workflow(vec![prepare, search])
+    }
+
+    #[test]
+    fn method_search_templates_require_a_frozen_spec_dependency_and_bounded_budget() {
+        let template = checked(&method_search_template()).unwrap();
+        let serialized = serde_json::to_string(&template).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Workflow>(&serialized).unwrap(),
+            template
+        );
+        let invalid: [fn(&mut Workflow); 11] = [
+            |w| w.tasks[1].method_search.as_mut().unwrap().input_task = 1,
+            |w| w.tasks[1].after.clear(),
+            |w| w.tasks[0].agent.output_schema = None,
+            |w| w.tasks[1].capabilities.push("code_run".into()),
+            |w| w.tasks[1].agent.max_tokens = Some(1),
+            |w| w.tasks[1].method_search.as_mut().unwrap().max_candidates = 0,
+            |w| w.tasks[1].method_search.as_mut().unwrap().max_candidates = 51,
+            |w| w.tasks[1].method_search.as_mut().unwrap().max_wall_seconds = 604801,
+            |w| {
+                w.tasks[1]
+                    .method_search
+                    .as_mut()
+                    .unwrap()
+                    .max_evaluator_seconds = 0
+            },
+            |w| {
+                w.tasks[1]
+                    .method_search
+                    .as_mut()
+                    .unwrap()
+                    .max_evaluator_seconds = 301
+            },
+            |w| {
+                w.tasks[1]
+                    .method_search
+                    .as_mut()
+                    .unwrap()
+                    .max_cost_microunits = 0
+            },
+        ];
+        for (index, change) in invalid.into_iter().enumerate() {
+            let mut invalid = template.clone();
+            change(&mut invalid);
+            assert!(checked(&invalid).is_err(), "case {index}");
+        }
+        let mut renamed = template.clone();
+        renamed.tasks[0].title = "Search".into();
+        let args = checked(&renamed).unwrap().batch();
+        assert_eq!(args["tasks"][0]["id"], "search");
+        assert_eq!(args["tasks"][1]["id"], "search-2");
+        assert_eq!(args["tasks"][1]["run_activity"]["input_task_id"], "search");
+        assert_eq!(args["tasks"][1]["capabilities"], json!([]));
+        assert!(args["tasks"][1].get("budget").is_none());
+    }
+
+    #[tokio::test]
+    async fn method_search_templates_save_and_draft_as_host_activities() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = Server::open_with_models(
+            crate::tests::config(temp.path()),
+            crate::tests::models(std::sync::Arc::default(), false),
+        )
+        .await
+        .unwrap();
+        let mut template = method_search_template();
+        template.approval = WorkflowApproval::AutoSafe;
+        let saved = server.save_workflow(template.clone()).await.unwrap();
+        let saved = saved
+            .iter()
+            .find(|row| row.name == template.name.trim())
+            .unwrap();
+        let kept = server
+            .workflows()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == saved.id)
+            .unwrap();
+        assert_eq!(kept.tasks, template.tasks);
+        assert!(server
+            .run_workflow(crate::PROJECT, &saved.id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Run as agents"));
+        let reference = reference(&server.0.store, &saved.id).await.unwrap();
+        assert!(reference.contains("call `run_selected_workflow` once"));
+        let raw = reference
+            .split("Workflow batch JSON:\n")
+            .nth(1)
+            .unwrap()
+            .strip_suffix("\n</selected_workflow_template>")
+            .unwrap();
+        let referenced: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(referenced, kept.batch());
+        crate::delegation::validate_template_batch(referenced).unwrap();
+        let drafted = server
+            .draft_workflow(crate::PROJECT, &saved.id)
+            .await
+            .unwrap();
+        assert!(
+            !drafted.started,
+            "an activity requires approval even with auto-safe"
+        );
+        let stored = server
+            .0
+            .store
+            .get_agent_workflow(&drafted.batch)
+            .await
+            .unwrap()
+            .unwrap();
+        let plan: wisp_core::DelegationPlan = serde_json::from_str(&stored.plan_json).unwrap();
+        let step = &plan.steps[1];
+        assert_eq!(step.task_kind, wisp_core::WorkflowTaskKind::RunActivity);
+        let activity = step.run_activity.as_ref().unwrap();
+        activity.validate().unwrap();
+        assert_eq!(activity.input_task_id, plan.steps[0].id);
+        assert_eq!(activity.max_cost_microunits, 123456);
+        let batches = server
+            .delegated_batches(crate::PROJECT, &drafted.session)
+            .await
+            .unwrap();
+        let card = &batches[0].tasks[1];
+        assert_eq!(
+            card.activity.as_ref().unwrap(),
+            &template.tasks[1]
+                .method_search
+                .as_ref()
+                .unwrap()
+                .proposal("prepare".into())
+        );
+        assert!(card.run.is_none());
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn workflow_budgets_survive_storage_and_reach_the_execution_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = Server::open_with_models(
+            crate::tests::config(temp.path()),
+            crate::tests::models(std::sync::Arc::default(), false),
+        )
+        .await
+        .unwrap();
+        for (index, (tokens, calls, cost)) in [
+            (Some(9000), Some(20), Some(500_000)),
+            (None, Some(3), None),
+            (None, None, Some(10)),
+            (Some(0), Some(0), Some(0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut input = workflow(vec![task("Read", &[])]);
+            input.name = format!("Budget {index}");
+            input.tasks[0].agent.max_tokens = tokens;
+            input.tasks[0].agent.max_tool_calls = calls;
+            input.tasks[0].agent.max_cost_microunits = cost;
+            let saved = server.save_workflow(input.clone()).await.unwrap();
+            let saved = saved.iter().find(|row| row.name == input.name).unwrap();
+            let loaded = server
+                .workflows()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == saved.id)
+                .unwrap();
+            assert_eq!(loaded.tasks[0].agent, input.tasks[0].agent);
+            let drafted = server
+                .draft_workflow(crate::PROJECT, &saved.id)
+                .await
+                .unwrap();
+            assert!(!drafted.started);
+            let kept = server
+                .0
+                .store
+                .get_agent_workflow(&drafted.batch)
+                .await
+                .unwrap()
+                .unwrap();
+            let plan: wisp_core::DelegationPlan = serde_json::from_str(&kept.plan_json).unwrap();
+            let budget = &plan.steps[0].spec.budget;
+            assert_eq!(budget.max_tokens, tokens.filter(|n| *n > 0));
+            assert_eq!(budget.max_tool_calls, calls.filter(|n| *n > 0));
+            assert_eq!(budget.max_cost_microunits, cost.filter(|n| *n > 0));
+            let batches = server
+                .delegated_batches(crate::PROJECT, &drafted.session)
+                .await
+                .unwrap();
+            assert_eq!(batches[0].tasks[0].max_tool_calls, budget.max_tool_calls);
+            assert_eq!(
+                batches[0].tasks[0].max_cost_microunits,
+                budget.max_cost_microunits
+            );
+        }
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn workflow_acp_selection_round_trips_without_native_model_fields() {
+        let mut selected = task("Read", &[]);
+        selected.agent.acp_agent_id = Some(" local-agent ".into());
+        let value = checked(&workflow(vec![selected.clone()])).unwrap();
+        let decoded: Workflow =
+            serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap();
+        assert_eq!(
+            decoded.tasks[0].agent.acp_agent_id.as_deref(),
+            Some("local-agent")
+        );
+        assert_eq!(decoded.batch()["tasks"][0]["acp_agent_id"], "local-agent");
+        assert!(decoded.batch()["tasks"][0].get("model_tier").is_none());
+        selected.agent.model = Some(wisp_core::ModelTier::Fast);
+        assert!(checked(&workflow(vec![selected.clone()])).is_err());
+        selected.agent.model = None;
+        selected.agent.profile_id = Some("model".into());
+        assert!(checked(&workflow(vec![selected])).is_err());
+    }
+
     fn task(title: &str, after: &[usize]) -> WorkflowTask {
         WorkflowTask {
+            id: String::new(),
+            method_search: None,
             title: title.into(),
             instructions: format!("Do {title}."),
             after: after.to_vec(),
@@ -880,11 +1766,192 @@ mod tests {
         Workflow {
             id: String::new(),
             name: " Screen ".into(),
+            description: String::new(),
             goal: " Find the hits. ".into(),
             tasks,
             approval: WorkflowApproval::ReviewAll,
             context: String::new(),
+            conversion: None,
         }
+    }
+
+    #[test]
+    fn builtin_workflow_native_graphs_keep_node_ids_contracts_and_approval() {
+        for shared in wisp_core::builtin_workflows::templates() {
+            let native = crate::webview_import::workflow_from_contract(shared.clone()).unwrap();
+            assert!(native.is_builtin());
+            assert_eq!(native.description, shared.description);
+            assert_eq!(
+                serde_json::to_value(native.approval).unwrap(),
+                serde_json::to_value(shared.proposal.approval_policy).unwrap()
+            );
+            assert_eq!(native.tasks.len(), shared.proposal.tasks.len());
+            let batch = native.batch();
+            crate::delegation::validate_template_batch(batch.clone()).unwrap();
+            for (index, original) in shared.proposal.tasks.iter().enumerate() {
+                let task = &batch["tasks"][index];
+                assert_eq!(task["id"], original.id);
+                assert_eq!(task["depends_on"], json!(original.depends_on));
+                assert_eq!(task["capabilities"], json!(original.capabilities));
+                assert!(task["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&original.instruction));
+                assert_eq!(task.get("output_schema"), original.output_schema.as_ref());
+                assert!(!task.as_object().unwrap().contains_key("budget"));
+                assert!(!task.as_object().unwrap().contains_key("timeout_secs"));
+                if let Some(activity) = &original.run_activity {
+                    assert_eq!(task["run_activity"], json!(activity));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn builtin_workflow_catalog_cannot_be_replaced_or_removed_and_keeps_personal_presets() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
+        let original = list(&store).await;
+        assert_eq!(original.iter().filter(|w| w.is_builtin()).count(), 4);
+        let mut forged = original
+            .iter()
+            .find(|w| w.id == "roundtable")
+            .unwrap()
+            .clone();
+        forged.goal = "altered".into();
+        assert!(upsert(&store, forged.clone()).await.is_err());
+        assert!(remove(&store, "roundtable").await.is_err());
+        assert_eq!(list(&store).await, original);
+        let mut personal = starters().remove(0);
+        personal.goal = "My earlier edit".into();
+        store
+            .set_setting(
+                KEY,
+                &serde_json::to_string(&vec![forged, personal.clone()]).unwrap(),
+            )
+            .await
+            .unwrap();
+        let reopened = list(&store).await;
+        assert_eq!(
+            reopened.iter().find(|w| w.id == personal.id),
+            Some(&personal)
+        );
+        assert_eq!(
+            reopened.iter().find(|w| w.id == "roundtable"),
+            original.iter().find(|w| w.id == "roundtable")
+        );
+        save(&store, &reopened).await.unwrap();
+        let stored: Vec<Workflow> =
+            serde_json::from_str(&store.get_setting(KEY).await.unwrap().unwrap()).unwrap();
+        assert_eq!(stored, [personal]);
+        save(&store, &[]).await.unwrap();
+        assert_eq!(list(&store).await.len(), 4);
+    }
+
+    #[test]
+    fn builtin_workflow_node_identity_survives_copy_rename_and_reserves_generated_ids() {
+        let mut native = crate::webview_import::workflow_from_contract(
+            wisp_core::builtin_workflows::template("develop_computational_method").unwrap(),
+        )
+        .unwrap();
+        native.id.clear();
+        native.name = "Personal method".into();
+        native.tasks[3].title = "新的契约名称".into();
+        let batch = checked(&native).unwrap().batch();
+        assert_eq!(batch["tasks"][3]["id"], "prepare_contract");
+        assert_eq!(
+            batch["tasks"][4]["run_activity"]["input_task_id"],
+            "prepare_contract"
+        );
+        let mut implicit = task("Read", &[]);
+        let mut explicit = task("Second", &[0]);
+        explicit.id = "read".into();
+        assert_eq!(
+            task_ids(&[implicit.clone(), explicit.clone()]),
+            ["read-2", "read"]
+        );
+        implicit.id = "read".into();
+        assert!(checked(&workflow(vec![implicit, explicit.clone()])).is_err());
+        for invalid in ["../read".into(), "Read".into(), "a".repeat(32)] {
+            explicit.id = invalid;
+            explicit.after.clear();
+            assert!(checked(&workflow(vec![explicit.clone()])).is_err());
+        }
+        let old: WorkflowTask =
+            serde_json::from_value(json!({"title":"Read", "instructions":"Read"})).unwrap();
+        assert!(old.id.is_empty());
+        assert_eq!(task_ids(&[old]), ["read"]);
+    }
+
+    #[test]
+    fn workflow_description_is_optional_bounded_metadata_and_keeps_old_revisions() {
+        let plain = checked(&workflow(vec![task("Read", &[])])).unwrap();
+        let legacy = serde_json::to_value(&plain).unwrap();
+        assert!(legacy.get("description").is_none());
+        let restored: Workflow = serde_json::from_value(legacy).unwrap();
+        assert!(restored.description.is_empty());
+        assert_eq!(restored.revision(), plain.revision());
+
+        let mut described = plain.clone();
+        described.description = "  中文文献筛选\nFor the lab.  ".into();
+        let described = checked(&described).unwrap();
+        assert_eq!(described.description, "中文文献筛选\nFor the lab.");
+        assert_eq!(described.message(), plain.message());
+        assert_eq!(described.batch(), plain.batch());
+        assert_eq!(
+            described.clone().given("Input").context,
+            plain.clone().given("Input").context
+        );
+        assert!(!described.reference().contains("For the lab."));
+        // A currently selected template must be reselected after any saved edit.
+        assert_ne!(described.revision(), plain.revision());
+        let round_trip: Workflow =
+            serde_json::from_str(&serde_json::to_string(&described).unwrap()).unwrap();
+        assert_eq!(round_trip, described);
+
+        let mut boundary = plain;
+        boundary.description = format!("  {}  ", "文".repeat(DESCRIPTION_LIMIT));
+        assert_eq!(
+            checked(&boundary).unwrap().description.chars().count(),
+            DESCRIPTION_LIMIT
+        );
+        boundary.description.push('字');
+        assert_eq!(
+            checked(&boundary).unwrap_err().to_string(),
+            "A workflow description is at most 4000 characters"
+        );
+    }
+
+    #[tokio::test]
+    async fn workflow_description_saves_edits_clears_and_reopens_without_losing_older_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
+        let mut input = workflow(vec![task("Read", &[])]);
+        input.description = "  Library note\n筛选方法  ".into();
+        let saved = upsert(&store, input).await.unwrap().pop().unwrap();
+        assert_eq!(saved.description, "Library note\n筛选方法");
+        let mut reopened = list(&store).await.pop().unwrap();
+        assert_eq!(reopened, saved);
+        reopened.description = "x".repeat(DESCRIPTION_LIMIT + 1);
+        assert!(upsert(&store, reopened.clone()).await.is_err());
+        assert_eq!(list(&store).await.pop().unwrap(), saved);
+        reopened.description = "A revised note".into();
+        upsert(&store, reopened.clone()).await.unwrap();
+        assert_eq!(list(&store).await.pop().unwrap(), reopened);
+        reopened.description = "  \n ".into();
+        upsert(&store, reopened).await.unwrap();
+        let all = list(&store).await;
+        assert_eq!(all.len(), 7);
+        assert!(all
+            .iter()
+            .filter(|item| !item.is_builtin())
+            .all(|item| item.description.is_empty()));
+        assert!(!store
+            .get_setting(KEY)
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("description"));
     }
 
     #[test]
@@ -926,7 +1993,7 @@ mod tests {
                 "isolated": false,
                 "model_id": null,
                 "executor": null,
-                "budget": null,
+                "budget": {"max_tokens":0, "max_tool_calls":8, "max_cost_microunits":123456},
                 "timeout_secs": 60,
             }))
             .unwrap()
@@ -942,17 +2009,24 @@ mod tests {
                     &["load", "fit-model"],
                     &["reasoning", "delegation"],
                 ),
-                node("load", &[], &["project_read"]),
-                node("fit-model", &["load"], &["code_run"]),
+                node("load", &[], &["project_read", "image_inspection"]),
+                node("fit-model", &["load"], &["code_run", "visualization"]),
             ],
         };
         let made = from_proposal(proposal, "From screening").unwrap();
         let titles: Vec<&str> = made.tasks.iter().map(|task| task.title.as_str()).collect();
         assert_eq!(titles, ["Load", "Fit model", "Final report"]);
         assert_eq!(made.tasks[1].after, [0]);
+        assert_eq!(made.tasks[1].agent.max_tokens, Some(0));
+        assert_eq!(made.tasks[1].agent.max_tool_calls, Some(8));
+        assert_eq!(made.tasks[1].agent.max_cost_microunits, Some(123456));
         assert_eq!(made.tasks[2].after, [0, 1]);
-        // A capability a template cannot grant is left out.
-        assert_eq!(made.tasks[2].capabilities, ["reasoning"]);
+        assert_eq!(
+            made.tasks[0].capabilities,
+            ["project_read", "image_inspection"]
+        );
+        assert_eq!(made.tasks[1].capabilities, ["code_run", "visualization"]);
+        assert_eq!(made.tasks[2].capabilities, ["reasoning", "delegation"]);
         assert_eq!(made.tasks[0].agent.timeout_secs, Some(60));
         assert_eq!(made.context, "Per sample.");
         // A circle cannot be put in order.
@@ -963,6 +2037,22 @@ mod tests {
             tasks: vec![node("a", &["b"], &[]), node("b", &["a"], &[])],
         };
         assert!(from_proposal(circle, "x").is_err());
+        // Missing host support must not become a weaker, misleading draft.
+        for capability in ["literature_search", "external_research", "unknown"] {
+            let unsupported = wisp_dto::DynamicAgentWorkflowProposal {
+                goal: "Research".into(),
+                context: String::new(),
+                approval_policy: Default::default(),
+                tasks: vec![node("research", &[], &[capability])],
+            };
+            let converted = from_proposal(unsupported, "Research");
+            if capability == "unknown" {
+                let error = converted.unwrap_err();
+                assert!(error.to_string().contains(capability), "{error}");
+            } else {
+                assert_eq!(converted.unwrap().tasks[0].capabilities, [capability]);
+            }
+        }
     }
 
     #[test]
@@ -972,6 +2062,7 @@ mod tests {
             expert: Some(" statistician ".into()),
             model: Some(wisp_core::ModelTier::Inherit),
             profile_id: None,
+            acp_agent_id: None,
             output_schema: Some(json!({
                 "type": "object",
                 "properties": {"r2": {"type": "number"}},
@@ -979,6 +2070,8 @@ mod tests {
             })),
             isolated: true,
             max_tokens: Some(9_000),
+            max_tool_calls: Some(20),
+            max_cost_microunits: Some(500_000),
             timeout_secs: Some(600),
         };
         let made = checked(&workflow(vec![planned.clone()])).unwrap();
@@ -990,6 +2083,8 @@ mod tests {
         assert_eq!(args["output_schema"]["required"][0], "r2");
         assert_eq!(args["isolated"], true);
         assert_eq!(args["budget"]["max_tokens"], 9_000);
+        assert_eq!(args["budget"]["max_tool_calls"], 20);
+        assert_eq!(args["budget"]["max_cost_microunits"], 500_000);
         assert_eq!(args["timeout_secs"], 600);
         // A plain task sends none of them.
         let plain = checked(&workflow(vec![task("Plain", &[])]))
@@ -1004,15 +2099,11 @@ mod tests {
         ] {
             assert!(plain["tasks"][0].get(field).is_none(), "{field}");
         }
-        // A result shape that is not an object, a zero budget or more than
+        // A result shape that is not an object or more than
         // a week is refused.
         for broken in [
             AgentSettings {
                 output_schema: Some(json!(["r2"])),
-                ..AgentSettings::default()
-            },
-            AgentSettings {
-                max_tokens: Some(0),
                 ..AgentSettings::default()
             },
             AgentSettings {
@@ -1151,8 +2242,10 @@ mod tests {
         assert!(told.ends_with("</selected_workflow_template>"));
         assert!(told.contains(&format!("Workflow “{}”", starter.name)));
         assert!(told.contains(&format!("Template id: {}", starter.id)));
-        // The goal and the staged tasks are those a run would send.
-        assert!(told.contains(&starter.message()));
+        // The graph and bindings are host-owned, with an exact template revision.
+        assert!(told.contains("call `run_selected_workflow` once"));
+        assert!(told.contains(&format!("Template revision: {}", starter.revision())));
+        assert!(told.contains(&format!("{:#}", starter.batch())));
         // A workflow removed since fails the send rather than vanishing.
         let gone = reference(&store, "removed").await.unwrap_err();
         assert!(gone.to_string().contains("'removed' is unavailable"));
@@ -1163,17 +2256,20 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
         let start = list(&store).await;
-        assert_eq!(start.len(), 2);
+        assert_eq!(start.len(), 6);
         assert!(start
             .iter()
-            .all(|workflow| workflow.id.starts_with("starter-")));
+            .all(|workflow| workflow.is_builtin() || workflow.id.starts_with("starter-")));
         assert!(start.iter().all(|workflow| checked(workflow).is_ok()));
+        assert!(start[0].tasks[..2]
+            .iter()
+            .all(|task| task.capabilities == ["literature_search"]));
 
         let added = upsert(&store, workflow(vec![task("load", &[])]))
             .await
             .unwrap();
-        assert_eq!(added.len(), 3);
-        let id = added[2].id.clone();
+        assert_eq!(added.len(), 7);
+        let id = added.last().unwrap().id.clone();
         assert!(!id.is_empty());
         // A name is used once, whatever its case.
         let twin = Workflow {
@@ -1187,8 +2283,8 @@ mod tests {
             ..workflow(vec![task("load", &[]), task("fit", &[0])])
         };
         let kept = upsert(&store, changed).await.unwrap();
-        assert_eq!(kept.len(), 3);
-        assert_eq!(kept[2].tasks.len(), 2);
+        assert_eq!(kept.len(), 7);
+        assert_eq!(kept.iter().find(|w| w.id == id).unwrap().tasks.len(), 2);
         let gone = Workflow {
             id: "absent".into(),
             name: "Other".into(),
@@ -1201,6 +2297,6 @@ mod tests {
             remove(&store, id).await.unwrap();
         }
         assert!(remove(&store, &id).await.is_err());
-        assert!(list(&store).await.is_empty());
+        assert!(list(&store).await.iter().all(Workflow::is_builtin));
     }
 }

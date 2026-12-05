@@ -26,10 +26,18 @@ pub struct ModelView {
     /// Which compaction the working set is from: 0 before any. Undoing
     /// a compaction names the one that was looked at.
     pub epoch: i64,
+    /// Saved epoch lineage; includes repairs and new-discussion boundaries.
+    pub epochs: Vec<wisp_dto::ContextEpochDto>,
+    /// Actual user turns retained in the working set, excluding checkpoints.
+    pub kept_turns: usize,
+    /// Current model's window, used for estimates when no request split remains.
+    pub context_window: usize,
+    /// An external agent owns this context; native health advice does not apply.
+    pub acp: bool,
     /// What the latest request of a Wisp turn was made of, tool
-    /// definitions included, while the host still has it; `None` before a
-    /// turn has run since the host started, after a compaction or an undo,
-    /// and for an ACP agent's conversation. `breakdown` then stands alone.
+    /// definitions included. Counts can be restored after restart when the
+    /// saved working-set digest and epoch match; otherwise `breakdown` stands
+    /// alone. ACP conversations do not use native request statistics.
     pub sent: Option<SentContext>,
 }
 
@@ -45,6 +53,8 @@ pub struct SentContext {
     pub details: wisp_core::ContextUsageDetails,
     /// The model's context window; 0 when it is not known.
     pub max_context: usize,
+    /// Counts restored from a saved request, without its in-memory tool/text details.
+    pub restored: bool,
 }
 
 /// What a turn's agent sends, read once the turn is over: its context and
@@ -60,8 +70,98 @@ pub(crate) fn kept(previous: Option<SentContext>, agent: &wisp_core::Agent) -> S
             usage: agent.ctx.context_usage(&schemas, &origins),
             details,
             max_context: agent.ctx.max_context,
+            restored: false,
         },
     }
+}
+
+const SAVED_CONTEXT_KIND: &str = "NativeContextUsage";
+
+/// Counts only: never persist another copy of instructions or tool schemas.
+/// The digest binds them to the exact saved working set and its context epoch.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedContext {
+    kind: String,
+    version: u8,
+    epoch: i64,
+    working_set_hash: String,
+    usage: wisp_core::ContextUsage,
+    turn: crate::output::TokenUsage,
+}
+
+fn working_set_hash(messages: &[Message]) -> anyhow::Result<String> {
+    Ok(wisp_store::canonical_json_sha256(&serde_json::to_value(messages)?).1)
+}
+
+pub(crate) async fn save_request(
+    store: &wisp_store::Store,
+    session: &str,
+    sent: &SentContext,
+    turn: &crate::output::TokenUsage,
+) -> anyhow::Result<()> {
+    let saved = SavedContext {
+        kind: SAVED_CONTEXT_KIND.into(),
+        version: 1,
+        epoch: store.frame_head_epoch(session).await?,
+        working_set_hash: working_set_hash(&store.load_messages(session).await?)?,
+        usage: sent.usage,
+        turn: turn.clone(),
+    };
+    let seq = store.next_session_ui_event_seq(session).await?;
+    store
+        .append_session_ui_event(session, seq, &serde_json::to_string(&saved)?)
+        .await?;
+    Ok(())
+}
+
+fn saved_request(
+    events: &[String],
+    epoch: i64,
+    hash: &str,
+) -> Option<(SentContext, crate::output::TokenUsage)> {
+    for raw in events.iter().rev() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
+        if value.get("kind").and_then(|kind| kind.as_str()) == Some("Usage") {
+            return None;
+        }
+        if value.get("kind").and_then(|kind| kind.as_str()) != Some(SAVED_CONTEXT_KIND) {
+            continue;
+        }
+        // The newest record is authoritative: a mismatch cannot fall back to
+        // an older request that happens to have the same epoch or digest.
+        let saved: SavedContext = serde_json::from_value(value).ok()?;
+        if saved.version != 1 || saved.epoch != epoch || saved.working_set_hash != hash {
+            return None;
+        }
+        return Some((
+            SentContext {
+                usage: saved.usage,
+                details: Default::default(),
+                max_context: saved.turn.max_context,
+                restored: true,
+            },
+            saved.turn,
+        ));
+    }
+    None
+}
+
+pub(crate) async fn restore_request(
+    store: &wisp_store::Store,
+    session: &str,
+    messages: &[Message],
+    epoch: i64,
+) -> anyhow::Result<Option<(SentContext, crate::output::TokenUsage)>> {
+    if crate::acp_turn::chosen(store, session).await?.is_some() {
+        return Ok(None);
+    }
+    Ok(saved_request(
+        &store.load_session_ui_events(session).await?,
+        epoch,
+        &working_set_hash(messages)?,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +200,13 @@ pub(crate) fn breakdown(messages: &[Message]) -> wisp_core::ContextUsage {
 pub(crate) fn fold(messages: &[Message]) -> ModelView {
     let mut view = ModelView {
         breakdown: breakdown(messages),
+        kept_turns: messages
+            .iter()
+            .filter(|message| {
+                message.role == Role::User
+                    && !wisp_store::is_compaction_checkpoint(&message.content.as_text())
+            })
+            .count(),
         ..ModelView::default()
     };
     for message in messages {
@@ -156,6 +263,50 @@ fn clipped(text: &str) -> String {
 mod tests {
     use super::*;
     use wisp_llm::{FunctionCall, ToolCall};
+
+    #[test]
+    fn saved_request_counts_require_the_exact_working_set_and_latest_epoch() {
+        let messages = vec![Message::user("private instructions")];
+        let hash = working_set_hash(&messages).unwrap();
+        let record = SavedContext {
+            kind: SAVED_CONTEXT_KIND.into(),
+            version: 1,
+            epoch: 2,
+            working_set_hash: hash.clone(),
+            usage: wisp_core::ContextUsage {
+                tool_definitions: 600,
+                conversation: 400,
+                ..Default::default()
+            },
+            turn: crate::output::TokenUsage {
+                input: 100,
+                context_tokens: 1_000,
+                max_context: 10_000,
+                ..Default::default()
+            },
+        };
+        let saved = serde_json::to_string(&record).unwrap();
+        assert!(!saved.contains("private instructions"));
+        let mut events = vec![r#"{"kind":"Usage"}"#.into(), saved];
+        let (sent, turn) = saved_request(&events, 2, &hash).unwrap();
+        assert_eq!(sent.usage.tool_definitions, 600);
+        assert!(sent.restored);
+        assert_eq!(sent.details, Default::default());
+        assert_eq!(turn.input, 100);
+        assert!(saved_request(&events, 1, &hash).is_none());
+        assert!(saved_request(
+            &events,
+            2,
+            &working_set_hash(&[Message::user("changed")]).unwrap()
+        )
+        .is_none());
+        events.push(r#"{"kind":"NativeContextUsage","version":2}"#.into());
+        assert!(saved_request(&events, 2, &hash).is_none());
+        events.pop();
+        events.push(r#"{"kind":"Usage","input":20}"#.into());
+        assert!(saved_request(&events, 2, &hash).is_none());
+        assert!(saved_request(&["old event".into()], 2, &hash).is_none());
+    }
 
     #[test]
     fn the_working_set_is_split_by_kind_without_tool_definitions() {
@@ -247,5 +398,6 @@ mod tests {
             ]
         );
         assert!(view.compacted);
+        assert_eq!(view.kept_turns, 1);
     }
 }

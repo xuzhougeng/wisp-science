@@ -12,6 +12,237 @@ const ONE_LINE: usize = 90;
 /// Characters to a token, for an estimate that says it is one.
 const CHARS_PER_TOKEN: usize = 4;
 
+pub const PANEL_GEOMETRY: &str = "gpui_model_view_geometry";
+
+/// Window-local logical pixels. Saved geometry never controls which data is read.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Geometry {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Self {
+            x: 12.,
+            y: 48.,
+            w: 640.,
+            h: 480.,
+        }
+    }
+}
+
+impl Geometry {
+    fn valid(self) -> bool {
+        [self.x, self.y, self.w, self.h]
+            .into_iter()
+            .all(f32::is_finite)
+            && self.w > 0.
+            && self.h > 0.
+    }
+
+    pub fn fit(self, viewport: [f32; 2]) -> Self {
+        let rect = if self.valid() { self } else { Self::default() };
+        let width = viewport[0].max(1.);
+        let height = viewport[1].max(1.);
+        let left = 12f32.min(width / 4.);
+        let top = 48f32.min(height / 4.);
+        let max_w = (width - 2. * left).max(1.);
+        let max_h = (height - top - 12.).max(1.);
+        let w = rect.w.clamp(360f32.min(max_w), max_w);
+        let h = rect.h.clamp(260f32.min(max_h), max_h);
+        Self {
+            x: rect.x.clamp(left, (width - left - w).max(left)),
+            y: rect.y.clamp(top, (height - 12. - h).max(top)),
+            w,
+            h,
+        }
+    }
+
+    pub fn moved(self, delta: [f32; 2], resize: bool, viewport: [f32; 2]) -> Self {
+        if resize {
+            Self {
+                w: (self.w + delta[0])
+                    .max(1.)
+                    .min((viewport[0] - 12. - self.x).max(1.)),
+                h: (self.h + delta[1])
+                    .max(1.)
+                    .min((viewport[1] - 12. - self.y).max(1.)),
+                ..self
+            }
+            .fit(viewport)
+        } else {
+            Self {
+                x: self.x + delta[0],
+                y: self.y + delta[1],
+                ..self
+            }
+            .fit(viewport)
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Placement {
+    pub floating: bool,
+    saved: Option<Geometry>,
+    touched: bool,
+}
+
+impl Placement {
+    pub fn restore(&mut self, value: Option<&str>) {
+        // A late preference read cannot undo the user's current gesture.
+        if !self.touched {
+            self.saved = value
+                .and_then(|value| serde_json::from_str::<Geometry>(value).ok())
+                .filter(|rect| rect.valid());
+        }
+    }
+
+    pub fn encode(&self) -> Option<String> {
+        self.saved
+            .and_then(|rect| serde_json::to_string(&rect).ok())
+    }
+
+    pub fn dock(&mut self) {
+        self.floating = false;
+        self.touched = true;
+    }
+
+    pub fn place(&mut self, rect: Geometry) {
+        self.saved = Some(rect);
+        self.floating = true;
+        self.touched = true;
+    }
+
+    pub fn bounds(&self, viewport: [f32; 2], anchor: Option<Geometry>) -> Geometry {
+        let rect = self.saved.unwrap_or_default().fit(viewport);
+        if self.floating {
+            return rect;
+        }
+        let (right, bottom) = anchor.map_or((viewport[0] - 12., viewport[1] - 84.), |anchor| {
+            (anchor.x + anchor.w, anchor.y - 8.)
+        });
+        Geometry {
+            x: right - rect.w,
+            y: bottom - rect.h,
+            ..rect
+        }
+        .fit(viewport)
+    }
+}
+
+/// A load belongs to one opening of the panel and one selection generation.
+/// Reopening A after B, or closing and reopening A, cannot accept A's old reply.
+#[derive(Default)]
+pub struct Request {
+    generation: u64,
+}
+
+impl Request {
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn ticket(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn accepts(&self, ticket: u64, selected: bool, open: bool) -> bool {
+        self.generation == ticket && selected && open
+    }
+}
+
+pub fn epoch_line(view: &ModelView) -> Option<String> {
+    if view.acp || view.epoch <= 0 {
+        return None;
+    }
+    Some(crate::i18n::fill(
+        if view.compacted {
+            tr("Context version {} · instructions + summary + {} retained turns")
+        } else {
+            tr("Context version {} · instructions + {} retained turns")
+        },
+        &[&view.epoch, &view.kept_turns],
+    ))
+}
+
+fn usage_snapshot(view: &ModelView) -> wisp_dto::ContextUsageSnapshot {
+    let usage = view.sent.as_ref().map_or(view.breakdown, |sent| sent.usage);
+    wisp_dto::ContextUsageSnapshot {
+        used: usage.total(),
+        max: view
+            .sent
+            .as_ref()
+            .map_or(view.context_window, |sent| sent.max_context),
+        breakdown: Some(wisp_dto::ContextUsage {
+            system_prompt: usage.system_prompt,
+            tool_definitions: usage.tool_definitions,
+            rules: usage.rules,
+            skills: usage.skills,
+            mcp_dynamic_tools: usage.mcp_dynamic_tools,
+            subagent_definitions: usage.subagent_definitions,
+            conversation: usage.conversation,
+        }),
+        estimated: true,
+    }
+}
+
+pub fn health(view: &ModelView) -> wisp_dto::context_health::SessionHealthReport {
+    wisp_dto::context_health::session_health(
+        if view.acp {
+            0
+        } else {
+            u64::try_from(view.epoch).unwrap_or(0)
+        },
+        &view.epochs,
+        &usage_snapshot(view),
+    )
+}
+
+pub fn health_line(view: &ModelView) -> Option<String> {
+    use wisp_dto::context_health::SessionHealth;
+    let report = health(view);
+    if report.compactions == 0 {
+        return None;
+    }
+    let level = match report.level {
+        SessionHealth::Ok => tr("OK"),
+        SessionHealth::SplitSoon => tr("consider splitting soon"),
+        SessionHealth::SplitNow => tr("split now"),
+    };
+    Some(match report.latest_freed {
+        Some(freed) => crate::i18n::fill(
+            tr("Context health: {} · compacted {} times · last freed {}%"),
+            &[&level, &report.compactions, &format!("{:.0}", freed * 100.)],
+        ),
+        None => crate::i18n::fill(
+            tr("Context health: {} · compacted {} times"),
+            &[&level, &report.compactions],
+        ),
+    })
+}
+
+pub fn nudge(view: &ModelView) -> Option<&'static str> {
+    if view.acp {
+        return None;
+    }
+    let snapshot = usage_snapshot(view);
+    if wisp_dto::context_health::is_danger(snapshot.used, snapshot.max) {
+        Some(tr(
+            "The context is nearly full. Compact it, start a new conversation, or hand off a summary.",
+        ))
+    } else if health(view).level != wisp_dto::context_health::SessionHealth::Ok {
+        Some(tr(
+            "Compaction is freeing less space. Consider a new conversation or hand off a summary.",
+        ))
+    } else {
+        None
+    }
+}
+
 fn tokens(chars: usize) -> String {
     // Anything that is sent costs at least a token.
     compact(chars.div_ceil(CHARS_PER_TOKEN).max(1) as u64)
@@ -186,7 +417,11 @@ pub fn sent_kinds(sent: &SentContext) -> Vec<(Sent, usize, usize)> {
         .into_iter()
         .map(|kind| {
             let tokens = kind.tokens(&sent.usage);
-            (kind, tokens, (tokens * 100 + all / 2) / all)
+            (
+                kind,
+                tokens,
+                ((tokens as u128 * 100 + all as u128 / 2) / all as u128) as usize,
+            )
         })
         .collect()
 }
@@ -261,10 +496,17 @@ pub fn opens(row: &ModelViewRow) -> bool {
     !text.is_empty() && (text != first || first.chars().count() > ONE_LINE)
 }
 
-/// Whether the working set shown can be put back to what it was before
-/// its compaction: it is compacted, and the compaction is named.
+/// Only a current compaction with no subsequent turn can be undone.
+/// Regular pruning need not contain a semantic summary.
 pub fn can_undo(view: &ModelView) -> bool {
-    view.compacted && view.epoch > 0
+    !view.acp
+        && view.epoch > 0
+        && view.epochs.iter().any(|epoch| {
+            epoch.epoch == view.epoch as u64
+                && epoch.strategy != "recovery"
+                && epoch.strategy != wisp_dto::NEW_DISCUSSION_STRATEGY
+                && !epoch.has_new_turns
+        })
 }
 
 #[cfg(test)]
@@ -272,14 +514,256 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_named_compaction_can_be_undone() {
+    fn panel_geometry_stays_visible_when_moved_resized_or_the_window_shrinks() {
+        let rect = Geometry {
+            x: 200.,
+            y: 100.,
+            w: 500.,
+            h: 400.,
+        };
+        assert_eq!(
+            rect.moved([-1000., -1000.], false, [1000., 800.]),
+            Geometry {
+                x: 12.,
+                y: 48.,
+                ..rect
+            }
+        );
+        assert_eq!(
+            rect.moved([2000., 2000.], false, [1000., 800.]),
+            Geometry {
+                x: 488.,
+                y: 388.,
+                ..rect
+            }
+        );
+        assert_eq!(
+            rect.moved([2000., 2000.], true, [1000., 800.]),
+            Geometry {
+                w: 788.,
+                h: 688.,
+                ..rect
+            }
+        );
+        assert_eq!(
+            rect.moved([-2000., -2000.], true, [1000., 800.]),
+            Geometry {
+                w: 360.,
+                h: 260.,
+                ..rect
+            }
+        );
+        let small = rect.fit([300., 200.]);
+        assert_eq!(
+            small,
+            Geometry {
+                x: 12.,
+                y: 48.,
+                w: 276.,
+                h: 140.
+            }
+        );
+        let corrupt = Geometry {
+            x: f32::NAN,
+            ..rect
+        }
+        .fit([1000., 800.]);
+        assert_eq!(corrupt, Geometry::default());
+    }
+
+    #[test]
+    fn panel_docking_tracks_the_meter_and_floating_geometry_survives_a_restart() {
+        let rect = Geometry {
+            x: 120.,
+            y: 90.,
+            w: 480.,
+            h: 300.,
+        };
+        let mut placement = Placement::default();
+        placement.place(rect);
+        let saved = placement.encode().unwrap();
+        placement.dock();
+        let anchor = Geometry {
+            x: 800.,
+            y: 700.,
+            w: 40.,
+            h: 20.,
+        };
+        assert_eq!(
+            placement.bounds([1000., 800.], Some(anchor)),
+            Geometry {
+                x: 360.,
+                y: 392.,
+                ..rect
+            }
+        );
+        placement.place(rect);
+        assert_eq!(placement.bounds([1000., 800.], Some(anchor)), rect);
+        let mut restarted = Placement::default();
+        restarted.restore(Some(&saved));
+        assert!(!restarted.floating);
+        assert_eq!(restarted.encode().unwrap(), saved);
+        for bad in ["{}", "null", "not json", r#"{"x":0,"y":0,"w":-1,"h":30}"#] {
+            let mut invalid = Placement::default();
+            invalid.restore(Some(bad));
+            assert!(invalid.encode().is_none());
+        }
+    }
+
+    #[test]
+    fn panel_late_preferences_cannot_replace_a_current_move_and_cancel_restores_docking() {
+        let mut placement = Placement::default();
+        let original = placement.clone();
+        let rect = Geometry {
+            x: 120.,
+            y: 90.,
+            w: 480.,
+            h: 300.,
+        };
+        placement.place(rect);
+        placement.restore(None);
+        assert_eq!(placement.bounds([1000., 800.], None), rect);
+        placement = original;
+        assert!(!placement.floating);
+        assert!(placement.encode().is_none());
+        placement.dock();
+        placement.restore(Some(&serde_json::to_string(&rect).unwrap()));
+        assert!(placement.encode().is_none());
+    }
+
+    fn epoch(id: u64, parent: u64, before: u64, after: u64) -> wisp_dto::ContextEpochDto {
+        wisp_dto::ContextEpochDto {
+            epoch: id,
+            parent_epoch: parent,
+            strategy: "manual".into(),
+            kind: "semantic".into(),
+            before_tokens: before,
+            after_tokens: after,
+            initial_head_seq: 10,
+            first_kept_seq: None,
+            checkpoint_seq: Some(2),
+            ui_event_seq: None,
+            has_new_turns: false,
+        }
+    }
+
+    #[test]
+    fn version_and_health_use_the_active_lineage_and_current_working_set() {
+        let mut view = ModelView {
+            epoch: 2,
+            epochs: vec![epoch(1, 0, 1_000, 200), epoch(2, 1, 1_000, 800)],
+            kept_turns: 4,
+            compacted: true,
+            context_window: 1_000,
+            breakdown: ContextUsage {
+                conversation: 200,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            epoch_line(&view).as_deref(),
+            Some("Context version 2 · instructions + summary + 4 retained turns")
+        );
+        assert_eq!(
+            health_line(&view).as_deref(),
+            Some("Context health: consider splitting soon · compacted 2 times · last freed 20%")
+        );
+        assert!(nudge(&view).unwrap().starts_with("Compaction is freeing"));
+        // An undo ignores the former head, even if a stale historical row is present.
+        view.epoch = 1;
+        view.compacted = false;
+        assert_eq!(
+            epoch_line(&view).as_deref(),
+            Some("Context version 1 · instructions + 4 retained turns")
+        );
+        assert_eq!(health(&view).compactions, 1);
+        assert!(nudge(&view).is_none());
+        view.epochs[0].before_tokens = 0;
+        assert_eq!(
+            health_line(&view).as_deref(),
+            Some("Context health: OK · compacted 1 times")
+        );
+        view.epoch = 0;
+        assert!(epoch_line(&view).is_none());
+        assert!(health_line(&view).is_none());
+    }
+
+    #[test]
+    fn full_context_nudge_uses_latest_request_and_never_advises_an_acp_agent() {
+        let mut view = ModelView {
+            context_window: 1_000,
+            breakdown: ContextUsage {
+                conversation: 950,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            nudge(&view)
+                .unwrap()
+                .starts_with("The context is nearly full")
+        );
+        // Prefer the latest request, including its window, over the fallback.
+        view.sent = Some(SentContext {
+            usage: ContextUsage {
+                conversation: 400,
+                ..Default::default()
+            },
+            max_context: 1_000,
+            ..Default::default()
+        });
+        assert!(nudge(&view).is_none());
+        view.sent.as_mut().unwrap().usage.conversation = 950;
+        assert!(nudge(&view).is_some());
+        view.acp = true;
+        view.epoch = 2;
+        view.epochs = vec![epoch(1, 0, 1_000, 950), epoch(2, 1, 1_000, 950)];
+        assert!(epoch_line(&view).is_none());
+        assert!(health_line(&view).is_none());
+        assert!(nudge(&view).is_none());
+    }
+
+    #[test]
+    fn model_view_replies_cannot_cross_a_reopen_or_a_selection_generation() {
+        let mut request = Request::default();
+        let mut state = crate::state::WorkspaceState::default();
+        state.select(Some("project".into()), Some("A".into()));
+        let selected = state.selection();
+        request.invalidate();
+        let old = request.ticket();
+        assert!(request.accepts(old, state.current(&selected), true));
+        assert!(!request.accepts(old, true, false));
+        state.select(Some("project".into()), Some("B".into()));
+        state.select(Some("project".into()), Some("A".into()));
+        assert!(!request.accepts(old, state.current(&selected), true));
+        request.invalidate();
+        assert!(!request.accepts(old, true, true));
+        assert!(request.accepts(request.ticket(), true, true));
+    }
+
+    #[test]
+    fn only_the_current_compaction_without_new_turns_can_be_undone() {
         let mut view = ModelView::default();
         assert!(!can_undo(&view));
         view.compacted = true;
         assert!(!can_undo(&view));
         view.epoch = 2;
+        assert!(!can_undo(&view));
+        view.epochs = vec![epoch(2, 1, 1_000, 800)];
         assert!(can_undo(&view));
         view.compacted = false;
+        view.epochs[0].kind = "prune_only".into();
+        assert!(can_undo(&view));
+        view.epochs[0].has_new_turns = true;
+        assert!(!can_undo(&view));
+        view.epochs[0].has_new_turns = false;
+        view.epochs[0].strategy = wisp_dto::NEW_DISCUSSION_STRATEGY.into();
+        assert!(!can_undo(&view));
+        view.epochs[0].strategy = "recovery".into();
+        assert!(!can_undo(&view));
+        view.epochs[0].strategy = "manual".into();
+        view.acp = true;
         assert!(!can_undo(&view));
     }
 
@@ -327,6 +811,7 @@ mod tests {
             },
             epoch: 0,
             sent: None,
+            ..Default::default()
         };
         assert_eq!(
             by_kind(&view),
@@ -369,6 +854,7 @@ mod tests {
                 ..Default::default()
             },
             max_context: 200_000,
+            restored: false,
         }
     }
 
@@ -399,6 +885,32 @@ mod tests {
             sent_line(&unknown),
             "The latest request to the model: about 20.0k tokens."
         );
+    }
+
+    #[test]
+    fn restored_counts_keep_percentages_without_offering_missing_details() {
+        let original = sent();
+        let restored = SentContext {
+            details: Default::default(),
+            restored: true,
+            ..original.clone()
+        };
+        assert_eq!(sent_kinds(&restored), sent_kinds(&original));
+        assert_eq!(sent_line(&restored), sent_line(&original));
+        assert!(
+            Sent::ALL
+                .into_iter()
+                .all(|kind| !sent_opens(&restored, kind))
+        );
+        let large = SentContext {
+            usage: ContextUsage {
+                conversation: usize::MAX,
+                ..Default::default()
+            },
+            max_context: usize::MAX,
+            ..restored
+        };
+        assert_eq!(sent_kinds(&large)[6].2, 100);
     }
 
     #[test]
@@ -456,6 +968,7 @@ mod tests {
             breakdown: Default::default(),
             epoch: 0,
             sent: None,
+            ..Default::default()
         };
         assert_eq!(share(&tool, &view), "≈750 · 25%");
 

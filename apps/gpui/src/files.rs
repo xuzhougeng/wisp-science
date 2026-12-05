@@ -4,6 +4,13 @@
 //! Paths are project-relative with `/` separators on every platform, which is
 //! the only form the host accepts.
 use crate::i18n::tr;
+
+pub fn is_video(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("webm"))
+}
 use wisp_dto::{
     DirEntry, FileContent,
     native_files::{Directory, Preview, SCHEMA},
@@ -232,6 +239,17 @@ impl FilesState {
         ticket.generation == latest && Some(&ticket.project) == self.project.as_ref()
     }
 
+    /// Bind an action on the shown picture to this opening, including a
+    /// close/reopen of the same path. Directory refreshes do not invalidate it.
+    pub fn preview_ticket(&self) -> Option<Ticket> {
+        Some(Ticket {
+            generation: self.preview_generation,
+            preview: true,
+            project: self.project.clone()?,
+            path: self.preview_path.clone()?,
+        })
+    }
+
     pub fn accept_directory(&mut self, ticket: &Ticket, directory: Directory) -> bool {
         if ticket.preview
             || !self.current(ticket)
@@ -398,17 +416,21 @@ pub fn is_html(path: &str) -> bool {
         .any(|kind| name.ends_with(kind))
 }
 
-/// Whether a file is shown as a page: an HTML file small enough to lay out
-/// in full (a larger one is shown as its source).
+/// Only complete, bounded HTML can be presented as a page.
 pub fn html_page(content: &FileContent) -> bool {
     is_html(&content.path)
+        && !content.truncated
         && content
             .text
             .as_ref()
-            .is_some_and(|text| text.len() <= MARKDOWN_LIMIT)
+            .is_some_and(|text| text.len() as u64 <= wisp_dto::native_files::HTML_PREVIEW_MAX_BYTES)
 }
 
 pub fn preview_mode(content: &FileContent) -> PreviewMode {
+    // RTF may arrive as a UTF-8 head; its rich preview still owns the display.
+    if wisp_app::document_preview::is_supported(&content.path) {
+        return PreviewMode::Binary;
+    }
     match &content.text {
         None => PreviewMode::Binary,
         Some(text) if is_markdown(&content.path) && text.len() <= MARKDOWN_LIMIT => {
@@ -418,10 +440,25 @@ pub fn preview_mode(content: &FileContent) -> PreviewMode {
     }
 }
 
+/// The source input can supply a passage only while it is the visible surface.
+/// A successfully parsed specialized reader replaces the input until source mode.
+pub fn text_preview_selectable(content: &FileContent, as_text: bool, rendered: bool) -> bool {
+    if preview_mode(content) != PreviewMode::Text {
+        return false;
+    }
+    if rendered || wisp_app::notebook::is_notebook(&content.path) || html_page(content) {
+        return as_text;
+    }
+    true
+}
+
 /// One line under the preview title: size, and whether the host cut the file.
 pub fn preview_note(content: &FileContent) -> String {
     let size = content.total_bytes.map(size_label);
-    match (size, content.truncated) {
+    match (
+        size,
+        content.truncated && !wisp_app::document_preview::is_supported(&content.path),
+    ) {
         (Some(size), true) => crate::i18n::fill(tr("{} · showing the first 1 MB"), &[&size]),
         (Some(size), false) => size,
         (None, true) => tr("Showing the first 1 MB").into(),
@@ -467,6 +504,8 @@ pub struct RemoteBrowse {
 /// read, never kept: a picture lives in the window while it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteLook {
+    /// Unique read identity, including close/reopen of the same path.
+    pub request: uuid::Uuid,
     pub alias: String,
     pub path: String,
     /// Its size, as the listing said and then as the host answered.
@@ -478,6 +517,8 @@ pub struct RemoteLook {
 /// What a file of a host is shown as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteShown {
+    RichDocument,
+    Workbook,
     Pdf,
     Document(String),
     /// Text, cut to its first megabyte when `truncated`.
@@ -496,6 +537,7 @@ pub enum RemoteShown {
 impl RemoteLook {
     pub fn new(alias: String, path: String, listed: Option<u64>) -> Self {
         Self {
+            request: uuid::Uuid::new_v4(),
             alias,
             path,
             size: listed,
@@ -516,6 +558,8 @@ impl RemoteLook {
             RemoteFileBody::Picture { .. } => RemoteShown::Picture,
             RemoteFileBody::Pdf(_) => RemoteShown::Pdf,
             RemoteFileBody::Document(text) => RemoteShown::Document(text.clone()),
+            RemoteFileBody::RichDocument(_) => RemoteShown::RichDocument,
+            RemoteFileBody::Workbook(_) => RemoteShown::Workbook,
             RemoteFileBody::TooLarge { limit } => RemoteShown::TooLarge(*limit),
             RemoteFileBody::NotShown => RemoteShown::NotShown,
         }));
@@ -648,7 +692,7 @@ pub fn origin_detail(origin: &wisp_server::desktop::FileOrigin) -> String {
 }
 
 /// A delimited text file laid out as a table: the first rows and
-/// columns, each cell bounded.
+/// columns, with each displayed cell retaining its full source value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     pub header: Vec<String>,
@@ -661,159 +705,84 @@ pub struct Table {
 
 pub const TABLE_ROWS: usize = 200;
 pub const TABLE_COLUMNS: usize = 30;
-const TABLE_CELL: usize = 80;
 
 /// One record of a delimited file, by the usual quoting rules: a quoted
 /// field may hold the delimiter, a line break and a doubled quote.
-fn records(text: &str, delimiter: char) -> Vec<Vec<String>> {
+fn records(text: &str, delimiter: char, truncated: bool) -> Option<Vec<Vec<String>>> {
     let mut records = vec![];
     let mut record = vec![];
     let mut field = String::new();
     let mut quoted = false;
-    let mut chars = text.chars().peekable();
+    let mut closed = false;
+    let mut started = false;
+    let mut chars = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .chars()
+        .peekable();
     while let Some(ch) = chars.next() {
+        if quoted {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    quoted = false;
+                    closed = true;
+                }
+            } else {
+                field.push(ch);
+            }
+            continue;
+        }
         match ch {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                chars.next();
-                field.push('"');
+            '"' if field.is_empty() && !closed => {
+                quoted = true;
+                started = true;
             }
-            '"' if quoted => quoted = false,
-            '"' if field.is_empty() => quoted = true,
-            ch if ch == delimiter && !quoted => record.push(std::mem::take(&mut field)),
-            '\r' if !quoted => {}
-            '\n' if !quoted => {
+            ch if ch == delimiter => {
                 record.push(std::mem::take(&mut field));
-                records.push(std::mem::take(&mut record));
+                closed = false;
+                started = true;
             }
-            ch => field.push(ch),
+            '\r' | '\n' => {
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                if started || !field.is_empty() || !record.is_empty() {
+                    record.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut record));
+                }
+                closed = false;
+                started = false;
+            }
+            _ if closed => return None,
+            ch => {
+                field.push(ch);
+                started = true;
+            }
         }
     }
-    if !field.is_empty() || !record.is_empty() {
-        record.push(field);
-        records.push(record);
+    // The reader may have stopped in the middle of any field, even after a
+    // closing quote. Keep only records terminated before that read boundary.
+    if !truncated {
+        if quoted {
+            return None;
+        }
+        if started || !record.is_empty() {
+            record.push(field);
+            records.push(record);
+        }
     }
-    // A blank line is not a record.
-    records.retain(|record| record.len() > 1 || !record[0].trim().is_empty());
-    records
+    Some(records)
 }
 
-/// A notebook output is cut here, so one long log does not bury the rest.
-const NOTEBOOK_OUTPUT: usize = 4_000;
-
-/// A Jupyter notebook (`.ipynb`) as Markdown to read: its text cells as
-/// they are, each code cell fenced in the notebook's language with its run
-/// number, and what the cell printed, returned or raised after it. Figures
-/// are named, not drawn. `None` when the file is not a notebook that can be
-/// read, so it is shown as text.
-pub fn notebook(path: &str, text: &str) -> Option<String> {
-    if !file_name(path).to_ascii_lowercase().ends_with(".ipynb") {
-        return None;
-    }
-    let book: serde_json::Value = serde_json::from_str(text).ok()?;
-    let cells = book.get("cells")?.as_array()?;
-    // Text kept as one string or as a list of lines.
-    let joined = |value: Option<&serde_json::Value>| -> String {
-        match value {
-            Some(serde_json::Value::String(text)) => text.clone(),
-            Some(serde_json::Value::Array(lines)) => lines
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect::<String>(),
-            _ => String::new(),
-        }
-    };
-    let clipped = |text: String| -> String {
-        let text = text.trim_end().to_owned();
-        if text.chars().count() <= NOTEBOOK_OUTPUT {
-            return text;
-        }
-        let mut cut: String = text.chars().take(NOTEBOOK_OUTPUT).collect();
-        cut.push_str("\n…");
-        cut
-    };
-    // A fence longer than any run of backticks inside, so nothing closes it.
-    let fenced = |text: &str, language: &str| -> String {
-        let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-        let fence = "`".repeat(longest.max(2) + 1);
-        format!("{fence}{language}\n{text}\n{fence}")
-    };
-    let metadata = book.get("metadata");
-    let language = metadata
-        .and_then(|m| {
-            m.pointer("/kernelspec/language")
-                .or_else(|| m.pointer("/language_info/name"))
-        })
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("python")
-        .to_owned();
-    let mut parts = Vec::new();
-    for cell in cells {
-        let source = joined(cell.get("source"));
-        match cell.get("cell_type").and_then(serde_json::Value::as_str) {
-            Some("markdown") => {
-                if !source.trim().is_empty() {
-                    parts.push(source.trim_end().to_owned());
-                }
-            }
-            Some("code") => {
-                let run = cell
-                    .get("execution_count")
-                    .and_then(serde_json::Value::as_u64)
-                    .map(|count| format!("[{count}]"))
-                    .unwrap_or_else(|| "[ ]".into());
-                parts.push(format!(
-                    "`{run}`\n\n{}",
-                    fenced(source.trim_end(), &language)
-                ));
-                let outputs = cell
-                    .get("outputs")
-                    .and_then(serde_json::Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                for output in outputs {
-                    let data = output.get("data");
-                    let shown = match output
-                        .get("output_type")
-                        .and_then(serde_json::Value::as_str)
-                    {
-                        Some("stream") => Some(clipped(joined(output.get("text")))),
-                        Some("error") => {
-                            let name = joined(output.get("ename"));
-                            let value = joined(output.get("evalue"));
-                            Some(format!("{name}: {value}"))
-                        }
-                        _ if data.is_some_and(|data| {
-                            data.get("image/png").is_some()
-                                || data.get("image/jpeg").is_some()
-                                || data.get("image/svg+xml").is_some()
-                        }) =>
-                        {
-                            parts.push(format!("*{}*", tr("A figure is here.")));
-                            None
-                        }
-                        _ => data
-                            .map(|data| clipped(joined(data.get("text/plain"))))
-                            .filter(|text| !text.is_empty()),
-                    };
-                    if let Some(shown) = shown.filter(|text| !text.trim().is_empty()) {
-                        parts.push(fenced(&shown, "text"));
-                    }
-                }
-            }
-            Some(_) if !source.trim().is_empty() => parts.push(fenced(source.trim_end(), "text")),
-            _ => {}
-        }
-    }
-    Some(if parts.is_empty() {
-        tr("This notebook has no cells.").to_owned()
-    } else {
-        parts.join("\n\n")
-    })
-}
-
-/// The table in a `.csv` or `.tsv` file, when it has one: at least a
-/// header and two columns. Anything else is shown as text.
+/// Delimited files with at least two columns. Other/malformed inputs stay raw.
 pub fn table(path: &str, text: &str) -> Option<Table> {
+    table_preview(path, text, false)
+}
+
+pub fn table_preview(path: &str, text: &str, truncated: bool) -> Option<Table> {
     let name = file_name(path).to_ascii_lowercase();
     let delimiter = if name.ends_with(".csv") {
         ','
@@ -822,25 +791,15 @@ pub fn table(path: &str, text: &str) -> Option<Table> {
     } else {
         return None;
     };
-    let mut all = records(text, delimiter);
+    let mut all = records(text, delimiter, truncated)?;
     let widest = all.iter().map(Vec::len).max()?;
     if widest < 2 {
         return None;
     }
-    let clip = |cell: &String| -> String {
-        let cell = cell.trim();
-        if cell.chars().count() <= TABLE_CELL {
-            cell.to_owned()
-        } else {
-            let mut cut: String = cell.chars().take(TABLE_CELL).collect();
-            cut.push('…');
-            cut
-        }
-    };
     let shown = widest.min(TABLE_COLUMNS);
     let row = |record: &Vec<String>| -> Vec<String> {
         (0..shown)
-            .map(|column| record.get(column).map(clip).unwrap_or_default())
+            .map(|column| record.get(column).cloned().unwrap_or_default())
             .collect()
     };
     let header = row(&all.remove(0));
@@ -851,6 +810,54 @@ pub fn table(path: &str, text: &str) -> Option<Table> {
         more_rows,
         more_columns: widest - shown,
     })
+}
+
+impl Table {
+    /// A literal, read-only sheet reuses the native grid's range and cell
+    /// inspection machinery. Row 1 is the file's header, not synthetic data.
+    pub fn workbook(
+        &self,
+        name: &str,
+        source_truncated: bool,
+    ) -> wisp_dto::workbook_preview::Workbook {
+        use wisp_dto::workbook_preview::{Cell, Sheet, Workbook};
+        let rows = self.rows.len().saturating_add(1);
+        let columns = self.header.len();
+        let truncated = source_truncated || self.more_rows != 0 || self.more_columns != 0;
+        let cells = std::iter::once(&self.header)
+            .chain(self.rows.iter())
+            .enumerate()
+            .flat_map(|(row, values)| {
+                values
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, text)| !text.is_empty())
+                    .map(move |(column, text)| Cell {
+                        row: row as u32,
+                        column: column as u32,
+                        text: text.clone(),
+                        formula: None,
+                    })
+            })
+            .collect();
+        Workbook {
+            truncated,
+            sheets: vec![Sheet {
+                name: name.to_owned(),
+                rows: rows as u32,
+                columns: columns as u32,
+                original_rows: rows.saturating_add(self.more_rows).min(u32::MAX as usize) as u32,
+                original_columns: columns
+                    .saturating_add(self.more_columns)
+                    .min(u32::MAX as usize) as u32,
+                cells,
+                merges: vec![],
+                links: vec![],
+                truncated,
+                error: None,
+            }],
+        }
+    }
 }
 
 /// What a table leaves out, in a line; nothing when it shows everything.
@@ -1209,6 +1216,13 @@ pub fn unsaved_note(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn native_video_files_offer_the_system_player() {
+        assert!(super::is_video("media/clip.MP4"));
+        assert!(super::is_video("clip.webm"));
+        assert!(!super::is_video("clip.mp4.txt"));
+        assert!(!super::is_video("image.png"));
+    }
+    #[test]
     fn a_tile_shows_pictures_it_can_draw_and_not_too_large() {
         assert!(thumbnail("volcano.PNG", 2_000));
         assert!(thumbnail("figure.svg", 10));
@@ -1245,6 +1259,111 @@ mod tests {
         assert_eq!(remote_child("/", "scratch"), "/scratch");
         // A name is taken as it is, whatever is in it.
         assert_eq!(remote_child("/data/", "run 1; x"), "/data/run 1; x");
+    }
+
+    #[test]
+    fn notebook_html_workbook_remote_reopen_has_a_new_request_even_for_the_same_path() {
+        for path in [
+            "/data/qc.ipynb",
+            "/data/report.html",
+            "/data/results.xlsx",
+            "/data/analysis.ods",
+            "/data/results.xls",
+            "/data/results.xlsb",
+            "/data/paper.docx",
+            "/data/slides.pptx",
+            "/data/paper.odt",
+        ] {
+            let old = RemoteLook::new("gpu".into(), path.into(), None);
+            let mut browse = RemoteBrowse {
+                alias: "gpu".into(),
+                path: "/data".into(),
+                listing: None,
+                error: None,
+                look: Some(old.clone()),
+            };
+            browse.look = None;
+            assert!(
+                browse
+                    .look
+                    .as_ref()
+                    .filter(|look| look.request == old.request)
+                    .is_none()
+            );
+            browse.look = Some(RemoteLook::new(old.alias.clone(), old.path.clone(), None));
+            assert!(
+                browse
+                    .look
+                    .as_ref()
+                    .filter(|look| look.request == old.request)
+                    .is_none()
+            );
+            assert!(browse.look.unwrap().shown.is_none());
+        }
+    }
+
+    #[test]
+    fn office_images_remote_answer_keeps_large_payload_with_the_reader() {
+        let mut look = RemoteLook::new("gpu".into(), "/data/paper.docx".into(), None);
+        look.answered(&wisp_server::desktop::RemoteFile {
+            alias: look.alias.clone(),
+            path: look.path.clone(),
+            size: Some(300),
+            body: wisp_server::desktop::RemoteFileBody::RichDocument(vec![
+                wisp_dto::notebook_preview::Part::Image {
+                    png: vec![1, 2, 3],
+                    width: 1,
+                    height: 1,
+                },
+            ]),
+        });
+        assert_eq!(look.shown, Some(Ok(RemoteShown::RichDocument)));
+        assert!(look.message().is_none());
+    }
+
+    #[test]
+    fn office_images_text_containers_use_the_rich_preview_and_reject_stale_replies() {
+        for path in [
+            "paper.rtf",
+            "paper.docx",
+            "talk.pptx",
+            "paper.odt",
+            "paper.epub",
+        ] {
+            let mut content = preview("p", path, "source head").content;
+            content.truncated = true;
+            assert_eq!(preview_mode(&content), PreviewMode::Binary);
+            assert!(!preview_note(&content).contains("1 MB"));
+            let mut files = FilesState::default();
+            files.set_project(Some("p"));
+            files.begin_preview(path).unwrap();
+            let old = files.preview_ticket().unwrap();
+            files.close_preview();
+            files.begin_preview(path).unwrap();
+            assert!(!files.current(&old));
+            let reopened = files.preview_ticket().unwrap();
+            files.set_project(Some("q"));
+            assert!(!files.current(&reopened));
+        }
+    }
+
+    #[test]
+    fn workbook_remote_answer_keeps_payload_with_the_reader() {
+        let mut look = RemoteLook::new("gpu".into(), "/data/a.xlsx".into(), None);
+        look.answered(&wisp_server::desktop::RemoteFile {
+            alias: look.alias.clone(),
+            path: look.path.clone(),
+            size: Some(400),
+            body: wisp_server::desktop::RemoteFileBody::Workbook(
+                wisp_dto::workbook_preview::Workbook {
+                    sheets: vec![],
+                    truncated: false,
+                },
+            ),
+        });
+        assert_eq!(look.shown, Some(Ok(RemoteShown::Workbook)));
+        assert_eq!(look.message(), None);
+        assert_eq!(look.note(), "400 B");
     }
 
     #[test]
@@ -1462,7 +1581,7 @@ mod tests {
             found.rows,
             [
                 vec!["S01", "1200", "clean, no adapters"],
-                vec!["S02", "950", "said \"odd\"\nand more"],
+                vec!["S02", "  950 ", "said \"odd\"\nand more"],
                 // A short row is padded, a blank line skipped.
                 vec!["S03", "10", ""],
             ]
@@ -1489,10 +1608,51 @@ mod tests {
         assert_eq!(found.header.len(), TABLE_COLUMNS);
         assert_eq!(found.rows.len(), TABLE_ROWS);
         assert_eq!((found.more_rows, found.more_columns), (12, 5));
-        assert_eq!(found.rows[0][1].chars().count(), 81);
+        assert_eq!(found.rows[0][1], "x".repeat(200));
         assert_eq!(
             table_note(&found).unwrap(),
             "12 more rows and 5 more columns are not shown."
+        );
+    }
+
+    #[test]
+    fn delimited_cells_keep_whitespace_long_unicode_and_quoted_line_breaks() {
+        let value = format!("  中文🧪{}\r\nsecond\t\"quoted\"  ", "α".repeat(100));
+        let source = format!(
+            "\u{feff}id,value\r\n0007,\"{}\"\r",
+            value.replace('"', "\"\"")
+        );
+        let found = table("data.CSV", &source).unwrap();
+        assert_eq!(found.header, ["id", "value"]);
+        assert_eq!(found.rows, [vec!["0007".to_owned(), value.clone()]]);
+        let book = found.workbook("data.CSV", false);
+        let sheet = &book.sheets[0];
+        assert_eq!((sheet.rows, sheet.columns, sheet.original_rows), (2, 2, 2));
+        assert_eq!(sheet.cell(0, 0).unwrap().text, "id");
+        assert_eq!(sheet.cell(1, 1).unwrap().text, value);
+        assert!(sheet.cells.iter().all(|cell| cell.formula.is_none()));
+        assert!(sheet.merges.is_empty() && sheet.links.is_empty());
+        assert!(!sheet.truncated && !book.truncated);
+        let literal = table("data.tsv", "key\tvalue\none\t=1+2\rthree\t  x  \r").unwrap();
+        assert_eq!(literal.rows, [vec!["one", "=1+2"], vec!["three", "  x  "]]);
+    }
+
+    #[test]
+    fn delimited_cut_sources_keep_only_complete_records_and_malformed_full_sources_stay_raw() {
+        for tail in ["2,cut", "2,\"quoted\ncut", "2,\"closed\"", "2,"] {
+            let text = format!("id,value\r\n1,kept\r\n{tail}");
+            let table = table_preview("data.csv", &text, true).unwrap();
+            assert_eq!(table.rows, [vec!["1", "kept"]]);
+            assert!(table.workbook("data.csv", true).truncated);
+        }
+        let complete = table_preview("data.csv", "a,b\n1,2\n", true).unwrap();
+        assert_eq!(complete.rows, [vec!["1", "2"]]);
+        assert!(table_preview("data.csv", "a,cut", true).is_none());
+        assert!(table("data.csv", "a,b\n1,\"unterminated").is_none());
+        assert!(table("data.csv", "a,b\n1,\"closed\"junk").is_none());
+        assert_eq!(
+            table("data.csv", "a,b\n1,\"\"").unwrap().rows,
+            [vec!["1", ""]]
         );
     }
 
@@ -1552,6 +1712,40 @@ mod tests {
             files.preview.as_ref().unwrap().text.as_deref(),
             Some("# 笔记")
         );
+    }
+
+    #[test]
+    fn picture_and_workbook_actions_keep_their_preview_opening_across_async_work() {
+        for path in [
+            "figure.svg",
+            "results.xlsx",
+            "analysis.ods",
+            "results.xls",
+            "results.xlsb",
+        ] {
+            let mut files = FilesState::default();
+            assert!(files.preview_ticket().is_none());
+            files.set_project(Some("p"));
+            files.begin_preview(path).unwrap();
+            let action = files.preview_ticket().unwrap();
+            files.begin("data").unwrap();
+            assert!(files.current(&action));
+            files.begin_preview("other.svg").unwrap();
+            assert!(!files.current(&action));
+            files.begin_preview(path).unwrap();
+            assert!(!files.current(&action));
+            let reopened = files.preview_ticket().unwrap();
+            files.close_preview();
+            assert!(!files.current(&reopened));
+            assert!(files.preview_ticket().is_none());
+            files.begin_preview(path).unwrap();
+            let previous_project = files.preview_ticket().unwrap();
+            files.set_project(Some("q"));
+            files.begin_preview(path).unwrap();
+            files.set_project(Some("p"));
+            files.begin_preview(path).unwrap();
+            assert!(!files.current(&previous_project));
+        }
     }
 
     #[test]
@@ -1633,11 +1827,17 @@ mod tests {
     }
 
     #[test]
-    fn an_html_file_is_shown_as_a_page_unless_it_is_too_large() {
+    fn html_document_preview_requires_complete_bounded_text() {
         let mut content = preview("p", "report/index.HTML", "<h1>Title</h1>").content;
         assert!(is_html("a.htm") && is_html("b.xhtml") && !is_html("html/notes.txt"));
         assert!(html_page(&content));
         content.text = Some("x".repeat(MARKDOWN_LIMIT + 1));
+        assert!(html_page(&content));
+        content.truncated = true;
+        assert!(!html_page(&content));
+        content.truncated = false;
+        content.text =
+            Some("x".repeat(wisp_dto::native_files::HTML_PREVIEW_MAX_BYTES as usize + 1));
         assert!(!html_page(&content));
         content.text = None;
         assert!(!html_page(&content));
@@ -1767,52 +1967,6 @@ mod tests {
     }
 
     #[test]
-    fn a_notebook_reads_as_its_cells_and_what_they_printed() {
-        let book = serde_json::json!({
-            "metadata": {"kernelspec": {"language": "python"}},
-            "cells": [
-                {"cell_type": "markdown", "source": ["# QC\n", "Reads per sample."]},
-                {"cell_type": "code", "execution_count": 3,
-                 "source": "import pandas as pd\nqc = pd.read_csv('qc.csv')",
-                 "outputs": [
-                    {"output_type": "stream", "name": "stdout", "text": ["loaded 12 rows\n"]},
-                    {"output_type": "execute_result", "data": {"text/plain": ["   reads\n0  100"]}},
-                    {"output_type": "display_data", "data": {"image/png": "iVBOR", "text/plain": "<Figure>"}},
-                    {"output_type": "error", "ename": "KeyError", "evalue": "'depth'"}
-                 ]},
-                {"cell_type": "code", "execution_count": null, "source": "", "outputs": []}
-            ]
-        })
-        .to_string();
-        let read = notebook("analysis/qc.ipynb", &book).unwrap();
-        assert!(read.starts_with("# QC\nReads per sample."));
-        assert!(read.contains("`[3]`\n\n```python\nimport pandas as pd"));
-        assert!(read.contains("```text\nloaded 12 rows\n```"));
-        assert!(read.contains("```text\n   reads\n0  100\n```"));
-        assert!(read.contains("*A figure is here.*"));
-        assert!(!read.contains("<Figure>"));
-        assert!(read.contains("KeyError: 'depth'"));
-        assert!(read.contains("`[ ]`"));
-        // Backticks in the code cannot close its fence.
-        let ticks = serde_json::json!({"cells": [
-            {"cell_type": "code", "source": "s = '```'", "outputs": []}
-        ]})
-        .to_string();
-        assert!(
-            notebook("t.ipynb", &ticks)
-                .unwrap()
-                .contains("````python\ns = '```'\n````")
-        );
-        // Not a notebook, or not one that can be read: shown as text.
-        assert_eq!(notebook("qc.json", &book), None);
-        assert_eq!(notebook("cut.ipynb", "{\"cells\": [{\"cell_"), None);
-        assert_eq!(
-            notebook("empty.ipynb", "{\"cells\": []}").unwrap(),
-            "This notebook has no cells."
-        );
-    }
-
-    #[test]
     fn documents_are_told_by_their_kind() {
         for path in [
             "paper.pdf",
@@ -1825,6 +1979,49 @@ mod tests {
         }
         for path in ["qc.csv", "README.md", "figure.png", "pdf", "archive.zip"] {
             assert!(!is_document(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn scientific_source_selection_is_available_only_in_the_visible_input() {
+        for path in [
+            "reads.fasta",
+            "proteins.aln",
+            "structure.pdb",
+            "molecule.mol",
+        ] {
+            let shown = content(path, Some("ACGT\n中文😀"), false);
+            assert!(!text_preview_selectable(&shown, false, true), "{path}");
+            assert!(text_preview_selectable(&shown, true, true), "{path}");
+            // A failed/unsupported scientific parser falls back to the text input.
+            assert!(text_preview_selectable(&shown, false, false), "{path}");
+        }
+        for path in ["page.html", "book.ipynb"] {
+            let shown = content(path, Some("a,b\n1,2"), false);
+            assert!(!text_preview_selectable(&shown, false, false), "{path}");
+            assert!(text_preview_selectable(&shown, true, false), "{path}");
+        }
+        let csv = content("data.csv", Some("a,b\n1,2"), false);
+        assert!(!text_preview_selectable(&csv, false, true));
+        assert!(text_preview_selectable(&csv, true, true));
+        // Reader creation decides whether a malformed/cut CSV falls back to raw.
+        assert!(text_preview_selectable(&csv, false, false));
+        for as_text in [true, false] {
+            assert!(!text_preview_selectable(
+                &content("paper.pdf", None, false),
+                as_text,
+                false
+            ));
+            assert!(!text_preview_selectable(
+                &content("notes.md", Some("# Notes"), false),
+                as_text,
+                false
+            ));
+            assert!(text_preview_selectable(
+                &content("script.py", Some("print('x')"), false),
+                as_text,
+                false
+            ));
         }
     }
 

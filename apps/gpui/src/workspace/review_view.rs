@@ -22,6 +22,34 @@ use crate::{
 };
 
 impl Workspace {
+    pub(super) fn review_transition_row(
+        &self,
+        item: &wisp_dto::native_conversations::Item,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = review::transition(item) else {
+            return div().into_any_element();
+        };
+        let (glyph, text) = review::transition_line(row.phase);
+        div()
+            .h_flex()
+            .gap_2()
+            .px_6()
+            .py_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+            .child(icon(glyph).size(px(14.)))
+            .child(div().min_w_0().child(text))
+            .children(
+                row.model
+                    .filter(|model| !model.is_empty())
+                    .map(|model| div().child(model)),
+            )
+            .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+            .into_any_element()
+    }
+
     /// Opens the dialog and asks for a review of the open conversation.
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review_turn = None;
@@ -45,8 +73,8 @@ impl Workspace {
 
     /// Asks for the review the dialog is about: one turn, or all of it.
     fn ask_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), Some(session)) =
-            (self.state.project.clone(), self.state.session.clone())
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
         else {
             return;
         };
@@ -62,6 +90,7 @@ impl Workspace {
         }
         self.layers.open(Layer::Review);
         self.review = Some(Asked::Reading);
+        let ticket = self.review_request.begin(selection);
         let reply = match self.review_turn.clone() {
             Some(turn) => self.backend.review_turn(project, session.clone(), turn),
             None => self.backend.review_conversation(project, session.clone()),
@@ -71,9 +100,11 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 // Closed, or another conversation, while it was read. A
                 // report that nobody is waiting for is dropped.
-                if !this.layers.contains(Layer::Review)
-                    || this.state.session.as_deref() != Some(session.as_str())
-                    || this.review != Some(Asked::Reading)
+                if !this.review_request.accepts(
+                    ticket,
+                    &this.state.selection(),
+                    this.layers.contains(Layer::Review),
+                ) || this.review != Some(Asked::Reading)
                 {
                     return;
                 }
@@ -94,6 +125,7 @@ impl Workspace {
         found: wisp_server::desktop::Review,
         cx: &mut Context<Self>,
     ) {
+        self.review_request.invalidate();
         self.review = Some(Asked::Done(found));
         // Review again then reviews the conversation as it is now.
         self.review_turn = None;
@@ -177,9 +209,15 @@ impl Workspace {
         Some(line)
     }
 
+    pub(super) fn clear_review(&mut self) {
+        self.review_request.invalidate();
+        self.review = None;
+        self.review_turn = None;
+    }
+
     fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.layers.close(Layer::Review) {
-            self.review = None;
+            self.clear_review();
             self.focus_composer(window, cx);
             cx.notify();
         }

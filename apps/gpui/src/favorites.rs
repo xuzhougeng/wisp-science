@@ -80,7 +80,15 @@ pub fn saved_id<'a>(items: &'a [LibraryItem], text: &str) -> Option<&'a str> {
 
 /// Text saved before source positions were recorded can still be located.
 /// A whole starred message is Markdown source; a selection is visible text.
-pub fn find_passage(messages: &[(i64, String)], passage: &str) -> Option<i64> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct Passage {
+    pub seq: i64,
+    /// Whole saved messages start at the row's top. Selections are located
+    /// against the text view's rendered runs after that row is measured.
+    pub excerpt: Option<String>,
+}
+
+pub fn find_passage(messages: &[(i64, String)], passage: &str) -> Option<Passage> {
     let squash = |text: &str| {
         text.chars()
             .filter(|c| !c.is_whitespace())
@@ -92,13 +100,26 @@ pub fn find_passage(messages: &[(i64, String)], passage: &str) -> Option<i64> {
     }
     messages.iter().find_map(|(seq, source)| {
         if source == passage {
-            return Some(*seq);
+            return Some(Passage {
+                seq: *seq,
+                excerpt: None,
+            });
         }
-        let visible = markdown::to_mdast(source, &markdown::ParseOptions::gfm())
-            .ok()?
-            .to_string();
-        squash(&visible).contains(&needle).then_some(*seq)
+        let visible = gpui_component::text::markdown_plain_text(source).ok()?;
+        squash(&visible).contains(&needle).then(|| Passage {
+            seq: *seq,
+            excerpt: Some(passage.into()),
+        })
     })
+}
+
+/// Translate the measured glyph's window Y into the list item's offset,
+/// leaving a small amount of context above it regardless of font or wrapping.
+pub fn excerpt_scroll_offset(row_top: f32, row_height: f32, glyph_y: f32) -> Option<f32> {
+    if ![row_top, row_height, glyph_y].iter().all(|n| n.is_finite()) || row_height < 0. {
+        return None;
+    }
+    Some((glyph_y - row_top - 24.).clamp(0., row_height))
 }
 
 /// Whether an item is words that can go into the message box. A figure is
@@ -197,10 +218,45 @@ mod tests {
             (7, "根 **表皮**\n\n细胞 β".into()),
             (10, "根表皮细胞 β".into()),
         ];
-        assert_eq!(find_passage(&messages, "根 表皮\n细胞"), Some(7));
+        assert_eq!(
+            find_passage(&messages, "根 表皮\n细胞"),
+            Some(Passage {
+                seq: 7,
+                excerpt: Some("根 表皮\n细胞".into())
+            })
+        );
         assert_eq!(find_passage(&messages, "example.org"), None);
-        assert_eq!(find_passage(&messages, &messages[0].1), Some(3));
+        assert_eq!(
+            find_passage(&messages, &messages[0].1),
+            Some(Passage {
+                seq: 3,
+                excerpt: None
+            })
+        );
         assert_eq!(find_passage(&messages, " "), None);
+    }
+
+    #[test]
+    fn long_excerpts_locate_the_first_message_and_offsets_use_measured_lines() {
+        let source = format!(
+            "{}\n\n**根细胞** [结果](https://example.org)\n\n```r\nmean(x)\n```",
+            "Earlier paragraphs.\n\n".repeat(500)
+        );
+        let found = find_passage(
+            &[(1, "other".into()), (9, source.clone()), (20, source)],
+            "根细胞结果 mean(x)",
+        )
+        .unwrap();
+        assert_eq!(found.seq, 9);
+        assert_eq!(found.excerpt.as_deref(), Some("根细胞结果 mean(x)"));
+        assert_eq!(excerpt_scroll_offset(100., 5000., 4096.), Some(3972.));
+        // Identical glyph within a partially scrolled row keeps its local
+        // offset. Near the top there is no negative scroll.
+        assert_eq!(excerpt_scroll_offset(-900., 5000., 3096.), Some(3972.));
+        assert_eq!(excerpt_scroll_offset(100., 500., 112.), Some(0.));
+        assert_eq!(excerpt_scroll_offset(0., 20., 1000.), Some(20.));
+        assert!(excerpt_scroll_offset(0., 20., f32::NAN).is_none());
+        assert!(excerpt_scroll_offset(0., f32::INFINITY, 20.).is_none());
     }
 
     fn item(id: &str, kind: &str, code: &str) -> LibraryItem {
@@ -230,6 +286,22 @@ mod tests {
         assert_eq!(saved_id(&items, "the finding"), Some("text"));
         assert_eq!(saved_id(&items, "the finding "), None);
         assert_eq!(saved_id(&[], "the finding"), None);
+    }
+
+    #[test]
+    fn native_math_excerpts_use_the_same_visible_latex_as_the_transcript() {
+        for source in [
+            r"**before** $\frac{a}{b}$ after",
+            r"**before** \(\frac{a}{b}\) after",
+            r"**before** \[\frac{a}{b}\] after",
+            "**before**\n\n$$\n\\frac{a}{b}\n$$\n\nafter",
+        ] {
+            let passage = find_passage(&[(9, source.into())], r"before \frac{a}{b} after")
+                .expect("selected prose and LaTeX find the source message");
+            assert_eq!(passage.seq, 9);
+            assert!(passage.excerpt.is_some());
+        }
+        assert!(find_passage(&[(9, "`\\(x\\)`".into())], "$x$").is_none());
     }
 
     #[test]

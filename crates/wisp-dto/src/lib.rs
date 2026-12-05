@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 pub mod codex_login;
+pub mod context_health;
 pub mod execution_plan;
 pub mod image_pins;
 pub mod native_assistant;
@@ -26,12 +27,15 @@ pub mod native_memos;
 pub mod native_projects;
 pub mod native_publication;
 pub mod native_queue;
+pub mod native_quick_actions;
 pub mod native_runtimes;
 pub mod native_search;
 pub mod native_session_export;
 pub mod native_session_import;
 pub mod native_session_transfer;
 pub mod native_settings;
+pub mod native_updates;
+pub mod notebook_preview;
 pub mod project_browser;
 mod project_chat_search;
 pub mod publication_sources;
@@ -41,6 +45,7 @@ pub mod research_graph;
 pub mod share_redaction;
 pub mod source_run;
 pub mod specialist_package;
+pub mod workbook_preview;
 pub use project_chat_search::*;
 mod decision_model;
 pub use decision_model::*;
@@ -692,7 +697,7 @@ pub struct AppContextNotice {
     pub structured_preview: Option<String>,
 }
 
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SideChatEvidence {
     pub source_id: String,
@@ -707,7 +712,7 @@ pub struct SideChatEvidence {
     pub relevance: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SideChatResponse {
     #[serde(default)]
@@ -757,7 +762,8 @@ pub struct TurnUndoDialog {
     pub preview: TurnUndoPreview,
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReviewTransitionPhase {
     Reviewing,
     Correcting,
@@ -1231,6 +1237,25 @@ pub struct QuestionCard {
     /// Present only for the ACP source: the pending id `respond_ask_user` resolves.
     pub request_id: Option<String>,
     pub state: QuestionState,
+}
+
+impl QuestionCard {
+    /// Validate an answer before it is sent back into a waiting ACP call.
+    pub fn validate_answer(&self, answer: &str) -> Result<String, &'static str> {
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err("The answer is empty.");
+        }
+        if !self.allow_freeform
+            && !self
+                .options
+                .iter()
+                .any(|option| option.label.trim() == answer)
+        {
+            return Err("Pick one of the offered answers.");
+        }
+        Ok(answer.into())
+    }
 }
 
 /// Parses the `ask_user` tool body, the live ACP request payload, and the
@@ -4704,6 +4729,63 @@ pub struct Capabilities {
     pub mcp_counts: CapabilitySourceCounts,
 }
 
+/// The project-scoped capability report returned to an ACP agent over MCP.
+/// Keeps the established bridge envelope; native policy detail is additive.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpBridgeCapabilities {
+    pub schema_version: u32,
+    pub project_id: String,
+    pub frame_id: String,
+    pub turn_id: Option<String>,
+    pub actor: String,
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exploration_id: Option<String>,
+    pub capabilities: Vec<AcpBridgeCapability>,
+    pub tool_access: Vec<AcpBridgeToolAccess>,
+    pub hidden_tools: AcpBridgeHiddenTools,
+    pub policy: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct AcpBridgeCapability {
+    pub name: String,
+    pub allowed: bool,
+    pub tools: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub policy: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpBridgeToolStatus {
+    Available,
+    ApprovalRequired,
+    Blocked,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpBridgeToolAccess {
+    pub name: String,
+    pub read_only: bool,
+    pub status: AcpBridgeToolStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpBridgeHiddenTools {
+    pub offered: usize,
+    pub available: usize,
+    pub approval_required: usize,
+    pub blocked: usize,
+}
+
 #[derive(Deserialize, Clone, Copy, Default)]
 pub struct CapabilitySourceCounts {
     pub bundled: usize,
@@ -5008,6 +5090,16 @@ pub enum RightTab {
     Memos,
 }
 
+/// A frozen passage for a contextual action. The source is a display reference,
+/// never a path the host is asked to read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QuickActionSelection {
+    pub selection: String,
+    #[serde(default)]
+    pub source_path: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct QuickAction {
     pub id: String,
@@ -5192,6 +5284,33 @@ pub struct RunActivityProposal {
     pub max_cost_microunits: u64,
 }
 
+/// A local method-search node in an ordered native workflow template.
+/// Its input follows a task's position, so editing a title cannot rebind it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowMethodSearch {
+    pub input_task: usize,
+    pub max_candidates: u32,
+    pub max_wall_seconds: u64,
+    pub max_evaluator_seconds: u64,
+    pub max_cost_microunits: u64,
+}
+
+impl WorkflowMethodSearch {
+    pub fn proposal(&self, input_task_id: String) -> RunActivityProposal {
+        RunActivityProposal {
+            activity: "method_search".into(),
+            context_id: "local".into(),
+            input_task_id,
+            spec_output_pointer: "method_search_spec_artifact_version_id".into(),
+            max_candidates: self.max_candidates,
+            max_wall_seconds: self.max_wall_seconds,
+            max_evaluator_seconds: self.max_evaluator_seconds,
+            max_cost_microunits: self.max_cost_microunits,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RunActivitySpec {
     pub activity: String,
@@ -5279,6 +5398,18 @@ pub struct PortfolioPlanSummary {
 pub struct SkillPortfolioDraft {
     pub plan: PortfolioPlanSummary,
     pub proposal: DynamicAgentWorkflowProposal,
+}
+
+/// Immutable inputs of a converted template, for review rather than execution.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowConversionProvenance {
+    pub planner_profile_id: Option<String>,
+    pub planner_provider: String,
+    pub planner_model: String,
+    pub rationale: String,
+    pub source_skills: Vec<String>,
+    pub source_sha256: String,
+    pub files: std::collections::BTreeMap<String, String>,
 }
 
 /// Actual conversion stages, reported by the host rather than estimated percentages.
@@ -5420,6 +5551,31 @@ pub struct ExecutionContext {
     pub capabilities_json: String,
     pub last_probe_status: Option<String>,
     pub last_probe_error: Option<String>,
+}
+
+/// Read-only ACP discovery. Connection configuration is deliberately absent;
+/// selection and host support do not imply that the last probe is still fresh.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpExecutionContexts {
+    pub project_id: String,
+    pub frame_id: String,
+    pub restricted: bool,
+    pub contexts: Vec<AcpExecutionContext>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpExecutionContext {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub capabilities: serde_json::Value,
+    pub last_probe_at: Option<i64>,
+    pub last_probe_status: Option<String>,
+    pub last_probe_error: Option<String>,
+    pub selected: bool,
+    pub supported_on_host: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -6254,3 +6410,11 @@ pub struct McpAppBinding {
     pub frame_id: String,
     pub connector_id: String,
 }
+pub mod media_generation;
+pub mod native_mcp;
+
+pub mod native_appearance;
+
+pub mod notification_sounds;
+
+pub mod native_pet;

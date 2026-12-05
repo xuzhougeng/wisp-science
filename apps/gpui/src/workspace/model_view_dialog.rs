@@ -8,16 +8,40 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, StyledExt, button::Butto
 
 use super::{
     Workspace,
-    shell::{error_banner, glyph},
+    shell::{error_banner, glyph, icon_button},
     surfaces::{self, DialogWidth},
 };
 use crate::{
     backend::receive,
     controls::compact,
     layers::Layer,
-    model_view::{self, Holds},
+    model_view::{self, Geometry, Holds, Placement},
 };
 use wisp_server::desktop::SentContext;
+
+#[derive(Clone, Copy)]
+struct PanelDrag {
+    resize: bool,
+}
+
+pub(super) struct MovingPanel {
+    id: EntityId,
+    start: Point<Pixels>,
+    rect: Geometry,
+    before: Placement,
+}
+
+struct PanelGhost;
+impl Render for PanelGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+fn viewport(window: &Window) -> [f32; 2] {
+    let size = window.viewport_size();
+    [f32::from(size.width), f32::from(size.height)]
+}
 
 /// A kind's share as a thin bar, filled in the accent colour.
 fn share_bar(percent: usize, cx: &App) -> Div {
@@ -36,31 +60,199 @@ fn share_bar(percent: usize, cx: &App) -> Div {
 }
 
 impl Workspace {
+    pub(super) fn load_model_view_placement(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.preference(model_view::PANEL_GEOMETRY);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(value) = receive(reply).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.model_view_placement.restore(value.as_deref());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_model_view_drag(&mut self, cx: &mut Context<Self>) {
+        if self.model_view_drag.take().is_none() {
+            return;
+        }
+        self.layers.close(Layer::ModelViewDrag);
+        if let Some(value) = self.model_view_placement.encode() {
+            let ticket = self.model_view_request.ticket();
+            let reply = self
+                .backend
+                .set_preference(model_view::PANEL_GEOMETRY, value);
+            cx.spawn(async move |this, cx| {
+                if let Err(error) = receive(reply).await {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.model_view_request.accepts(
+                            ticket,
+                            true,
+                            this.layers.contains(Layer::ModelView),
+                        ) {
+                            this.model_view_error = Some(error);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_model_view_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.model_view_drag.take() {
+            self.model_view_placement = drag.before;
+        }
+        self.layers.close(Layer::ModelViewDrag);
+        cx.stop_active_drag(window);
+        cx.notify();
+    }
+
+    fn model_view_drag_handle(
+        &self,
+        id: &'static str,
+        rect: Geometry,
+        resize: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let weak = cx.entity().downgrade();
+        div()
+            .id(id)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.model_view_press = Some(event.position);
+                }),
+            )
+            .on_drag(PanelDrag { resize }, move |_, _, window, cx| {
+                let released = weak.clone();
+                let ghost = cx.new(|cx| {
+                    let id = cx.entity_id();
+                    cx.on_release(move |_, cx| {
+                        let _ = released.update(cx, |this, cx| {
+                            if this
+                                .model_view_drag
+                                .as_ref()
+                                .is_some_and(|drag| drag.id == id)
+                            {
+                                this.finish_model_view_drag(cx);
+                            }
+                        });
+                    })
+                    .detach();
+                    PanelGhost
+                });
+                let _ = weak.update(cx, |this, cx| {
+                    let start = this
+                        .model_view_press
+                        .take()
+                        .unwrap_or(window.mouse_position());
+                    let delta = window.mouse_position() - start;
+                    this.model_view_drag = Some(MovingPanel {
+                        id: ghost.entity_id(),
+                        start,
+                        rect,
+                        before: this.model_view_placement.clone(),
+                    });
+                    // The first motion can cross the entire distance before
+                    // GPUI starts the drag. Apply it here as well as on moves.
+                    this.model_view_placement.place(rect.moved(
+                        [delta.x.into(), delta.y.into()],
+                        resize,
+                        viewport(window),
+                    ));
+                    this.layers.open(Layer::ModelViewDrag);
+                    cx.notify();
+                });
+                ghost
+            })
+    }
+
+    /// Measure the context meter without intercepting any pointer input.
+    pub(super) fn model_view_anchor_measure(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let anchor = self.model_view_anchor.clone();
+        let weak = cx.entity().downgrade();
+        canvas(
+            move |bounds, window, cx| {
+                let rect = Some(Geometry {
+                    x: bounds.origin.x.into(),
+                    y: bounds.origin.y.into(),
+                    w: bounds.size.width.into(),
+                    h: bounds.size.height.into(),
+                });
+                if anchor.replace(rect) != rect {
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.layers.contains(Layer::ModelView)
+                                && !this.model_view_placement.floating
+                            {
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     pub(super) fn open_model_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.session.is_none() || self.state.project.is_none() {
+            return;
+        }
+        self.layers.close(Layer::Palette);
+        self.layers.open(Layer::ModelView);
+        self.clear_model_view();
+        self.refresh_model_view(window, cx);
+    }
+
+    /// Update the open panel without moving it above a compact/handoff dialog.
+    pub(super) fn refresh_model_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.layers.contains(Layer::ModelView) {
+            return;
+        }
         let (Some(project), Some(session)) =
             (self.state.project.clone(), self.state.session.clone())
         else {
             return;
         };
-        self.layers.close(Layer::Palette);
-        self.layers.open(Layer::ModelView);
-        self.clear_model_view();
+        self.model_view_request.invalidate();
+        let selection = self.state.selection();
+        let ticket = self.model_view_request.ticket();
         let reply = self.backend.model_view(project, session.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
-            let _ = this.update(cx, |this, cx| {
-                // Closed, or another conversation, while this was read.
-                if !this.layers.contains(Layer::ModelView)
-                    || this.state.session.as_deref() != Some(session.as_str())
-                {
-                    return;
-                }
-                match result {
-                    Ok(found) => this.model_view = Some(found),
-                    Err(error) => this.model_view_error = Some(error),
-                }
-                cx.notify();
-            });
+            let _ =
+                this.update(cx, |this, cx| {
+                    // Closed, or another conversation, while this was read.
+                    if !this.model_view_request.accepts(
+                        ticket,
+                        this.state.current(&selection),
+                        this.layers.contains(Layer::ModelView),
+                    ) {
+                        return;
+                    }
+                    match result {
+                        Ok(found) => {
+                            if this.model_view.as_ref().is_some_and(|old| {
+                                old.epoch != found.epoch || old.rows != found.rows
+                            }) {
+                                this.model_view_open.clear();
+                            }
+                            this.model_view = Some(found);
+                            this.model_view_error = None;
+                        }
+                        Err(error) => this.model_view_error = Some(error),
+                    }
+                    cx.notify();
+                });
         })
         .detach();
         cx.notify();
@@ -68,6 +260,10 @@ impl Workspace {
 
     /// Forgets what the dialog was showing, once its layer is gone.
     pub(super) fn clear_model_view(&mut self) {
+        self.model_view_drag = None;
+        self.model_view_press = None;
+        self.layers.close(Layer::ModelViewDrag);
+        self.model_view_request.invalidate();
         self.model_view = None;
         self.model_view_error = None;
         self.model_view_open.clear();
@@ -103,6 +299,11 @@ impl Workspace {
                 .text_color(muted)
                 .child(model_view::sent_line(sent)),
         );
+        if sent.restored {
+            split = split.child(div().text_xs().text_color(muted).child(tr(
+                "Saved request counts, restored after restart. Tool and instruction details return after the next turn."
+            )));
+        }
         for (at, (kind, tokens, percent)) in model_view::sent_kinds(sent).into_iter().enumerate() {
             let opens = model_view::sent_opens(sent, kind);
             let open = opens && self.model_view_kind == Some(kind);
@@ -190,16 +391,91 @@ impl Workspace {
         split
     }
 
-    pub(super) fn render_model_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_model_view(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let anchor = self
+            .status
+            .as_ref()
+            .and_then(|status| status.usage.as_ref())
+            .and_then(crate::controls::context_percent)
+            .and_then(|_| self.model_view_anchor.get());
+        let rect = self.model_view_placement.bounds(viewport(window), anchor);
+        let floating = self.model_view_placement.floating;
+        let header = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                self.model_view_drag_handle("model-view-move", rect, false, cx)
+                    .flex_1()
+                    .min_w_0()
+                    .cursor_move()
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tr(
+                            "Drag to move; double-click to dock",
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            if event.click_count == 2 {
+                                this.model_view_placement.dock();
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(surfaces::title(tr("What the model is sent")).truncate()),
+            )
+            .child(
+                Button::new("model-view-dock")
+                    .small()
+                    .label(tr(if floating {
+                        "Dock panel"
+                    } else {
+                        "Float panel"
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if floating {
+                            this.model_view_placement.dock();
+                        } else {
+                            this.model_view_placement.place(rect);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                icon_button("model-view-header-close", "close", "Close")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_model_view(window, cx))),
+            );
+        let grip = floating.then(|| {
+            self.model_view_drag_handle("model-view-resize", rect, true, cx)
+                .absolute()
+                .right_0()
+                .bottom_0()
+                .size(px(18.))
+                .cursor(CursorStyle::ResizeUpLeftDownRight)
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tr("Drag to resize")).build(window, cx)
+                })
+                .child(glyph("chevron-down").xsmall().text_color(muted))
+                .into_any_element()
+        });
         let mut card = surfaces::dialog(
             "model-view",
             DialogWidth::Wide,
             tr("What the model is sent"),
         )
         .gap_1()
-        .close_on_click_outside(
-            cx.listener(|this, _, window, cx| this.close_model_view(window, cx)),
+        .floating(
+            Bounds::new(point(px(rect.x), px(rect.y)), size(px(rect.w), px(rect.h))),
+            header,
+            grip,
         );
         if let Some(error) = &self.model_view_error {
             card = card.child(error_banner(error, cx));
@@ -210,6 +486,22 @@ impl Workspace {
             }
             None => {}
             Some(view) => {
+                for line in [model_view::epoch_line(view), model_view::health_line(view)]
+                    .into_iter()
+                    .flatten()
+                {
+                    card = card.child(div().text_xs().text_color(muted).child(line));
+                }
+                if let Some(nudge) = model_view::nudge(view) {
+                    card = card.child(
+                        div()
+                            .p_2()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().muted)
+                            .text_sm()
+                            .child(nudge),
+                    );
+                }
                 card = card.child(
                     div()
                         .pb_2()
@@ -330,6 +622,21 @@ impl Workspace {
             }
         }
         let running = self.state.snapshot.as_ref().is_some_and(|s| s.running);
+        let new_conversation = self
+            .model_view
+            .as_ref()
+            .and_then(model_view::nudge)
+            .map(|_| {
+                Button::new("model-view-new-conversation")
+                    .icon(glyph("plus"))
+                    .label(tr("New conversation"))
+                    .small()
+                    .disabled(self.pending || self.compacting || self.state.project.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_model_view(window, cx);
+                        this.create_session(window, cx);
+                    }))
+            });
         let undo = self
             .model_view
             .as_ref()
@@ -339,7 +646,7 @@ impl Workspace {
                     .icon(glyph("undo-compact"))
                     .label(tr("Undo the compaction"))
                     .small()
-                    .disabled(running)
+                    .disabled(running || self.compacting || self.read_only().is_some())
                     .tooltip(tr(
                         "Send the model everything again, as before the compaction; only while nothing has been said since",
                     ))
@@ -350,8 +657,9 @@ impl Workspace {
             .icon(glyph("context-compact"))
             .label(tr("Compact…"))
             .small()
-            .disabled(running || self.compacting)
-            .on_click(cx.listener(|this, _, _, cx| this.open_compact(cx)));
+            .disabled(running || self.compacting || self.compact_refusal().is_some())
+            .tooltip(self.compact_refusal().unwrap_or(tr("Compact context")))
+            .on_click(cx.listener(|this, _, window, cx| this.open_compact(window, cx)));
         // So is handing the conversation off, as from the WebView's usage
         // panel; the dialog stays open under it.
         let handoff = Button::new("model-view-handoff")
@@ -363,11 +671,38 @@ impl Workspace {
                 "Summarize the current context into a note you can edit, then start a new conversation from it",
             ))
             .on_click(cx.listener(|this, _, window, cx| this.open_handoff(window, cx)));
-        card.actions(undo).action(compact).action(handoff).action(
-            Button::new("model-view-close")
-                .label(tr("Close"))
-                .small()
-                .on_click(cx.listener(|this, _, window, cx| this.close_model_view(window, cx))),
-        )
+        let card = card
+            .actions(undo)
+            .action(compact)
+            .actions(new_conversation)
+            .action(handoff)
+            .action(
+                Button::new("model-view-close")
+                    .label(tr("Close"))
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.close_model_view(window, cx))),
+            );
+        div()
+            .id("model-view-placement")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_drag_move(
+                cx.listener(|this, moved: &DragMoveEvent<PanelDrag>, window, cx| {
+                    let Some(drag) = &this.model_view_drag else {
+                        return;
+                    };
+                    let delta = moved.event.position - drag.start;
+                    let next = drag.rect.moved(
+                        [delta.x.into(), delta.y.into()],
+                        moved.drag(cx).resize,
+                        viewport(window),
+                    );
+                    this.model_view_placement.place(next);
+                    cx.notify();
+                }),
+            )
+            .child(card)
     }
 }

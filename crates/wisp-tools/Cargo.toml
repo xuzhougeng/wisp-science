@@ -20,6 +20,8 @@ roxmltree = "0.21"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = { workspace = true }
 chrono = { workspace = true }
+reqwest = { workspace = true }
+uuid = { workspace = true }
 wisp-llm = { workspace = true }
 wisp-dto = { workspace = true }
 

@@ -35,6 +35,9 @@ def checkout(root, version="9.8.7"):
     (root / "src-tauri" / "icons").mkdir(parents=True)
     (root / "src-tauri" / "icons" / "icon.icns").write_bytes(b"icns")
     (root / "LICENSE").write_text("license\n", encoding="utf-8")
+    notices = root / "apps" / "gpui" / "third-party" / "ratex"
+    notices.mkdir(parents=True)
+    (notices / "OFL.txt").write_text("font license\n", encoding="utf-8")
     binary = root / "built" / "wisp-gpui"
     binary.parent.mkdir()
     binary.write_bytes(b"binary")
@@ -99,6 +102,30 @@ class PackageGpuiTests(unittest.TestCase):
         self.assertEqual(plist["CFBundleShortVersionString"], "9.8.7")
         # Not the WebView desktop's `science.wisp-science`: both can be installed.
         self.assertEqual(plist["CFBundleIdentifier"], "science.wisp-science.gpui")
+
+    def test_native_font_notices_ship_on_every_platform(self):
+        for system in ["windows", "macos", "linux"]:
+            with self.subTest(system=system):
+                staged = stage(self.repo, self.binary, system, self.out)
+                resources = package_gpui.resource_root(staged, system)
+                self.assertEqual((resources / "third-party/ratex/OFL.txt").read_text(encoding="utf-8"),
+                                 "font license\n")
+        # CI can rebuild tags from before native typesetting was introduced.
+        import shutil
+        shutil.rmtree(self.repo / "apps/gpui/third-party")
+        stage(self.repo, self.binary, "windows", self.out)
+
+    def test_binary_workbook_notices_ship_on_every_platform(self):
+        import shutil
+        source = Path(__file__).resolve().parents[1] / "apps/gpui/third-party"
+        for component in ["sheetjs", "quickjs"]:
+            shutil.copytree(source / component, self.repo / "apps/gpui/third-party" / component)
+        for system in ["windows", "macos", "linux"]:
+            with self.subTest(system=system):
+                staged = stage(self.repo, self.binary, system, self.out)
+                resources = package_gpui.resource_root(staged, system)
+                for name in ["sheetjs/LICENSE.txt", "quickjs/QuickJS-LICENSE.txt", "quickjs/rquickjs-LICENSE.txt"]:
+                    self.assertEqual((resources / "third-party" / name).read_bytes(), (source / name).read_bytes())
 
     def test_staging_again_replaces_the_previous_tree(self):
         staged = stage(self.repo, self.binary, "linux", self.out)

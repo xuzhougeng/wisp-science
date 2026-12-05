@@ -1115,11 +1115,33 @@ mod tests {
         };
         assert_eq!(budget_violation(&usage, &spec.budget), None);
         assert_eq!(budget_violation(&usage, &AgentBudget::default()), None);
-        let capped = AgentBudget {
-            max_tokens: Some(50_000),
-            ..AgentBudget::default()
-        };
-        assert!(budget_violation(&usage, &capped).is_some());
+        for capped in [
+            AgentBudget {
+                max_tokens: Some(50_000),
+                ..AgentBudget::default()
+            },
+            AgentBudget {
+                max_tool_calls: Some(9_999),
+                ..AgentBudget::default()
+            },
+            AgentBudget {
+                max_cost_microunits: Some(u64::MAX - 1),
+                ..AgentBudget::default()
+            },
+        ] {
+            assert!(budget_violation(&usage, &capped).is_some());
+        }
+        assert_eq!(
+            budget_violation(
+                &usage,
+                &AgentBudget {
+                    max_tokens: Some(1_000_000),
+                    max_tool_calls: Some(10_000),
+                    max_cost_microunits: Some(u64::MAX)
+                }
+            ),
+            None
+        );
     }
 
     #[test]

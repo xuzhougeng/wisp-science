@@ -1,0 +1,17 @@
+{
+  "notes": "Release notes",
+  "platforms": {
+    "darwin-aarch64": {
+      "sha256": "bd08586b55b56bde877d27e28907e9bdcb450e685bfcc324535576358f1176c8",
+      "size": 14,
+      "url": "https://github.com/xuzhougeng/wisp-science/releases/download/v9.8.7/wisp-science-gpui_9.8.7_aarch64.app.zip"
+    },
+    "darwin-x86_64": {
+      "sha256": "1813d39e890ffec6aea6c7ff2b428ade22ebdd7159b41a38bd2e9283fe741c8a",
+      "size": 13,
+      "url": "https://github.com/xuzhougeng/wisp-science/releases/download/v9.8.7/wisp-science-gpui_9.8.7_x64.app.zip"
+    }
+  },
+  "schema": "wisp.gpui.update.v1",
+  "version": "9.8.7"
+}

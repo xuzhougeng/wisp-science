@@ -2393,6 +2393,60 @@ impl Store {
         Ok(())
     }
 
+    /// Import an account-wide setting only while no native choice exists.
+    /// The uniqueness check and insert are atomic with concurrent native saves.
+    pub async fn import_global_setting(&self, key: &str, value: &str) -> Result<bool> {
+        let global = self.route_global();
+        let store = global.as_ref().unwrap_or(self);
+        let result =
+            sqlx::query("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING")
+                .bind(key)
+                .bind(value)
+                .execute(&store.pool)
+                .await?;
+        Ok(result.rows_affected() != 0)
+    }
+
+    /// Import a group only while none of its protected keys has a native choice.
+    /// Taking the write lock before checking keeps a concurrent save from being
+    /// overwritten or producing half an imported group.
+    pub async fn import_global_settings(
+        &self,
+        protected: &[&str],
+        values: &[(&str, &str)],
+    ) -> Result<bool> {
+        anyhow::ensure!(
+            values.iter().all(|(key, _)| protected.contains(key)),
+            "Imported keys must belong to the protected group"
+        );
+        if values.is_empty() {
+            return Ok(false);
+        }
+        let global = self.route_global();
+        let store = global.as_ref().unwrap_or(self);
+        let mut tx = store.begin_write().await?;
+        for key in protected {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)")
+                    .bind(key)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if exists {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
+        for (key, value) in values {
+            sqlx::query("INSERT INTO settings(key,value) VALUES(?,?)")
+                .bind(key)
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Atomically update account-wide settings (for example model profiles
     /// and their assignments). Project/frame settings must use `set_setting`.
     pub async fn set_global_settings(&self, values: &[(&str, &str)]) -> Result<()> {
@@ -2406,6 +2460,29 @@ impl Store {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Read related account-wide keys in one SQLite snapshot. In particular,
+    /// a polling client must not combine halves of two atomic preference saves.
+    pub async fn get_global_settings(
+        &self,
+        keys: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        if keys.is_empty() {
+            return Ok(Default::default());
+        }
+        let global = self.route_global();
+        let store = global.as_ref().unwrap_or(self);
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT key,value FROM settings WHERE key IN (",
+        );
+        let mut list = query.separated(",");
+        for key in keys {
+            list.push_bind(key);
+        }
+        list.push_unseparated(")");
+        let rows: Vec<(String, String)> = query.build_query_as().fetch_all(&store.pool).await?;
+        Ok(rows.into_iter().collect())
     }
 
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>> {

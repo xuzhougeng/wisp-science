@@ -8,6 +8,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     input::InputState,
 };
+use wisp_dto::native_appearance::FontSize;
 use wisp_server::desktop::TurnDefaults;
 
 use super::{
@@ -22,16 +23,18 @@ use crate::{
     settings::{self, Section},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum HelperModel {
     Subagent,
     Reader,
+    Archivist,
 }
 
 /// Names the General page's choices are saved under.
 const APPEARANCE: &str = "appearance";
 const LANGUAGE: &str = "language";
 const LAUNCH: &str = "launch";
+const RESUME_PROJECT: &str = "resume_project";
 const SEND_KEY: &str = "send_key";
 const SIDEBAR: &str = "sidebar";
 const FILES_SORT: &str = "files_sort";
@@ -272,9 +275,19 @@ impl Workspace {
     ) {
         self.layers.close(Layer::ConfirmDeleteModel);
         self.settings_section = section;
+        if section != Section::Workflows {
+            self.workflow_conversion.close();
+            self.layers.close(Layer::WorkflowFromSkills);
+            self.workflow_skill_picks.clear();
+        }
+        if section != Section::Media {
+            self.layers.close(Layer::ConfirmRemoveMedia);
+            self.media_editor.removing = None;
+        }
         self.settings_error = None;
         match section {
             Section::Models => self.load_subscriptions(window, cx),
+            Section::Media => self.load_media_settings(window, cx),
             Section::General => self.load_storage_choices(window, cx),
             Section::Skills => {
                 self.load_skills(window, cx);
@@ -339,14 +352,24 @@ impl Workspace {
         let reply = match helper {
             HelperModel::Subagent => self.backend.set_subagent_model(profile),
             HelperModel::Reader => self.backend.set_reader_model(profile),
+            HelperModel::Archivist => self.backend.set_archive_model(profile),
         };
+        if helper == HelperModel::Archivist {
+            self.archive_model_request = self.archive_model_request.wrapping_add(1);
+        }
+        let archive_request = self.archive_model_request;
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
+                if helper == HelperModel::Archivist && archive_request != this.archive_model_request
+                {
+                    return;
+                }
                 match result {
                     Ok(kept) => match helper {
                         HelperModel::Subagent => this.subagent_model = kept,
                         HelperModel::Reader => this.reader_model = kept,
+                        HelperModel::Archivist => this.archive_model = kept,
                     },
                     Err(error) => this.settings_error = Some(error),
                 }
@@ -411,16 +434,25 @@ impl Workspace {
             }
         })
         .detach();
+        self.archive_model_request = self.archive_model_request.wrapping_add(1);
+        let archive_request = self.archive_model_request;
         for (helper, reply) in [
             (HelperModel::Subagent, self.backend.subagent_model()),
             (HelperModel::Reader, self.backend.reader_model()),
+            (HelperModel::Archivist, self.backend.archive_model()),
         ] {
             cx.spawn_in(window, async move |this, cx| {
                 let result = receive(reply).await;
                 let _ = this.update(cx, |this, cx| {
+                    if helper == HelperModel::Archivist
+                        && archive_request != this.archive_model_request
+                    {
+                        return;
+                    }
                     match (helper, result) {
                         (HelperModel::Subagent, Ok(model)) => this.subagent_model = model,
                         (HelperModel::Reader, Ok(model)) => this.reader_model = model,
+                        (HelperModel::Archivist, Ok(model)) => this.archive_model = model,
                         (_, Err(error)) => this.settings_error = Some(error),
                     }
                     cx.notify();
@@ -462,6 +494,12 @@ impl Workspace {
         self.steps_input.update(cx, |input, cx| {
             input.set_value(defaults.max_iterations.to_string(), window, cx)
         });
+        self.compact_idle_input.update(cx, |input, cx| {
+            input.set_value(defaults.semantic_compact_idle_hours.to_string(), window, cx)
+        });
+        if defaults.semantic_compact_idle_hours == 0 {
+            self.idle_compact.accept(None);
+        }
     }
 
     /// Saves one change to how turns run and shows what the host kept.
@@ -501,6 +539,34 @@ impl Workspace {
             ),
             Err(problem) => {
                 self.settings_error = Some(problem);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn save_compact_idle_hours(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(defaults) = self.turn_defaults else {
+            return;
+        };
+        match self
+            .compact_idle_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u64>()
+        {
+            Ok(hours) => self.save_turn_defaults(
+                TurnDefaults {
+                    semantic_compact_idle_hours: hours,
+                    ..defaults
+                },
+                window,
+                cx,
+            ),
+            Err(_) => {
+                self.settings_error = Some(
+                    tr("Enter a whole number of idle hours; 0 disables the reminder").to_owned(),
+                );
                 cx.notify();
             }
         }
@@ -1250,28 +1316,272 @@ impl Workspace {
         page.child(list)
     }
 
-    /// Reads the choices of the General page and acts on them: wears the
-    /// chosen palette and, if asked to, reopens the conversation that was
-    /// open last time.
-    pub(super) fn load_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Re-read after startup/import without overwriting a more recent edit.
+    pub(super) fn load_selection_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(revision) = self.selection_popup.loading() else {
+            return;
+        };
+        let selection_popup = self.backend.preference(settings::SelectionPopup::KEY);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(saved) = receive(selection_popup).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.selection_popup.loaded(revision, saved.as_deref());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn load_visual_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let appearance_ticket = self.general_loads.begin(APPEARANCE);
+        let send_ticket = self.general_loads.begin(SEND_KEY);
+        let appearance = self.backend.preference(APPEARANCE);
+        let send = self.backend.preference(SEND_KEY);
+        let look = [
+            LIGHT_PALETTE,
+            DARK_PALETTE,
+            TEXT_SIZE,
+            CODE_SIZE,
+            TEXT_FONT,
+            CODE_FONT,
+        ]
+        .map(|name| self.backend.preference(name));
+        cx.spawn_in(window, async move |this, cx| {
+            let appearance = receive(appearance).await;
+            let send = receive(send).await;
+            let mut kept = Vec::new();
+            let mut valid = true;
+            for reply in look {
+                match receive(reply).await {
+                    Ok(value) => kept.push(value.unwrap_or_default()),
+                    Err(_) => {
+                        valid = false;
+                        kept.push(String::new());
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.general_loads.current(APPEARANCE, appearance_ticket) && valid {
+                    if let Ok(appearance) = appearance {
+                        let font_drafts = this
+                            .font_fields
+                            .iter()
+                            .zip([&this.look.text_font, &this.look.code_font])
+                            .map(|(field, saved)| field.read(cx).value().as_ref() != saved.as_str())
+                            .collect::<Vec<_>>();
+                        this.look = crate::theme::Look {
+                            light: crate::theme::palette_of(false, &kept[0]),
+                            dark: crate::theme::palette_of(true, &kept[1]),
+                            text_size: FontSize::from_saved(&kept[2]),
+                            code_size: FontSize::from_saved(&kept[3]),
+                            text_font: kept[4].clone(),
+                            code_font: kept[5].clone(),
+                        };
+                        this.appearance = crate::theme::Appearance::from_key(
+                            appearance.as_deref().unwrap_or_default(),
+                        );
+                        for ((field, value), edited) in this
+                            .font_fields
+                            .iter()
+                            .zip([&kept[4], &kept[5]])
+                            .zip(font_drafts)
+                        {
+                            if !edited {
+                                field.update(cx, |input, cx| {
+                                    input.set_value(value.clone(), window, cx)
+                                });
+                            }
+                        }
+                        crate::theme::restyle(&this.look, this.appearance, window, cx);
+                    }
+                }
+                if this.general_loads.current(SEND_KEY, send_ticket) {
+                    if let Ok(send) = send {
+                        this.send_key =
+                            settings::SendKey::from_key(send.as_deref().unwrap_or_default());
+                        this.word_fields(window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ticket) = self.general_loads.begin(NOTIFY) else {
+            return;
+        };
         let (banner, sound, tone) = (
             self.backend.preference(NOTIFY),
             self.backend.preference(NOTIFY_SOUND),
             self.backend.preference(NOTIFY_TONE),
         );
         cx.spawn_in(window, async move |this, cx| {
-            let saved = |reply| async move { receive(reply).await.ok().flatten() };
-            let (banner, sound, tone) =
-                (saved(banner).await, saved(sound).await, saved(tone).await);
+            let saved = (
+                receive(banner).await,
+                receive(sound).await,
+                receive(tone).await,
+            );
+            if let (Ok(banner), Ok(sound), Ok(tone)) = saved {
+                let _ = this.update(cx, |this, cx| {
+                    if this.general_loads.current(NOTIFY, Some(ticket)) {
+                        this.notify =
+                            crate::notify::Choice::from_saved(banner.as_deref(), sound.as_deref());
+                        this.notify_tone = crate::notify::sound_of(
+                            crate::notify::System::current(),
+                            tone.as_deref(),
+                        );
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn load_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A newly opened window reflects the shared choice while a write is
+        // pending, and cannot launch a stale storage read behind that write.
+        self.apply_language(crate::language_choice(cx), window, cx);
+        let Some(ticket) = crate::language_preference(cx).begin_read() else {
+            return;
+        };
+        let reply = self.backend.preference(LANGUAGE);
+        cx.spawn(async move |_, cx| {
+            if let Ok(saved) = receive(reply).await {
+                let choice = crate::i18n::Language::from_key(saved.as_deref().unwrap_or_default());
+                let _ = cx.update(|cx| {
+                    if crate::language_preference(cx).accept_read(ticket, choice) {
+                        crate::refresh_language(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn save_language(
+        &mut self,
+        choice: crate::i18n::Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_error = None;
+        let ticket = crate::language_preference(cx).choose(choice);
+        crate::refresh_language(cx);
+        self.apply_language(choice, window, cx);
+        let reply = self.backend.set_preference(LANGUAGE, choice.key().into());
+        // Complete at application scope even if this project's window closes.
+        // The backend serializes saves across all windows in their call order.
+        cx.spawn(async move |_, cx| {
+            let result = receive(reply).await;
+            let _ = cx.update(|cx| {
+                if crate::language_preference(cx).saved(ticket, result) {
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_project_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ticket) = self.general_loads.begin(RESUME_PROJECT) else {
+            return;
+        };
+        let reply = self.backend.preference(RESUME_PROJECT);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(saved) = receive(reply).await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.general_loads.current(RESUME_PROJECT, Some(ticket)) {
+                        this.resume_project = saved.as_deref() != Some("false");
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_project_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.general_loads.is_saving(RESUME_PROJECT) {
+            return;
+        }
+        let previous = self.resume_project;
+        self.resume_project = !previous;
+        self.general_loads.saving(RESUME_PROJECT);
+        let reply = self
+            .backend
+            .set_preference(RESUME_PROJECT, self.resume_project.to_string());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
-                this.notify =
-                    crate::notify::Choice::from_saved(banner.as_deref(), sound.as_deref());
-                this.notify_tone =
-                    crate::notify::sound_of(crate::notify::System::current(), tone.as_deref());
+                this.general_loads.saved(RESUME_PROJECT);
+                if let Err(error) = result {
+                    this.resume_project = previous;
+                    this.settings_error = Some(error);
+                }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Only project entry requests automatic navigation. List refreshes, imports,
+    /// searches and changing this switch never move an existing conversation.
+    pub(super) fn resume_project_conversation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        let Some(project) = selection.project.clone() else {
+            return;
+        };
+        let Some(ticket) = self.general_loads.begin(RESUME_PROJECT) else {
+            return;
+        };
+        let reply = self.backend.project_resume(project);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.general_loads.current(RESUME_PROJECT, Some(ticket)) {
+                    return;
+                }
+                match result {
+                    Ok((enabled, session)) => {
+                        this.resume_project = enabled;
+                        if this.state.can_resume_project(&selection)
+                            && this.screen == super::Screen::Project
+                            && !this.pending
+                            && !this.show_archived
+                            && this.search.read(cx).value().trim().is_empty()
+                            && this.composer.read(cx).value().trim().is_empty()
+                        {
+                            if let Some(session) = session {
+                                this.open_session(selection.project.unwrap(), session, window, cx);
+                            }
+                        }
+                    }
+                    Err(error) if this.state.can_resume_project(&selection) => {
+                        this.error = Some(error)
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads General choices, applies appearance and restores the last session.
+    pub(super) fn load_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_selection_popup(window, cx);
+        self.load_visual_preferences(window, cx);
+        self.load_notifications(window, cx);
+        self.load_project_resume(window, cx);
         // A newer version is looked for once, when the app starts, unless
         // that was turned off; only one that is newer is shown.
         let at_start = self.backend.update_check_at_start();
@@ -1283,6 +1593,12 @@ impl Workspace {
                 cx.notify();
             });
             if !enabled || CHECKED_AT_START.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if cfg!(target_os = "macos") {
+                let _ = cx.update(|_, cx| {
+                    crate::app_updates::request(crate::app_updates::Action::Check, backend, cx)
+                });
                 return;
             }
             if let Ok(found) = receive(backend.check_for_update()).await {
@@ -1300,69 +1616,27 @@ impl Workspace {
         self.load_acp_agents(window, cx);
         self.load_quick_actions(window, cx);
         self.load_pet(window, cx);
-        let language = self.backend.preference(LANGUAGE);
-        cx.spawn_in(window, async move |this, cx| {
-            let saved = receive(language).await.ok().flatten();
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.language =
-                    crate::i18n::Language::from_key(saved.as_deref().unwrap_or_default());
-                crate::i18n::apply(this.language);
-                this.word_fields(window, cx);
-                // Everything on screen is worded again.
-                cx.refresh_windows();
-            });
-        })
-        .detach();
-        let (appearance, launch, place, send_key, sidebar, files_sort) = (
-            self.backend.preference(APPEARANCE),
+        self.load_language(window, cx);
+        let (launch, place, sidebar, files_sort) = (
             self.backend.preference(LAUNCH),
             self.backend.preference(LAST_OPEN),
-            self.backend.preference(SEND_KEY),
             self.backend.preference(SIDEBAR),
             self.backend.preference(FILES_SORT),
         );
         let files_view = self.backend.preference(FILES_VIEW);
         let panel_tabs = self.backend.preference(PANEL_TABS);
         self.load_privacy(window, cx);
-        let look = [
-            LIGHT_PALETTE,
-            DARK_PALETTE,
-            TEXT_SIZE,
-            CODE_SIZE,
-            TEXT_FONT,
-            CODE_FONT,
-        ]
-        .map(|name| self.backend.preference(name));
         cx.spawn_in(window, async move |this, cx| {
             let saved = |reply| async move { receive(reply).await.ok().flatten() };
-            let (appearance, launch, place, send_key, sidebar, files_sort) = (
-                saved(appearance).await,
+            let (launch, place, sidebar, files_sort) = (
                 saved(launch).await,
                 saved(place).await,
-                saved(send_key).await,
                 saved(sidebar).await,
                 saved(files_sort).await,
             );
             let files_view = saved(files_view).await;
             let panel_tabs = saved(panel_tabs).await;
-            let mut kept = Vec::new();
-            for reply in look {
-                kept.push(saved(reply).await.unwrap_or_default());
-            }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.look = crate::theme::Look {
-                    light: crate::theme::palette_of(false, &kept[0]),
-                    dark: crate::theme::palette_of(true, &kept[1]),
-                    text_size: kept[2].parse().unwrap_or(0.),
-                    code_size: kept[3].parse().unwrap_or(0.),
-                    text_font: kept[4].clone(),
-                    code_font: kept[5].clone(),
-                };
-                for (field, value) in this.font_fields.iter().zip([&kept[4], &kept[5]]) {
-                    field.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
-                }
-                this.send_key =
-                    settings::SendKey::from_key(send_key.as_deref().unwrap_or_default());
                 this.sidebar_hidden = sidebar.as_deref() == Some("hidden");
                 this.files.set_sort(crate::files::FileSort::from_key(
                     files_sort.as_deref().unwrap_or_default(),
@@ -1370,10 +1644,7 @@ impl Workspace {
                 this.files.grid = files_view.as_deref() == Some("grid");
                 this.kept_tabs = crate::panel::decode_tabs(panel_tabs.as_deref());
                 this.word_fields(window, cx);
-                this.appearance =
-                    crate::theme::Appearance::from_key(appearance.as_deref().unwrap_or_default());
                 this.launch = settings::Launch::from_key(launch.as_deref().unwrap_or_default());
-                crate::theme::restyle(&this.look, this.appearance, window, cx);
                 let place = place.as_deref().and_then(settings::decode_place);
                 if let (settings::Launch::Resume, Some((project, session))) = (this.launch, place) {
                     // Only on a fresh start: the user may already be somewhere.
@@ -1388,10 +1659,23 @@ impl Workspace {
     }
 
     /// Looks for a newer version when the app starts, or stops doing so.
-    fn set_update_at_start(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_update_at_start(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.update_at_start = enabled;
         if !enabled {
             self.update_banner = None;
+            let updates = cx.global_mut::<crate::app_updates::Updates>();
+            updates.state.dismissed = updates
+                .state
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.offer.as_ref())
+                .map(|o| o.version.clone());
+            cx.refresh_windows();
         }
         let reply = self.backend.set_update_check_at_start(enabled);
         cx.spawn_in(window, async move |this, cx| {
@@ -1411,6 +1695,9 @@ impl Workspace {
     /// names it and leads to the release page. Not now puts it away until
     /// the next start; Don't check at start stops looking for one.
     pub(super) fn update_card(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if cfg!(target_os = "macos") {
+            return self.native_update_card(cx);
+        }
         let found = self.update_banner.as_ref()?;
         let line = settings::update_card_line(Some(found))?;
         let url = found.url.clone();
@@ -1481,6 +1768,15 @@ impl Workspace {
 
     /// Asks the release page whether a newer version has been published.
     pub(super) fn check_for_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(target_os = "macos") {
+            self.open_native_update(window, cx);
+            crate::app_updates::request(
+                crate::app_updates::Action::Check,
+                self.backend.clone(),
+                cx,
+            );
+            return;
+        }
         self.update = Some(settings::Update::Checking);
         let reply = self.backend.check_for_update();
         cx.spawn_in(window, async move |this, cx| {
@@ -1636,16 +1932,8 @@ impl Workspace {
                 before.dark.key.to_owned(),
                 now.dark.key.to_owned(),
             ),
-            (
-                TEXT_SIZE,
-                before.text_size.to_string(),
-                now.text_size.to_string(),
-            ),
-            (
-                CODE_SIZE,
-                before.code_size.to_string(),
-                now.code_size.to_string(),
-            ),
+            (TEXT_SIZE, before.text_size.saved(), now.text_size.saved()),
+            (CODE_SIZE, before.code_size.saved(), now.code_size.saved()),
             (TEXT_FONT, before.text_font, now.text_font),
             (CODE_FONT, before.code_font, now.code_font),
         ] {
@@ -1661,19 +1949,14 @@ impl Workspace {
     /// it was Wisp's own; `by` 0 goes back to Wisp's own.
     pub(super) fn step_size(
         &mut self,
-        size: f32,
+        size: FontSize,
         by: f32,
-        change: fn(&mut crate::theme::Look, f32),
+        change: fn(&mut crate::theme::Look, FontSize),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut look = self.look.clone();
-        let from = if size == 0. { 14. } else { size };
-        let next = (from + by).clamp(
-            *crate::theme::TEXT_SIZES.start(),
-            *crate::theme::TEXT_SIZES.end(),
-        );
-        change(&mut look, if by == 0. { 0. } else { next });
+        change(&mut look, size.step(by));
         self.change_look(look, window, cx)
     }
 
@@ -1684,17 +1967,16 @@ impl Workspace {
     fn size_choice(
         &self,
         id: &'static str,
-        size: f32,
-        change: fn(&mut crate::theme::Look, f32),
+        size: FontSize,
+        change: fn(&mut crate::theme::Look, FontSize),
         cx: &mut Context<Self>,
     ) -> Div {
         surfaces::stepper(
             id,
-            if size == 0. {
-                tr("Wisp's own").to_owned()
-            } else {
-                format!("{size} px")
-            },
+            size.value().map_or_else(
+                || tr("Wisp's own").to_owned(),
+                |value| format!("{value} px"),
+            ),
             cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.step_size(size, -1., change, window, cx)
             }),
@@ -1789,14 +2071,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let group = match name {
+            APPEARANCE | LIGHT_PALETTE | DARK_PALETTE | TEXT_SIZE | CODE_SIZE | TEXT_FONT
+            | CODE_FONT => Some(APPEARANCE),
+            SEND_KEY => Some(SEND_KEY),
+            NOTIFY | NOTIFY_SOUND | NOTIFY_TONE => Some(NOTIFY),
+            _ => None,
+        };
+        if let Some(group) = group {
+            self.general_loads.saving(group);
+        }
         let reply = self.backend.set_preference(name, value);
         cx.spawn_in(window, async move |this, cx| {
-            if let Err(error) = receive(reply).await {
-                let _ = this.update(cx, |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(group) = group {
+                    this.general_loads.saved(group);
+                }
+                if let Err(error) = result {
                     this.settings_error = Some(error);
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
         cx.notify();
@@ -1847,11 +2143,7 @@ impl Workspace {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.language = choice;
-                    crate::i18n::apply(choice);
-                    this.word_fields(window, cx);
-                    this.save_general(LANGUAGE, choice.key().into(), window, cx);
-                    cx.refresh_windows();
+                    this.save_language(choice, window, cx);
                 }))
                 .into_any_element()
             }),
@@ -1892,6 +2184,9 @@ impl Workspace {
             cx,
         );
         self.settings_page(cx)
+            .when_some(crate::language_error(cx), |page, error| {
+                page.child(error_banner(&crate::i18n::fill(tr("Could not save language: {}"), &[&error]), cx))
+            })
             .child(setting(
                 tr("Language"),
                 "",
@@ -1941,7 +2236,7 @@ impl Workspace {
                 "",
                 tipped(
                     "text-size-tip",
-                    tr("The size of the interface's text, from 10 to 24 pixels."),
+                    tr("The chosen text size, from 0 to 30 pixels; controls stay at least 8 pixels for readability."),
                     self.size_choice(
                         "text-size",
                         self.look.text_size,
@@ -1956,7 +2251,7 @@ impl Workspace {
                 "",
                 tipped(
                     "code-size-tip",
-                    tr("The size of code and other fixed-width text."),
+                    tr("The chosen code size, from 0 to 30 pixels; code stays at least 1 pixel."),
                     self.size_choice(
                         "code-size",
                         self.look.code_size,
@@ -2003,6 +2298,30 @@ impl Workspace {
                     ),
                 ),
             )
+            .child(explained_setting(
+                tr("Selection quick actions"),
+                "",
+                tr("Show actions when selecting text. When off, right-click a selection in chat or a file preview; local files also offer actions in More."),
+                switch("selection-popup", self.selection_popup.enabled, tr("Selection quick actions"))
+                    .disabled(self.selection_popup.saving())
+                    .on_change(cx.listener(|this, _, window, cx| {
+                        let Some(enabled) = this.selection_popup.begin() else { return; };
+                        this.layers.close(Layer::TranscriptSelectionActions);
+                        this.layers.close(Layer::LocalSelectionActions);
+                        this.layers.close(Layer::RemoteSelectionActions);
+                        let reply = this.backend.set_preference(settings::SelectionPopup::KEY, enabled.to_string());
+                        cx.spawn_in(window, async move |this, cx| {
+                            let result = receive(reply).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.selection_popup.finished(result.is_ok());
+                                if let Err(error) = result { this.settings_error = Some(error); }
+                                cx.notify();
+                            });
+                        }).detach();
+                        cx.notify();
+                    })),
+                cx,
+            ))
             .child(explained_setting(
                 tr("Send with"),
                 "",
@@ -2131,18 +2450,12 @@ impl Workspace {
                 {
                     tones = tones.child(
                         surfaces::choice_chip(("notify-tone", index), self.notify_tone == tone, cx)
-                            .child(tone)
+                            .child(crate::notify::sound_label(tone).to_owned())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.notify_tone = tone;
-                                crate::notify::post(
-                                    crate::notify::Choice {
-                                        banner: false,
-                                        sound: true,
-                                    },
-                                    tone,
-                                    crate::notify::Event::Done,
-                                    "",
-                                );
+                                if let Err(error) = crate::notify::preview(tone) {
+                                    this.settings_error = Some(crate::i18n::fill(tr("Could not preview sound: {}"), &[&error]));
+                                }
                                 this.save_general(NOTIFY_TONE, tone.into(), window, cx);
                             })),
                     );
@@ -2155,6 +2468,9 @@ impl Workspace {
                 )
             })
             .child({
+                if cfg!(target_os = "macos") {
+                    setting(tr("Updates"), crate::app_updates::state(cx).note(), self.native_update_actions(cx), cx)
+                } else {
                 let (note, available) =
                     settings::update_note(self.update.as_ref(), self.update_at_start);
                 let mut actions = div().h_flex().items_center().gap_1().child(
@@ -2182,6 +2498,7 @@ impl Workspace {
                     );
                 }
                 setting(tr("Updates"), note, actions, cx)
+                }
             })
             .child({
                 let at_start = self.update_at_start;
@@ -2199,6 +2516,17 @@ impl Workspace {
                     cx,
                 )
             })
+            .child(setting(
+                tr("Resume the last conversation when opening a project"),
+                tr("Reopen the most recently active conversation with a user message. Unused drafts and archived conversations stay closed."),
+                switch(
+                    "resume-project",
+                    self.resume_project,
+                    tr("Resume the last conversation when opening a project"),
+                ).disabled(self.general_loads.is_saving(RESUME_PROJECT))
+                 .on_change(cx.listener(|this, _, window, cx| this.toggle_project_resume(window, cx))),
+                cx,
+            ))
             .child(setting(
                 tr("When Wisp starts"),
                 "",
@@ -2614,6 +2942,16 @@ impl Workspace {
             ),
             cx,
         ))
+        .child(explained_setting(
+            tr("Prompt for semantic compact after idle hours"),
+            "",
+            tr("Default: 24 hours. Reopening an idle conversation offers a semantic checkpoint. 0 disables the reminder."),
+            div().h_flex().items_center().gap_1()
+                .child(div().w(px(90.)).child(surfaces::input(&self.compact_idle_input, cx).small()))
+                .child(surfaces::outlined_action("compact-idle-save", "check", tr("Save"), cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_compact_idle_hours(window, cx)))),
+            cx,
+        ))
         .child(setting(
             tr("Continue cut-off answers"),
             "",
@@ -2750,6 +3088,12 @@ impl Workspace {
             cx,
         ))
         .child(setting(
+            tr("Archivist model"),
+            tr("Drafts research archives. Following the conversation also follows its expert's model."),
+            self.helper_model_choices(HelperModel::Archivist, cx),
+            cx,
+        ))
+        .child(setting(
             tr("Picture model"),
             "",
             tipped(
@@ -2858,6 +3202,7 @@ impl Workspace {
         let (prefix, current) = match helper {
             HelperModel::Subagent => ("subagent-model", self.subagent_model.as_str()),
             HelperModel::Reader => ("reader-model", self.reader_model.as_str()),
+            HelperModel::Archivist => ("archive-model", self.archive_model.as_str()),
         };
         let profiles = self
             .settings

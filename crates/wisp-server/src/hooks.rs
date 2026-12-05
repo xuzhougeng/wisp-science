@@ -368,7 +368,7 @@ fn clip(bytes: &[u8]) -> String {
 
 /// The hooks one turn runs: yours and a trusted project file's, read when
 /// the turn starts.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TurnHooks {
     hooks: Vec<CommandHook>,
     cwd: PathBuf,

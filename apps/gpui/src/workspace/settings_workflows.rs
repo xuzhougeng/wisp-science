@@ -45,6 +45,7 @@ impl Render for MapLinkGhost {
 
 /// One task while it is in the form.
 pub(super) struct TaskDraft {
+    id: String,
     title: Entity<InputState>,
     instructions: Entity<InputState>,
     /// The earlier tasks it needs, by their place in the list.
@@ -55,14 +56,24 @@ pub(super) struct TaskDraft {
     /// below, read when the form is saved.
     agent: WorkflowAgentSettings,
     tokens: Entity<InputState>,
+    tool_calls: Entity<InputState>,
+    cost: Entity<InputState>,
     seconds: Entity<InputState>,
     shape: Entity<InputState>,
     /// The agent settings are open.
     open: bool,
+    method_search: Option<MethodSearchDraft>,
+}
+
+struct MethodSearchDraft {
+    input: Option<usize>,
+    /// Candidates, wall seconds, evaluator seconds, cost microunits.
+    fields: [Entity<InputState>; 4],
 }
 
 impl Workspace {
     pub(super) fn load_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_acp_agents(window, cx);
         let reply = self.backend.workflows();
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
@@ -128,12 +139,25 @@ impl Workspace {
             .and_then(|schema| serde_json::to_string_pretty(schema).ok())
             .unwrap_or_default();
         TaskDraft {
+            id: task.id.clone(),
             title: field(&task.title, false, window, cx),
             instructions: field(&task.instructions, true, window, cx),
             after: task.after.clone(),
             capabilities: task.capabilities.clone(),
             tokens: field(
                 &number(agent.max_tokens.map(|n| n.to_string())),
+                false,
+                window,
+                cx,
+            ),
+            tool_calls: field(
+                &number(agent.max_tool_calls.map(|n| n.to_string())),
+                false,
+                window,
+                cx,
+            ),
+            cost: field(
+                &number(agent.max_cost_microunits.map(|n| n.to_string())),
                 false,
                 window,
                 cx,
@@ -148,6 +172,19 @@ impl Workspace {
             // Open when anything in it is set.
             open: *agent != WorkflowAgentSettings::default(),
             agent: agent.clone(),
+            method_search: task
+                .method_search
+                .as_ref()
+                .map(|activity| MethodSearchDraft {
+                    input: Some(activity.input_task),
+                    fields: [
+                        activity.max_candidates.to_string(),
+                        activity.max_wall_seconds.to_string(),
+                        activity.max_evaluator_seconds.to_string(),
+                        activity.max_cost_microunits.to_string(),
+                    ]
+                    .map(|value| field(&value, false, window, cx)),
+                }),
         }
     }
 
@@ -162,16 +199,20 @@ impl Workspace {
             tasks: vec![WorkflowTask::default()],
             ..Workflow::default()
         };
-        let shown = workflow.unwrap_or(&blank);
+        let editable = workflow.map(workflows::editable_copy);
+        let shown = editable.as_ref().unwrap_or(&blank);
         self.workflow_editing = Some(shown.id.clone());
+        self.workflow_provenance = shown.conversion.clone();
+        self.workflow_source_open = None;
         self.layers.close(Layer::ConfirmRemoveWorkflow);
         self.layers.open(Layer::WorkflowForm);
         self.settings_error = None;
-        for (field, value) in
-            self.workflow_fields
-                .iter()
-                .zip([&shown.name, &shown.goal, &shown.context])
-        {
+        for (field, value) in self.workflow_fields.iter().zip([
+            &shown.name,
+            &shown.goal,
+            &shown.context,
+            &shown.description,
+        ]) {
             field.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
         }
         self.workflow_tasks = shown
@@ -191,47 +232,67 @@ impl Workspace {
         let Some(id) = self.workflow_editing.clone() else {
             return;
         };
-        let [name, goal, context] =
-            [0, 1, 2].map(|at| self.workflow_fields[at].read(cx).value().to_string());
+        let [name, goal, context, description] =
+            [0, 1, 2, 3].map(|at| self.workflow_fields[at].read(cx).value().to_string());
         let mut tasks = Vec::with_capacity(self.workflow_tasks.len());
         for (index, draft) in self.workflow_tasks.iter().enumerate() {
-            let typed = workflows::agent_fields(
-                &draft.tokens.read(cx).value(),
-                &draft.seconds.read(cx).value(),
-                &draft.shape.read(cx).value(),
-            );
-            let (max_tokens, timeout_secs, output_schema) = match typed {
-                Ok(typed) => typed,
-                Err(problem) => {
-                    // The form stays open with what was typed.
-                    self.settings_error = Some(crate::i18n::fill(
-                        tr("Task {}: {}"),
-                        &[&(index + 1), &problem],
-                    ));
-                    cx.notify();
-                    return;
-                }
-            };
-            tasks.push(WorkflowTask {
+            let mut task = WorkflowTask {
+                id: draft.id.clone(),
                 title: draft.title.read(cx).value().to_string(),
                 instructions: draft.instructions.read(cx).value().to_string(),
                 after: draft.after.clone(),
-                capabilities: draft.capabilities.clone(),
-                agent: WorkflowAgentSettings {
-                    max_tokens,
-                    timeout_secs,
-                    output_schema,
-                    ..draft.agent.clone()
-                },
-            });
+                ..Default::default()
+            };
+            let typed = if let Some(activity) = &draft.method_search {
+                let values = activity
+                    .fields
+                    .each_ref()
+                    .map(|field| field.read(cx).value().to_string());
+                workflows::method_search_fields(
+                    activity.input,
+                    values.each_ref().map(String::as_str),
+                )
+                .map(|value| task.method_search = Some(value))
+            } else {
+                workflows::agent_fields(
+                    &draft.tokens.read(cx).value(),
+                    &draft.tool_calls.read(cx).value(),
+                    &draft.cost.read(cx).value(),
+                    &draft.seconds.read(cx).value(),
+                    &draft.shape.read(cx).value(),
+                )
+                .map(|typed| {
+                    task.capabilities = draft.capabilities.clone();
+                    task.agent = WorkflowAgentSettings {
+                        max_tokens: typed.max_tokens,
+                        max_tool_calls: typed.max_tool_calls,
+                        max_cost_microunits: typed.max_cost_microunits,
+                        timeout_secs: typed.timeout_secs,
+                        output_schema: typed.output_schema,
+                        ..draft.agent.clone()
+                    };
+                })
+            };
+            if let Err(problem) = typed {
+                // The form stays open with what was typed.
+                self.settings_error = Some(crate::i18n::fill(
+                    tr("Task {}: {}"),
+                    &[&(index + 1), &problem],
+                ));
+                cx.notify();
+                return;
+            }
+            tasks.push(task);
         }
         let reply = self.backend.save_workflow(Workflow {
             id,
             name,
+            description,
             goal,
             tasks,
             approval: self.workflow_approval,
             context,
+            conversion: self.workflow_provenance.clone(),
         });
         self.change_workflows(reply, window, cx);
     }
@@ -272,6 +333,7 @@ impl Workspace {
             .map(|draft| draft.after.clone())
             .collect();
         self.workflow_tasks.remove(index);
+        let order: Vec<usize> = (0..after.len()).filter(|old| *old != index).collect();
         // Places move up, so a pick may now be another task.
         self.workflow_pick = None;
         for (draft, needs) in self
@@ -280,6 +342,9 @@ impl Workspace {
             .zip(workflows::without(&after, index))
         {
             draft.after = needs;
+            if let Some(activity) = &mut draft.method_search {
+                activity.input = workflows::remapped_input(activity.input, &order);
+            }
         }
         cx.notify();
     }
@@ -332,6 +397,14 @@ impl Workspace {
                 cx,
             ))
             .child(stacked_setting(
+                tr("Description"),
+                tr("Optional: describe this workflow for browsing and search, up to 4000 characters."),
+                div()
+                    .h(px(60.))
+                    .child(surfaces::input(&self.workflow_fields[3], cx).h_full()),
+                cx,
+            ))
+            .child(stacked_setting(
                 tr("Goal"),
                 tr("What the whole workflow is to achieve."),
                 div()
@@ -347,6 +420,69 @@ impl Workspace {
                     .child(surfaces::input(&self.workflow_fields[2], cx).h_full()),
                 cx,
             ));
+        if let Some(source) = &self.workflow_provenance {
+            let mut provenance = div().v_flex().gap_2()
+                .child(surfaces::settings_note(tr("These are the method documents used to generate this template. Running it uses the reviewed tasks, not these source files."), cx))
+                .child(source.source_skills.join(", "))
+                .child(if source.planner_model.is_empty() { tr("Conversion model was not recorded.").to_owned() } else { format!("{} / {}", source.planner_provider, source.planner_model) })
+                .child(source.rationale.clone())
+                .child(format!("SHA-256: {}", source.source_sha256));
+            for (index, (path, content)) in source.files.iter().enumerate() {
+                let path = path.clone();
+                let opened = self.workflow_source_open.as_ref() == Some(&path);
+                let text = content.clone();
+                provenance = provenance.child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(
+                            surfaces::outlined_action(
+                                ("workflow-source", index),
+                                if opened {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                path.clone(),
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.workflow_source_open =
+                                        if opened { None } else { Some(path.clone()) };
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            Button::new(("workflow-source-copy", index))
+                                .label(tr("Copy"))
+                                .small()
+                                .ghost()
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                                }),
+                        ),
+                );
+                if opened {
+                    provenance = provenance.child(
+                        div()
+                            .id(("workflow-source-text", index))
+                            .max_h(px(280.))
+                            .overflow_y_scroll()
+                            .p_2()
+                            .text_sm()
+                            .child(content.clone()),
+                    );
+                }
+            }
+            form = form.child(stacked_setting(
+                tr("Conversion sources"),
+                "",
+                provenance,
+                cx,
+            ));
+        }
         // How a run as agents is approved.
         let approval = surfaces::segmented(
             [WorkflowApproval::ReviewAll, WorkflowApproval::AutoSafe]
@@ -415,6 +551,10 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = this.workflow_tasks.get_mut(index) {
                             draft.after = workflows::toggled(&draft.after, earlier);
+                            if let Some(activity) = &mut draft.method_search {
+                                activity.input =
+                                    activity.input.filter(|input| draft.after.contains(input));
+                            }
                             cx.notify();
                         }
                     })),
@@ -464,9 +604,18 @@ impl Workspace {
             if index > 0 {
                 form = form.child(stacked_setting(tr("After task"), "", needs, cx));
             }
-            form = form
-                .child(stacked_setting(tr("As an agent it may"), "", allowed, cx))
+            form = form.child(self.workflow_task_kind(index, draft, cx));
+            if draft.method_search.is_some() {
+                form = form.child(self.method_search_settings(index, draft, cx));
+            } else {
+                form = form.child(stacked_setting(
+                    tr("As an agent it may"),
+                    tr("Inspecting images needs a vision model; creating figures needs a runtime. Research uses enabled connectors allowed by the expert. Further delegation stays within the batch's limits."),
+                    allowed,
+                    cx,
+                ))
                 .child(self.agent_settings(index, draft, cx));
+            }
         }
         form.child(
             div()
@@ -696,6 +845,9 @@ impl Workspace {
                     .collect();
                 for (draft, needs) in self.workflow_tasks.iter_mut().zip(needs) {
                     draft.after = needs;
+                    if let Some(activity) = &mut draft.method_search {
+                        activity.input = workflows::remapped_input(activity.input, &order);
+                    }
                 }
                 // Places may have moved, so a pick may now be another task.
                 self.workflow_pick = None;
@@ -722,9 +874,100 @@ impl Workspace {
         if let Some((earlier, later)) = join {
             if let Some(draft) = self.workflow_tasks.get_mut(later) {
                 draft.after = workflows::toggled(&draft.after, earlier);
+                if let Some(activity) = &mut draft.method_search {
+                    activity.input = activity.input.filter(|input| draft.after.contains(input));
+                }
             }
         }
         cx.notify();
+    }
+
+    fn workflow_task_kind(&self, index: usize, draft: &TaskDraft, cx: &mut Context<Self>) -> Div {
+        let mut choices = div().h_flex().gap_1();
+        for (activity, label) in [(false, tr("Agent")), (true, tr("Method search"))] {
+            choices = choices.child(
+                surfaces::choice_chip(
+                    ("workflow-kind", index * 2 + usize::from(activity)),
+                    draft.method_search.is_some() == activity,
+                    cx,
+                )
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(draft) = this.workflow_tasks.get_mut(index) else {
+                        return;
+                    };
+                    if !activity {
+                        draft.method_search = None;
+                    } else if draft.method_search.is_none() {
+                        draft.method_search = Some(MethodSearchDraft {
+                            input: draft.after.first().copied(),
+                            fields: ["20", "14400", "120", "5000000"].map(|value| {
+                                cx.new(|cx| {
+                                    let mut field = InputState::new(window, cx);
+                                    field.set_value(value, window, cx);
+                                    field
+                                })
+                            }),
+                        });
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        stacked_setting(tr("Task kind"), "", choices, cx)
+    }
+
+    fn method_search_settings(
+        &self,
+        index: usize,
+        draft: &TaskDraft,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(activity) = &draft.method_search else {
+            return div();
+        };
+        let mut inputs = div().h_flex().flex_wrap().gap_1();
+        for &input in &draft.after {
+            let Some(source) = self.workflow_tasks.get(input) else {
+                continue;
+            };
+            inputs = inputs.child(
+                surfaces::choice_chip(
+                    ("workflow-search-input", index * WORKFLOW_TASK_LIMIT + input),
+                    activity.input == Some(input),
+                    cx,
+                )
+                .child(format!("{}: {}", input + 1, source.title.read(cx).value()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(activity) = this
+                        .workflow_tasks
+                        .get_mut(index)
+                        .and_then(|draft| draft.method_search.as_mut())
+                    {
+                        activity.input = Some(input);
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        if draft.after.is_empty() {
+            inputs = inputs.child(surfaces::settings_note(
+                tr("Add a dependency to choose the preparing task."),
+                cx,
+            ));
+        }
+        let mut form = div().v_flex().w_full()
+            .child(surfaces::settings_note(tr("Runs a bounded method search on this computer. The preparing task must return method_search_spec_artifact_version_id in its required result shape. These budgets must match the frozen contract. Review and start the search from its Run."), cx))
+            .child(stacked_setting(tr("Preparing task"), "", inputs, cx));
+        for (field, label) in activity.fields.iter().zip([
+            tr("Candidate budget (1–50)"),
+            tr("Wall-time budget (seconds, at most a week)"),
+            tr("Evaluator budget (seconds, at most 300)"),
+            tr("Cost budget (microunits)"),
+        ]) {
+            form = form.child(stacked_setting(label, "", surfaces::input(field, cx), cx));
+        }
+        form
     }
 
     /// How one task's agent works, as the WebView's Workflow Studio sets
@@ -799,13 +1042,16 @@ impl Workspace {
                     surfaces::plain_segment(
                         ("workflow-model", index * 10 + number),
                         workflows::model_label(model),
-                        draft.agent.profile_id.is_none() && draft.agent.model == model,
+                        draft.agent.acp_agent_id.is_none()
+                            && draft.agent.profile_id.is_none()
+                            && draft.agent.model == model,
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = this.workflow_tasks.get_mut(index) {
                             draft.agent.model = model;
                             draft.agent.profile_id = None;
+                            draft.agent.acp_agent_id = None;
                             cx.notify();
                         }
                     }))
@@ -836,6 +1082,7 @@ impl Workspace {
                         if let Some(draft) = this.workflow_tasks.get_mut(index) {
                             draft.agent.model = None;
                             draft.agent.profile_id = Some(id.clone());
+                            draft.agent.acp_agent_id = None;
                             cx.notify();
                         }
                     })),
@@ -846,6 +1093,37 @@ impl Workspace {
         if !found && let Some(id) = &draft.agent.profile_id {
             model_choices =
                 model_choices.child(crate::i18n::fill(tr("Missing model profile: {}"), &[id]));
+        }
+        let mut agents = div().h_flex().flex_wrap().gap_1();
+        let mut found = false;
+        for row in self.acp_agents.iter().flatten() {
+            let id = row.agent.id.clone();
+            let picked = draft.agent.acp_agent_id.as_ref() == Some(&id);
+            found |= picked;
+            let label = if row.found {
+                row.agent.label.clone()
+            } else {
+                crate::i18n::fill(tr("{} (program not found)"), &[&row.agent.label])
+            };
+            agents = agents.child(
+                surfaces::choice_chip(
+                    SharedString::from(format!("workflow-acp-{index}-{id}")),
+                    picked,
+                    cx,
+                )
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(draft) = this.workflow_tasks.get_mut(index) {
+                        draft.agent.model = None;
+                        draft.agent.profile_id = None;
+                        draft.agent.acp_agent_id = Some(id.clone());
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        if !found && let Some(id) = &draft.agent.acp_agent_id {
+            agents = agents.child(crate::i18n::fill(tr("Missing ACP agent: {}"), &[id]));
         }
         let isolated = surfaces::switch(
             ("workflow-isolated", index),
@@ -861,13 +1139,35 @@ impl Workspace {
         section = section
             .child(stacked_setting(tr("Done as"), "", experts, cx))
             .child(stacked_setting(tr("Model"), "", model_choices, cx))
+            .child(stacked_setting(
+                tr("ACP agent"),
+                tr("Choose an agent instead of a model; configure agents in Settings"),
+                agents,
+                cx,
+            ))
             .child(setting(tr("Own worktree"), "", isolated, cx))
             .child(setting(
                 tr("Token budget"),
-                "",
+                tr("Empty follows defaults; 0 for no limit"),
                 div()
                     .w(px(140.))
                     .child(surfaces::input(&draft.tokens, cx).small()),
+                cx,
+            ))
+            .child(setting(
+                tr("Tool-call budget"),
+                tr("Empty follows defaults; 0 for no limit"),
+                div()
+                    .w(px(140.))
+                    .child(surfaces::input(&draft.tool_calls, cx).small()),
+                cx,
+            ))
+            .child(setting(
+                tr("Cost budget (microunits)"),
+                tr("Empty follows defaults; 0 for no limit"),
+                div()
+                    .w(px(140.))
+                    .child(surfaces::input(&draft.cost, cx).small()),
                 cx,
             ))
             .child(setting(
@@ -890,7 +1190,7 @@ impl Workspace {
     }
 
     /// One workflow as a record row: its name and its shape (tasks and
-    /// stages); its goal's first line under it. Run is the action used
+    /// stages); its description (or goal when absent) under it. Run is the action used
     /// most, outlined; Run as agents and Change are icon buttons, Remove
     /// last in the danger colour. The remove question opens under it.
     fn workflow_row(&self, workflow: &Workflow, cx: &mut Context<Self>) -> surfaces::RecordRow {
@@ -898,11 +1198,11 @@ impl Workspace {
         let id = workflow.id.clone();
         let asking = self.layers.contains(Layer::ConfirmRemoveWorkflow)
             && self.workflow_editing.as_deref() == Some(id.as_str());
-        let goal = workflow.goal.lines().next().unwrap_or_default().to_owned();
+        let summary = workflows::summary_line(&workflow.description, &workflow.goal);
         let mut under = div().v_flex().gap_1();
-        let opened = asking || !goal.is_empty();
-        if !goal.is_empty() {
-            under = under.child(div().truncate().text_xs().text_color(muted).child(goal));
+        let opened = asking || !summary.is_empty();
+        if !summary.is_empty() {
+            under = under.child(div().truncate().text_xs().text_color(muted).child(summary));
         }
         if asking {
             let removed = id.clone();
@@ -936,13 +1236,18 @@ impl Workspace {
             );
         }
         let editing = workflow.clone();
+        let builtin = workflow.is_builtin();
         let (run, agents, removing) = (id.clone(), id.clone(), id.clone());
         surfaces::record_row(
             SharedString::from(format!("workflow-{id}")),
             workflow.name.clone(),
         )
         .icon("split")
-        .suffix(workflows::shape_line(workflow))
+        .suffix(if builtin {
+            format!("{} · {}", tr("Built-in"), workflows::shape_line(workflow))
+        } else {
+            workflows::shape_line(workflow)
+        })
         .action(
             surfaces::outlined_action(
                 SharedString::from(format!("workflow-run-{id}")),
@@ -950,8 +1255,12 @@ impl Workspace {
                 tr("Run"),
                 cx,
             )
-            .disabled(self.state.project.is_none())
-            .tooltip(tr("Run it as one conversation"))
+            .disabled(self.state.project.is_none() || workflow.requires_agents())
+            .tooltip(if workflow.requires_agents() {
+                tr("Method search workflows must use Run as agents.")
+            } else {
+                tr("Run it as one conversation")
+            })
             .on_click(
                 cx.listener(move |this, _, window, cx| this.run_workflow(run.clone(), window, cx)),
             ),
@@ -975,8 +1284,12 @@ impl Workspace {
         .action(
             surfaces::icon_action(
                 SharedString::from(format!("workflow-edit-{id}")),
-                "edit",
-                tr("Change"),
+                if builtin { "copy" } else { "edit" },
+                if builtin {
+                    tr("Make an editable copy")
+                } else {
+                    tr("Change")
+                },
                 surfaces::IconTone::Faded,
                 cx,
             )
@@ -991,7 +1304,11 @@ impl Workspace {
                 tr("Remove"),
                 cx,
             )
+            .disabled(builtin)
             .on_click(cx.listener(move |this, _, _, cx| {
+                if builtin {
+                    return;
+                }
                 this.layers.close(Layer::WorkflowForm);
                 this.workflow_tasks.clear();
                 this.workflow_editing = Some(removing.clone());
@@ -1090,14 +1407,23 @@ impl Workspace {
         self.layers.close(Layer::ConfirmRemoveWorkflow);
         self.workflow_editing = None;
         self.workflow_skill_picks.clear();
+        self.workflow_skills.clear();
+        let panel = self.workflow_conversion.open(project.clone());
+        self.workflow_conversion_model = None;
         self.settings_error = None;
         self.layers.open(Layer::WorkflowFromSkills);
         self.workflow_request
             .update(cx, |input, cx| input.focus(window, cx));
-        let reply = self.backend.skills(Some(project));
+        let reply = self.backend.skills(Some(project.clone()));
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
+                if !this.layers.contains(Layer::WorkflowFromSkills)
+                    || this.state.project.as_deref() != Some(project.as_str())
+                    || !this.workflow_conversion.is_open(panel, &project)
+                {
+                    return;
+                }
                 match result {
                     Ok(skills) => {
                         this.workflow_skills =
@@ -1118,21 +1444,49 @@ impl Workspace {
         let Some(project) = self.state.project.clone() else {
             return;
         };
-        if self.workflow_converting {
+        if self.workflow_conversion.is_running() {
             return;
         }
         let request = self.workflow_request.read(cx).value().to_string();
-        self.workflow_converting = true;
         self.settings_error = None;
-        let reply =
-            self.backend
-                .workflow_from_skills(project, request, self.workflow_skill_picks.clone());
+        let id = uuid::Uuid::new_v4().to_string();
+        let (reply, mut progress) = self.backend.workflow_from_skills(
+            project.clone(),
+            request,
+            self.workflow_skill_picks.clone(),
+            id.clone(),
+            self.workflow_conversion_model.clone(),
+        );
+        self.workflow_conversion
+            .start(id.clone(), reply.abort_handle());
+        let progress_project = project.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = progress.recv().await {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.layers.contains(Layer::WorkflowFromSkills)
+                            && this.state.project.as_deref() == Some(progress_project.as_str())
+                            && this.workflow_conversion.progress(&progress_project, event)
+                        {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.workflow_converting = false;
-                // Closed meanwhile: what came back is not wanted.
-                if !this.layers.contains(Layer::WorkflowFromSkills) {
+                // Neither a reopened panel nor a different project may accept
+                // an older request's success, failure or cancellation.
+                if !this.layers.contains(Layer::WorkflowFromSkills)
+                    || this.state.project.as_deref() != Some(project.as_str())
+                    || !this.workflow_conversion.finish(&project, &id)
+                {
                     return;
                 }
                 match result {
@@ -1154,6 +1508,36 @@ impl Workspace {
     /// is written from; none picked lets the model pick at most three. In
     /// the page's column under the list, as setting rows.
     fn from_skills_form(&self, cx: &mut Context<Self>) -> Div {
+        let mut models = div().h_flex().flex_wrap().gap_1().child(
+            surfaces::choice_chip(
+                "workflow-conversion-default",
+                self.workflow_conversion_model.is_none(),
+                cx,
+            )
+            .child(tr("Sub-agent model"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.workflow_conversion.is_running() {
+                    this.workflow_conversion_model = None;
+                    cx.notify();
+                }
+            })),
+        );
+        for (id, label) in workflows::conversion_models(self.settings.current()) {
+            models = models.child(
+                surfaces::choice_chip(
+                    SharedString::from(format!("workflow-conversion-model-{id}")),
+                    self.workflow_conversion_model.as_ref() == Some(&id),
+                    cx,
+                )
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.workflow_conversion.is_running() {
+                        this.workflow_conversion_model = Some(id.clone());
+                        cx.notify();
+                    }
+                })),
+            );
+        }
         let mut skills = div().h_flex().flex_wrap().gap_1();
         for (index, skill) in self.workflow_skills.iter().enumerate() {
             let name = skill.name.clone();
@@ -1166,6 +1550,9 @@ impl Workspace {
                         gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.workflow_conversion.is_running() {
+                            return;
+                        }
                         let picks = &mut this.workflow_skill_picks;
                         match picks.iter().position(|kept| *kept == name) {
                             Some(at) => {
@@ -1188,9 +1575,9 @@ impl Workspace {
             .w_full()
             .child(surfaces::settings_heading(tr("A workflow from skills"), cx))
             .child(
-                surfaces::settings_note_help(tr("The sub-agent model writes a workflow from skills."),
+                surfaces::settings_note_help(tr("The selected model writes a workflow from skills."),
                     tr(
-                        "The sub-agent model reads the skills' method documents and writes a workflow of \
+                        "The selected model reads the skills' method documents and writes a workflow of \
                  agents from them, each task with its own instructions and result shape. It opens \
                  here to review before it is saved. Skills that bring scripts of their own cannot \
                  be turned into a workflow yet.",
@@ -1199,12 +1586,13 @@ impl Workspace {
                 )
                 .pb_1(),
             )
+            .child(stacked_setting(tr("Conversion model"), tr("Only used to write this draft; task models are chosen in Agent settings."), models, cx))
             .child(stacked_setting(
                 tr("What it is for"),
                 "",
                 div()
                     .h(px(70.))
-                    .child(surfaces::input(&self.workflow_request, cx).h_full()),
+                    .child(surfaces::input(&self.workflow_request, cx).h_full().disabled(self.workflow_conversion.is_running())),
                 cx,
             ))
             .child(stacked_setting(
@@ -1222,14 +1610,14 @@ impl Workspace {
                         surfaces::outlined_action(
                             "workflow-skills-write",
                             "sparkles",
-                            if self.workflow_converting {
-                                tr("Writing the workflow…")
+                            if self.workflow_conversion.is_running() {
+                                workflows::conversion_stage(self.workflow_conversion.stage)
                             } else {
                                 tr("Write the workflow")
                             },
                             cx,
                         )
-                        .disabled(self.workflow_converting)
+                        .disabled(self.workflow_conversion.is_running())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.write_from_skills(window, cx)
                         })),
@@ -1240,6 +1628,7 @@ impl Workspace {
                             .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.workflow_conversion.close();
                                 this.layers.close(Layer::WorkflowFromSkills);
                                 this.workflow_skill_picks.clear();
                                 cx.notify();

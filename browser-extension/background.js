@@ -107,6 +107,7 @@ function dropStaleSocket() {
   socket = null;
   liveness.reset();
   lastError = "Wisp stopped answering keepalive pings; reconnecting";
+  sideRelay.disconnected();
   try { stale.close(); } catch (_) {}
   connect();
 }
@@ -162,6 +163,7 @@ function connect() {
   };
   ws.onclose = function () {
     if (socket !== ws) return;
+    sideRelay.disconnected();
     clearInterval(keepAliveTimer);
     keepAliveTimer = null;
     socket = null;
@@ -404,14 +406,11 @@ async function runChatSite(tabId, method, payload) {
   var injected = await chrome.scripting.executeScript({
     target: { tabId: tabId },
     world: "MAIN",
-    func: function (which, prompt) {
-      var api = chatSiteDomFns();
-      if (which === "fill") return api.fill(prompt);
-      if (which === "send") return api.send();
-      if (which === "read") return api.read();
-      return api.ready();
+    func: function (which, prompt, expectedSite, expectedUrl) {
+      return runChatSiteCommand(which, prompt, expectedSite, expectedUrl);
     },
-    args: [method, (payload && payload.prompt) || ""]
+    args: [method, (payload && payload.prompt) || "",
+      (payload && payload.expected_site) || "", (payload && payload.expected_url) || ""]
   });
   return injected[0] && injected[0].result;
 }

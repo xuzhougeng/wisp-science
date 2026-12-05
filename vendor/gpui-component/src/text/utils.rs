@@ -1,37 +1,27 @@
-const NUMBERED_PREFIXES_1: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const NUMBERED_PREFIXES_2: &str = "abcdefghijklmnopqrstuvwxyz";
-
 const BULLETS: [&str; 5] = ["▪", "•", "◦", "‣", "⁃"];
 
 /// Returns the prefix for a list item.
-pub(super) fn list_item_prefix(ix: usize, ordered: bool, depth: usize) -> String {
+pub(super) fn list_item_prefix(ordinal: i128, ordered: bool, depth: usize) -> String {
     if ordered {
-        if depth == 0 {
-            return format!("{}. ", ix + 1);
-        }
-
-        if depth == 1 {
-            return format!(
-                "{}. ",
-                NUMBERED_PREFIXES_1
-                    .chars()
-                    .nth(ix % NUMBERED_PREFIXES_1.len())
-                    .unwrap()
-            );
-        } else {
-            return format!(
-                "{}. ",
-                NUMBERED_PREFIXES_2
-                    .chars()
-                    .nth(ix % NUMBERED_PREFIXES_2.len())
-                    .unwrap()
-            );
-        }
+        // Markdown and Wisp's legacy list styles use decimal ordinals at every
+        // depth. Widen before addition so a large HTML start cannot wrap.
+        format!("{ordinal}. ")
     } else {
         let depth = depth.min(BULLETS.len() - 1);
         let bullet = BULLETS[depth];
-        return format!("{} ", bullet);
+        format!("{} ", bullet)
     }
+}
+
+/// HTML integer parsing, bounded to signed 64-bit attributes. Counters widen
+/// before advancing so even boundary attributes retain their next ordinal.
+pub(super) fn html_list_integer(raw: &str) -> Option<i64> {
+    let raw = raw.trim_start_matches([' ', '\t', '\r', '\n', '\u{c}']);
+    let sign = usize::from(raw.starts_with(['+', '-']));
+    let digits = raw[sign..].bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0)
+        .then(|| raw[..sign + digits].parse().ok())
+        .flatten()
 }
 
 #[cfg(test)]
@@ -39,23 +29,19 @@ mod tests {
     use crate::text::utils::list_item_prefix;
 
     #[test]
-    fn test_list_item_prefix() {
-        assert_eq!(list_item_prefix(0, true, 0), "1. ");
-        assert_eq!(list_item_prefix(1, true, 0), "2. ");
-        assert_eq!(list_item_prefix(2, true, 0), "3. ");
-        assert_eq!(list_item_prefix(10, true, 0), "11. ");
-        assert_eq!(list_item_prefix(0, true, 1), "A. ");
-        assert_eq!(list_item_prefix(1, true, 1), "B. ");
-        assert_eq!(list_item_prefix(2, true, 1), "C. ");
-        assert_eq!(list_item_prefix(0, true, 2), "a. ");
-        assert_eq!(list_item_prefix(1, true, 2), "b. ");
-        assert_eq!(list_item_prefix(6, true, 2), "g. ");
-        assert_eq!(list_item_prefix(0, true, 1), "A. ");
-        assert_eq!(list_item_prefix(0, true, 2), "a. ");
-        assert_eq!(list_item_prefix(0, false, 0), "▪ ");
-        assert_eq!(list_item_prefix(0, false, 1), "• ");
-        assert_eq!(list_item_prefix(0, false, 2), "◦ ");
-        assert_eq!(list_item_prefix(0, false, 3), "‣ ");
-        assert_eq!(list_item_prefix(0, false, 4), "⁃ ");
+    fn native_list_prefix_preserves_start_zero_large_values_and_nested_decimals() {
+        for depth in [0, 1, 2, 30] {
+            assert_eq!(list_item_prefix(1, true, depth), "1. ");
+            assert_eq!(list_item_prefix(8, true, depth), "8. ");
+            assert_eq!(list_item_prefix(-2, true, depth), "-2. ");
+            assert_eq!(list_item_prefix(0, true, depth), "0. ");
+            assert_eq!(list_item_prefix(4294967296, true, depth), "4294967296. ");
+            assert_eq!(list_item_prefix(27, true, depth), "27. ");
+        }
+        assert_eq!(list_item_prefix(1, false, 0), "▪ ");
+        assert_eq!(list_item_prefix(1, false, 1), "• ");
+        assert_eq!(list_item_prefix(1, false, 2), "◦ ");
+        assert_eq!(list_item_prefix(1, false, 3), "‣ ");
+        assert_eq!(list_item_prefix(1, false, 4), "⁃ ");
     }
 }

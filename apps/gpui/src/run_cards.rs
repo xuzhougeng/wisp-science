@@ -8,6 +8,110 @@ use wisp_dto::{RunRecord, native_conversations::Item};
 
 use crate::i18n::{fill, tr};
 
+/// Details fetched when a historical card is opened. Requests are coalesced;
+/// errors require an explicit retry. Tickets survive clearing the cache so a
+/// late reply cannot overwrite a new request for the same run.
+#[derive(Default)]
+pub struct Details {
+    entries: HashMap<String, Detail>,
+    ticket: u64,
+}
+
+#[derive(Default)]
+struct Detail {
+    record: Option<RunRecord>,
+    pending: bool,
+    error: Option<String>,
+    ticket: u64,
+}
+
+impl Details {
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn forget_recent(&mut self, runs: &[RunRecord]) {
+        self.entries
+            .retain(|id, _| !runs.iter().any(|run| run.id == *id));
+    }
+
+    pub fn record(&self, id: &str) -> Option<&RunRecord> {
+        self.entries.get(id)?.record.as_ref()
+    }
+
+    pub fn records(&self) -> impl Iterator<Item = &RunRecord> {
+        self.entries
+            .values()
+            .filter_map(|detail| detail.record.as_ref())
+    }
+
+    pub fn error(&self, id: &str) -> Option<&str> {
+        self.entries.get(id)?.error.as_deref()
+    }
+
+    pub fn pending(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|detail| detail.pending)
+    }
+
+    pub fn refreshable(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|detail| {
+            !detail.pending
+                && detail.error.is_none()
+                && detail.record.as_ref().is_some_and(|run| going(&run.status))
+        })
+    }
+
+    pub fn begin(&mut self, id: &str, refresh: bool) -> Option<u64> {
+        let detail = self.entries.entry(id.to_owned()).or_default();
+        if detail.pending || (!refresh && (detail.record.is_some() || detail.error.is_some())) {
+            return None;
+        }
+        self.ticket = self.ticket.wrapping_add(1);
+        detail.ticket = self.ticket;
+        detail.pending = true;
+        detail.error = None;
+        Some(self.ticket)
+    }
+
+    /// Only the most recent request may schedule the next refresh. Closing
+    /// and reopening a card during its delay must not create two pollers.
+    pub fn refresh(&mut self, id: &str, ticket: u64) -> Option<u64> {
+        if self.entries.get(id)?.ticket != ticket || !self.refreshable(id) {
+            return None;
+        }
+        self.begin(id, true)
+    }
+
+    pub fn finish(&mut self, id: &str, ticket: u64, result: Result<RunRecord, String>) -> bool {
+        let Some(detail) = self.entries.get_mut(id) else {
+            return false;
+        };
+        if !detail.pending || detail.ticket != ticket {
+            return false;
+        }
+        detail.pending = false;
+        match result {
+            Ok(record) if record.id == id => {
+                detail.record = Some(record);
+                detail.error = None;
+            }
+            Ok(_) => detail.error = Some(tr("The returned run does not match this card").into()),
+            Err(error) => detail.error = Some(error),
+        }
+        true
+    }
+
+    /// Loading/error rows also affect virtual-list height.
+    pub fn shape(&self, id: &str, record_shape: u64) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        record_shape.hash(&mut hash);
+        self.pending(id).hash(&mut hash);
+        self.error(id).hash(&mut hash);
+        hash.finish()
+    }
+}
+
 /// What a run's card offers besides opening the run in the Runs tab, which
 /// every card does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +227,57 @@ pub fn meta(run: &RunRecord, now: i64) -> String {
     parts.join(" · ")
 }
 
+/// The environment captured for this run, rather than the context's current
+/// settings. Use the same flat metadata formatting as the legacy run card.
+pub fn environment(run: &RunRecord) -> Option<String> {
+    let pairs = wisp_dto::research_graph::metadata_pairs(&run.env_snapshot_json);
+    (!pairs.is_empty()).then(|| {
+        let text = pairs
+            .into_iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        crate::present::fenced(&text, "")
+    })
+}
+
+/// A background run's in-window status, scoped independently of the system
+/// notification preferences. An unrelated event must leave this window alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    pub run: String,
+    pub text: String,
+    pub status: String,
+}
+
+pub fn completion(
+    event: &wisp_server::desktop::BackgroundRunEnded,
+    project: Option<&str>,
+    session: Option<&str>,
+) -> Option<Completion> {
+    if project != Some(event.project.as_str())
+        || session != Some(event.session.as_str())
+        || !ended(&event.status)
+    {
+        return None;
+    }
+    let title = crate::present::one_line(&event.title);
+    let (_, text) = crate::notify::run_ended(
+        &event.status,
+        "",
+        if title.trim().is_empty() {
+            tr("Run")
+        } else {
+            &title
+        },
+    );
+    Some(Completion {
+        run: event.run.clone(),
+        text,
+        status: event.status.clone(),
+    })
+}
+
 /// Which row draws each run's card, by row: one card per run. While a run
 /// goes on, the card is under the call that waits on it (the last one),
 /// or else the call that submitted it; once it has ended, it moves to the
@@ -136,7 +291,12 @@ pub fn meta(run: &RunRecord, now: i64) -> String {
 /// newest run that is going and that no row names yet is drawn under the
 /// last such call still waiting, as the WebView draws a card for such a run
 /// on its own, so it can be moved to the background from there.
-pub fn placed(rows: &[Item], runs: &[RunRecord], turn_running: bool) -> HashMap<usize, String> {
+pub fn placed<'a>(
+    rows: &[Item],
+    runs: impl IntoIterator<Item = &'a RunRecord>,
+    turn_running: bool,
+) -> HashMap<usize, String> {
+    let runs: Vec<_> = runs.into_iter().collect();
     let mut submitted: HashMap<&str, usize> = HashMap::new();
     let mut watched: HashMap<&str, usize> = HashMap::new();
     let mut other: HashMap<&str, usize> = HashMap::new();
@@ -188,6 +348,7 @@ pub fn placed(rows: &[Item], runs: &[RunRecord], turn_running: bool) -> HashMap<
     }
     let mut unnamed: Vec<&RunRecord> = runs
         .iter()
+        .copied()
         .filter(|run| going(&run.status) && !status.contains_key(run.id.as_str()))
         .collect();
     unnamed.sort_by_key(|run| run.created_at);
@@ -262,10 +423,11 @@ pub fn standalone<'a>(
 
 /// What of a card changes its height, so the list measures its row again
 /// when it changes.
-pub fn shape(run: Option<&RunRecord>, backgrounded: bool) -> u64 {
+pub fn shape(run: Option<&RunRecord>, backgrounded: bool, environment_open: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     backgrounded.hash(&mut hasher);
+    environment_open.hash(&mut hasher);
     if let Some(run) = run {
         (
             &run.status,
@@ -277,6 +439,7 @@ pub fn shape(run: Option<&RunRecord>, backgrounded: bool) -> u64 {
             run.stdout_tail.as_deref().map(str::len),
             run.stderr_tail.as_deref().map(str::len),
             &run.progress_json,
+            &run.env_snapshot_json,
         )
             .hash(&mut hasher);
     }
@@ -310,6 +473,97 @@ mod tests {
 
     fn text(role: &str) -> Item {
         serde_json::from_value(json!({"role": role, "text": "hello"})).unwrap()
+    }
+
+    #[test]
+    fn historical_details_coalesce_retry_and_keep_the_last_successful_record() {
+        let mut details = Details::default();
+        let absent_shape = details.shape("r", 0);
+        let ticket = details.begin("r", false).unwrap();
+        assert_ne!(absent_shape, details.shape("r", 0));
+        assert!(details.pending("r"));
+        assert!(details.begin("r", true).is_none());
+        assert!(details.finish("r", ticket, Err("temporarily unavailable".into())));
+        assert!(!details.pending("r"));
+        assert!(details.record("r").is_none());
+        assert!(!details.refreshable("r"));
+        assert!(details.begin("r", false).is_none());
+        assert_eq!(details.error("r"), Some("temporarily unavailable"));
+        let retry = details.begin("r", true).unwrap();
+        assert!(details.finish("r", retry, Ok(run("running", "ssh_direct"))));
+        assert!(details.refreshable("r"));
+        assert!(details.error("r").is_none());
+        let refresh = details.begin("r", true).unwrap();
+        assert_eq!(details.record("r").unwrap().status, "running");
+        assert!(details.finish("r", refresh, Err("read failed".into())));
+        assert_eq!(details.record("r").unwrap().status, "running");
+        assert!(!details.refreshable("r"));
+        let retry = details.begin("r", true).unwrap();
+        assert!(details.finish("r", retry, Ok(run("succeeded", "ssh_direct"))));
+        assert!(!details.refreshable("r"));
+        assert!(details.begin("r", false).is_none());
+    }
+
+    #[test]
+    fn historical_details_reject_late_replies_and_wrong_runs() {
+        let mut details = Details::default();
+        let old = details.begin("r", false).unwrap();
+        details.clear();
+        let new = details.begin("r", false).unwrap();
+        assert!(!details.finish("r", old, Ok(run("failed", "ssh_direct"))));
+        assert!(details.pending("r"));
+        assert!(details.record("r").is_none());
+        let mut wrong = run("succeeded", "ssh_direct");
+        wrong.id = "another-run".into();
+        assert!(details.finish("r", new, Ok(wrong)));
+        assert!(details.error("r").is_some());
+        assert!(details.record("r").is_none());
+        let retry = details.begin("r", true).unwrap();
+        details.forget_recent(&[run("succeeded", "ssh_direct")]);
+        assert!(!details.finish("r", retry, Ok(run("running", "ssh_direct"))));
+        assert!(!details.pending("r"));
+        assert!(details.begin("r", false).is_some());
+    }
+
+    #[test]
+    fn reopening_a_historical_card_replaces_its_previous_refresh_timer() {
+        let mut details = Details::default();
+        let first = details.begin("r", false).unwrap();
+        details.finish("r", first, Ok(run("running", "ssh_direct")));
+        let reopened = details.begin("r", true).unwrap();
+        details.finish("r", reopened, Ok(run("running", "ssh_direct")));
+        assert!(details.refresh("r", first).is_none());
+        let next = details.refresh("r", reopened).unwrap();
+        assert!(details.refresh("r", reopened).is_none());
+        details.finish("r", next, Ok(run("succeeded", "ssh_direct")));
+        assert!(details.refresh("r", next).is_none());
+    }
+
+    #[test]
+    fn historical_details_place_an_ended_run_using_its_saved_record() {
+        let rows = vec![
+            row("run_in_context", "r", "running"),
+            row("monitor_run", "r", "running"),
+        ];
+        let mut details = Details::default();
+        let ticket = details.begin("r", false).unwrap();
+        let mut captured = run("succeeded", "ssh_direct");
+        captured.env_snapshot_json = json!({"python": "3.12"}).to_string();
+        captured.stdout_tail = Some("42 reads".into());
+        details.finish("r", ticket, Ok(captured));
+        assert_eq!(
+            placed(&rows, details.records(), false),
+            HashMap::from([(0, "r".into())])
+        );
+        assert!(
+            environment(details.record("r").unwrap())
+                .unwrap()
+                .contains("python: 3.12")
+        );
+        assert_eq!(
+            details.record("r").unwrap().stdout_tail.as_deref(),
+            Some("42 reads")
+        );
     }
 
     #[test]
@@ -586,14 +840,88 @@ mod tests {
     #[test]
     fn a_card_is_measured_again_when_what_it_shows_changes() {
         let going = run("running", "ssh_direct");
-        let same = shape(Some(&going), false);
-        assert_eq!(shape(Some(&going.clone()), false), same);
-        assert_ne!(shape(Some(&going), true), same);
+        let same = shape(Some(&going), false, false);
+        assert_eq!(shape(Some(&going.clone()), false, false), same);
+        assert_ne!(shape(Some(&going), true, false), same);
+        assert_ne!(shape(Some(&going), false, true), same);
+        let mut captured = going.clone();
+        captured.env_snapshot_json = r#"{"context":{"kind":"ssh"}}"#.into();
+        assert_ne!(shape(Some(&captured), false, false), same);
         let mut more = going.clone();
         more.stdout_tail = Some("line".into());
-        assert_ne!(shape(Some(&more), false), same);
+        assert_ne!(shape(Some(&more), false, false), same);
         let mut done = going.clone();
         done.status = "succeeded".into();
-        assert_ne!(shape(Some(&done), false), same);
+        assert_ne!(shape(Some(&done), false, false), same);
+    }
+
+    #[test]
+    fn environment_shows_the_captured_values_as_literal_text_and_skips_old_empty_records() {
+        let mut captured = run("succeeded", "ssh_direct");
+        for empty in ["", "{}", "null", "[]", "broken json"] {
+            captured.env_snapshot_json = empty.into();
+            assert!(environment(&captured).is_none());
+        }
+        captured.env_snapshot_json = json!({
+            "schema_version": 2,
+            "context": {"id":"ssh:old-host", "config":{"workdir":"/研究"}},
+            "description": "```\n[not a link](https://example.org)\n<script>not HTML</script>",
+            "process": {"TZ":"Asia/Shanghai"},
+        })
+        .to_string();
+        let shown = environment(&captured).unwrap();
+        assert!(shown.starts_with("````\n") && shown.ends_with("\n````"));
+        assert!(shown.contains("schema_version: 2"));
+        let context = shown
+            .lines()
+            .find_map(|line| line.strip_prefix("context: "))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(context).unwrap(),
+            json!({"id":"ssh:old-host", "config":{"workdir":"/研究"}})
+        );
+        assert!(shown.contains("[not a link](https://example.org)"));
+        // Formatting an old run does not substitute today's execution target.
+        captured.context_id = "local".into();
+        assert_eq!(environment(&captured).unwrap(), shown);
+    }
+
+    #[test]
+    fn run_completion_is_scoped_to_its_project_and_conversation_and_retains_end_state() {
+        let mut event = wisp_server::desktop::BackgroundRunEnded {
+            project: "project".into(),
+            session: "session".into(),
+            conversation: "Analysis".into(),
+            run: "run".into(),
+            title: "Align\nreads".into(),
+            status: "succeeded".into(),
+        };
+        for (project, session) in [
+            (None, None),
+            (Some("other"), Some("session")),
+            (Some("project"), Some("other")),
+        ] {
+            assert!(completion(&event, project, session).is_none());
+        }
+        for status in ["succeeded", "failed", "cancelled", "timed_out", "lost"] {
+            event.status = status.into();
+            let notice = completion(&event, Some("project"), Some("session")).unwrap();
+            assert_eq!(notice.run, event.run);
+            assert_eq!(notice.status, status);
+            assert!(notice.text.contains("Align reads"));
+            assert!(!notice.text.contains('\n'));
+            assert_eq!(
+                crate::present::run_state(&notice.status, None).1,
+                match status {
+                    "succeeded" => crate::present::Tone::Success,
+                    "cancelled" => crate::present::Tone::Neutral,
+                    _ => crate::present::Tone::Danger,
+                }
+            );
+        }
+        for status in ["running", "draft", "unknown"] {
+            event.status = status.into();
+            assert!(completion(&event, Some("project"), Some("session")).is_none());
+        }
     }
 }

@@ -128,7 +128,7 @@ pub fn matching(word: &str) -> Vec<(&'static str, Slash, &'static str)> {
 }
 
 /// The workflows the `/` menu lists for what was typed after `/`, as the
-/// WebView's `/` lists its workflow templates: those whose name or goal
+/// WebView's `/` lists its workflow templates: those whose name, description or goal
 /// holds it, ignoring case, by name.
 pub fn matching_workflows<'a>(
     workflows: &'a [wisp_server::desktop::Workflow],
@@ -139,6 +139,7 @@ pub fn matching_workflows<'a>(
         .iter()
         .filter(|workflow| {
             workflow.name.to_lowercase().contains(&word)
+                || workflow.description.to_lowercase().contains(&word)
                 || workflow.goal.to_lowercase().contains(&word)
         })
         .collect();
@@ -172,6 +173,25 @@ pub fn writes(command: Slash) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_description_matches_in_slash_without_losing_name_or_goal_search() {
+        let library = [wisp_server::desktop::Workflow {
+            id: "screen".into(),
+            name: "Screen".into(),
+            goal: "Find hits".into(),
+            description: "文献筛选\nFor the LAB".into(),
+            ..Default::default()
+        }];
+        for query in ["筛选", "lab", "SCREEN", "hits", ""] {
+            assert_eq!(
+                matching_workflows(&library, query),
+                [&library[0]],
+                "{query}"
+            );
+        }
+        assert!(matching_workflows(&library, "missing").is_empty());
+    }
 
     #[test]
     fn the_menu_lists_workflows_whose_name_or_goal_holds_the_word() {

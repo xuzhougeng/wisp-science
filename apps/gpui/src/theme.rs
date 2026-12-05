@@ -2,6 +2,7 @@
 //! the WebView's design tokens (`ui/src/styles/base.css`), so both frontends
 //! read as the same product without sharing a renderer.
 use std::rc::Rc;
+use wisp_dto::native_appearance::FontSize;
 
 use gpui::{App, SharedString, Window};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
@@ -146,15 +147,15 @@ pub fn palette_of(dark: bool, key: &str) -> Palette {
 }
 
 /// How the window looks beyond light or dark: the palette of each kind and
-/// the sizes and faces of its text. A size of 0 or an empty face keeps
+/// the sizes and faces of its text. A default size or an empty face keeps
 /// Wisp's own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub light: Palette,
     pub dark: Palette,
-    pub text_size: f32,
+    pub text_size: FontSize,
     pub text_font: String,
-    pub code_size: f32,
+    pub code_size: FontSize,
     pub code_font: String,
 }
 
@@ -163,16 +164,13 @@ impl Default for Look {
         Self {
             light: palette_of(false, ""),
             dark: palette_of(true, ""),
-            text_size: 0.,
+            text_size: FontSize::default(),
             text_font: String::new(),
-            code_size: 0.,
+            code_size: FontSize::default(),
             code_font: String::new(),
         }
     }
 }
-
-/// Text sizes offered, in pixels; the WebView's slider goes as far.
-pub const TEXT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=24.0;
 
 /// Body text is the component library's `text_sm()`, this many rems.
 const BODY_IN_REMS: f32 = 0.875;
@@ -290,11 +288,13 @@ pub fn styled(base: &ThemeConfig, look: &Look) -> ThemeConfig {
             *slot = shade(amount);
         }
     }
-    if TEXT_SIZES.contains(&look.text_size) {
-        theme.font_size = Some(rem_for(look.text_size));
+    if let Some(size) = look.text_size.value() {
+        // Keep controls readable at the low end, as the legacy UI scale does.
+        theme.font_size = Some(rem_for(size.max(8.)));
     }
-    if TEXT_SIZES.contains(&look.code_size) {
-        theme.mono_font_size = Some(look.code_size);
+    if let Some(size) = look.code_size.value() {
+        // Native glyph layout needs a nonzero size; retain the user's zero choice.
+        theme.mono_font_size = Some(size.max(1.));
     }
     if !look.text_font.trim().is_empty() {
         theme.font_family = Some(look.text_font.trim().to_owned().into());
@@ -364,6 +364,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn imported_appearance_palettes_and_full_size_range_are_native() {
+        use wisp_dto::native_appearance::{DARK_PALETTES, LIGHT_PALETTES};
+        assert_eq!(
+            palettes(false).map(|p| p.key).collect::<Vec<_>>(),
+            LIGHT_PALETTES
+        );
+        assert_eq!(
+            palettes(true).map(|p| p.key).collect::<Vec<_>>(),
+            DARK_PALETTES
+        );
+        for base in bundled().themes {
+            for size in [0., 3., 8., 24., 30.] {
+                let look = Look {
+                    text_size: FontSize::pixels(size).unwrap(),
+                    code_size: FontSize::pixels(size).unwrap(),
+                    ..Look::default()
+                };
+                let applied = styled(&base, &look);
+                assert_eq!(applied.font_size, Some(rem_for(size.max(8.))));
+                assert_eq!(applied.mono_font_size, Some(size.max(1.)));
+            }
+            assert_eq!(styled(&base, &Look::default()).font_size, base.font_size);
+        }
+    }
+
+    #[test]
     fn a_saved_appearance_is_read_back_and_anything_else_follows_the_system() {
         for choice in Appearance::ALL {
             assert_eq!(Appearance::from_key(choice.key()), choice);
@@ -425,7 +451,7 @@ mod tests {
         let look = Look {
             light: palette_of(false, "github"),
             dark: palette_of(true, "gruvbox"),
-            text_size: 15.,
+            text_size: FontSize::pixels(15.).unwrap(),
             code_font: " JetBrains Mono ".into(),
             ..Look::default()
         };
@@ -459,7 +485,7 @@ mod tests {
         assert_ne!(light.colors.list_hover, light.colors.background);
         // A size outside the range keeps Wisp's.
         let tiny = Look {
-            text_size: 3.,
+            text_size: FontSize::from_saved("31"),
             ..Look::default()
         };
         assert_eq!(styled(light, &tiny).font_size, light.font_size);

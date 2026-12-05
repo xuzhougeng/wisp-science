@@ -3,7 +3,6 @@
 //! on a region goes to the message as a quote, and the region itself can be
 //! cut out and attached. The arithmetic is in `crate::picture`.
 use crate::i18n::{fill, tr};
-use std::sync::Arc;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -296,6 +295,9 @@ impl Workspace {
         ) else {
             return;
         };
+        let Some(preview) = self.files.preview_ticket() else {
+            return;
+        };
         self.picture_cutting = true;
         let name = compose::region_name(chrono::Utc::now().naive_utc());
         let reply = self
@@ -305,25 +307,32 @@ impl Workspace {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.picture_cutting = false;
-                // The region is given up either way, as in the WebView.
-                this.layers.close(Layer::PictureRegion);
-                this.drop_picture_mark(window, cx);
+                let current_selection = this.state.current(&selection);
+                let current_preview = current_selection && this.files.current(&preview);
+                // A late crop must not dismiss another picture or its region.
+                if current_preview {
+                    this.layers.close(Layer::PictureRegion);
+                    this.drop_picture_mark(window, cx);
+                }
                 match result {
                     // It belongs to the conversation it was cut for.
-                    Ok(kept) if this.state.current(&selection) => {
+                    Ok(kept) if current_selection => {
                         this.attach(Chip::File(kept), cx);
-                        this.layers.close(Layer::PictureSelect);
-                        if jump {
+                        if current_preview {
+                            this.layers.close(Layer::PictureSelect);
+                        }
+                        if jump && current_preview {
                             // Out of the Files tab's preview, or from the
                             // centre's document back to the conversation.
                             this.leave_preview(window, cx);
                             this.focus_composer(window, cx);
-                        } else {
+                        } else if current_preview {
                             this.file_notice = Some(tr("Attached to the message.").to_owned());
                         }
                     }
                     Ok(_) => {}
-                    Err(error) => this.error = Some(error),
+                    Err(error) if current_selection => this.error = Some(error),
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -402,28 +411,34 @@ impl Workspace {
     pub(super) fn render_picture(
         &self,
         path: &str,
-        image: Arc<Image>,
+        image: crate::picture_image::Picture,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // The picture's own size, once it is decoded; until then it is
         // drawn whole, as it was before it could be zoomed.
-        let Some(natural) = image.clone().use_render_image(window, cx).map(|data| {
-            let size = data.size(0);
-            (size.width.0 as f32, size.height.0 as f32)
-        }) else {
+        let Some(natural) = image.natural(window, cx) else {
+            let fallback = image.current(cx);
+            let problem = image.error(cx);
             return div()
                 .flex_1()
                 .min_h_0()
                 .p_3()
-                .flex()
+                .v_flex()
                 .items_center()
                 .justify_center()
-                .child(
+                .children(fallback.map(|image| {
                     img(image)
                         .max_w_full()
                         .max_h_full()
-                        .object_fit(ObjectFit::Contain),
+                        .object_fit(ObjectFit::Contain)
+                }))
+                .child(
+                    div().text_sm().child(
+                        problem
+                            .map(|error| crate::i18n::host(&error))
+                            .unwrap_or_else(|| tr("Loading the picture…").to_owned()),
+                    ),
                 )
                 .into_any_element();
         };
@@ -497,14 +512,30 @@ impl Workspace {
         let (Some(frame), Some(viewport)) = (frame, viewport) else {
             return shown.into_any_element();
         };
-        shown = shown.child(
-            img(image)
-                .absolute()
-                .left(px(frame.x))
-                .top(px(frame.y))
-                .w(px(frame.width))
-                .h(px(frame.height)),
-        );
+        let scale = window.scale_factor();
+        shown = shown.children(image.at(frame.width * scale, frame.height * scale, cx).map(
+            |image| {
+                img(image)
+                    .absolute()
+                    .left(px(frame.x))
+                    .top(px(frame.y))
+                    .w(px(frame.width))
+                    .h(px(frame.height))
+            },
+        ));
+        if let Some(error) = image.error(cx) {
+            shown = shown.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .p_2()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .bg(card)
+                    .child(crate::i18n::host(&error)),
+            );
+        }
 
         // The region being marked, or marked and waiting for its note.
         let mark = self.picture_mark.filter(|_| marking);
@@ -582,36 +613,33 @@ impl Workspace {
         {
             let rect = picture::region_in_viewport(frame, &mark.region());
             let (left, top) = picture::popup_at(rect, viewport, POPUP_SIZE);
-            // The WebView cuts an SVG on its canvas; the host here has no
-            // renderer for one, so its regions are only noted.
-            let cuttable = !path.to_ascii_lowercase().ends_with(".svg");
             let busy = self.picture_cutting;
-            let mut actions = div().h_flex().flex_wrap().gap_1();
-            if cuttable {
-                actions = actions
-                    .child(
-                        Button::new("picture-region-attach")
-                            .icon(glyph("attach"))
-                            .label(tr("Add to chat"))
-                            .xsmall()
-                            .ghost()
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.attach_picture_region(false, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("picture-region-attach-jump")
-                            .icon(glyph("chat"))
-                            .label(tr("Add to chat and jump back to chat"))
-                            .xsmall()
-                            .ghost()
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.attach_picture_region(true, window, cx)
-                            })),
-                    );
-            }
+            let actions = div()
+                .h_flex()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    Button::new("picture-region-attach")
+                        .icon(glyph("attach"))
+                        .label(tr("Add to chat"))
+                        .xsmall()
+                        .ghost()
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.attach_picture_region(false, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("picture-region-attach-jump")
+                        .icon(glyph("chat"))
+                        .label(tr("Add to chat and jump back to chat"))
+                        .xsmall()
+                        .ghost()
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.attach_picture_region(true, window, cx)
+                        })),
+                );
             shown = shown.child(
                 div()
                     .id("picture-region-note")

@@ -10,11 +10,113 @@ use wisp_server::{
     },
 };
 
+/// A persisted selection-bar switch. A late load cannot undo an explicit edit;
+/// one write at a time prevents rapid toggles from reaching storage out of order.
+#[derive(Clone, Debug)]
+pub struct SelectionPopup {
+    pub enabled: bool,
+    revision: u64,
+    pending: Option<bool>,
+}
+
+impl Default for SelectionPopup {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            revision: 0,
+            pending: None,
+        }
+    }
+}
+
+impl SelectionPopup {
+    pub const KEY: &str = "selection_popup";
+
+    pub fn loading(&mut self) -> Option<u64> {
+        if self.saving() {
+            return None;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        Some(self.revision)
+    }
+    pub fn saving(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn loaded(&mut self, revision: u64, value: Option<&str>) {
+        if revision == self.revision && !self.saving() {
+            self.enabled = value != Some("false");
+        }
+    }
+
+    pub fn begin(&mut self) -> Option<bool> {
+        if self.saving() {
+            return None;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.pending = Some(self.enabled);
+        self.enabled = !self.enabled;
+        Some(self.enabled)
+    }
+
+    pub fn finished(&mut self, success: bool) {
+        if let Some(previous) = self.pending.take() {
+            if !success {
+                self.enabled = previous;
+            }
+        }
+    }
+
+    pub fn visible(&self, manual: bool) -> bool {
+        self.enabled || manual
+    }
+}
+
+/// Startup/import reads may refresh untouched groups, never a newer edit or a
+/// value whose save is still in flight. Groups are independent (fonts vs send key).
+#[derive(Default)]
+pub struct PreferenceLoads {
+    groups: std::collections::HashMap<&'static str, (u64, usize)>,
+}
+impl PreferenceLoads {
+    pub fn invalidate(&mut self, group: &'static str) {
+        let entry = self.groups.entry(group).or_default();
+        entry.0 = entry.0.wrapping_add(1);
+    }
+    pub fn is_saving(&self, group: &str) -> bool {
+        self.groups
+            .get(group)
+            .is_some_and(|(_, pending)| *pending != 0)
+    }
+    pub fn begin(&mut self, group: &'static str) -> Option<u64> {
+        if self.is_saving(group) {
+            return None;
+        }
+        self.invalidate(group);
+        Some(self.groups[group].0)
+    }
+    pub fn current(&self, group: &str, ticket: Option<u64>) -> bool {
+        self.groups
+            .get(group)
+            .is_some_and(|(revision, pending)| Some(*revision) == ticket && *pending == 0)
+    }
+    pub fn saving(&mut self, group: &'static str) {
+        self.invalidate(group);
+        self.groups.get_mut(group).unwrap().1 += 1;
+    }
+    pub fn saved(&mut self, group: &'static str) {
+        if let Some((_, pending)) = self.groups.get_mut(group) {
+            *pending = pending.saturating_sub(1);
+        }
+    }
+}
+
 /// The pages of Settings, in the order they are listed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
     Models,
+    Media,
     /// Programs on this computer that speak the Agent Client Protocol.
     AcpAgents,
     Conversation,
@@ -50,13 +152,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 22] = [
+    pub const ALL: [Section; 23] = [
         Section::General,
         Section::Network,
         Section::Remote,
         Section::Channels,
         Section::Pet,
         Section::Models,
+        Section::Media,
         Section::AcpAgents,
         Section::DecisionModel,
         Section::Conversation,
@@ -80,6 +183,7 @@ impl Section {
             Section::General => tr("General"),
             Section::Network => tr("Network"),
             Section::Models => tr("Models"),
+            Section::Media => tr("Image and video generation"),
             Section::AcpAgents => tr("ACP agents"),
             Section::Conversation => tr("Conversation"),
             Section::Experts => tr("Experts"),
@@ -107,6 +211,7 @@ impl Section {
             Section::General => "adjustments",
             Section::Network => "share",
             Section::Models => "bot",
+            Section::Media => "video",
             Section::AcpAgents => "swarm",
             Section::Conversation => "chat",
             Section::Experts => "user",
@@ -136,7 +241,7 @@ impl Section {
             Section::General => {
                 "appearance theme dark light system start launch open home language \
                  chinese english 中文 语言 notify notification sound banner alert update version \
-                 release upgrade"
+                 release upgrade resume conversation 恢复 对话"
             }
             Section::Network => {
                 "proxy route socks http direct mirror conda pip pypi index package \
@@ -146,10 +251,13 @@ impl Section {
                 "model api key provider endpoint url context tokens reasoning effort default \
                  openai anthropic test connection"
             }
+            Section::Media => {
+                "image video generation png mp4 gemini grok illustration 图片 视频 生图"
+            }
             Section::Conversation => {
                 "steps iterations turn limit compact compaction context follow-up questions \
                  suggestions suggest next review reviewer automatic check sub-agent subagent \
-                 helper explore worker"
+                 helper explore worker reader archivist archive 归档 档案"
             }
             Section::Experts => "expert persona specialist role instructions illustrator 专家",
             Section::AcpAgents => {
@@ -200,6 +308,7 @@ impl Section {
             | Section::Channels
             | Section::Pet => tr("App"),
             Section::Models
+            | Section::Media
             | Section::AcpAgents
             | Section::DecisionModel
             | Section::Conversation
@@ -346,12 +455,12 @@ pub const APPROVAL_SCOPES: [(ApprovalScope, &str, &str); 3] = [
         "Per-tool rules",
         "Each tool's allow, ask or deny rule applies, and tools that change files or run \
          commands ask first unless the conversation has full access. Dangerous commands \
-         still require confirmation.",
+         also ask unless the conversation has Full access.",
     ),
     (
         ApprovalScope::Auto,
         "Auto-approve",
-        "Skip ordinary tool prompts. Dangerous commands still require confirmation.",
+        "Skip ordinary tool prompts. Dangerous commands ask unless the conversation has Full access.",
     ),
     (
         ApprovalScope::Full,
@@ -668,7 +777,24 @@ pub fn join_command(command: &str, args: &[String]) -> String {
 pub fn transport_line(transport: &McpTransport) -> String {
     match transport {
         McpTransport::Http { url } => url.clone(),
-        McpTransport::Stdio { command, args } => join_command(command, args),
+        McpTransport::Stdio { command, args, .. } => join_command(command, args),
+    }
+}
+
+pub fn mcp_working_folder(transport: &McpTransport) -> String {
+    match transport {
+        McpTransport::Stdio { cwd, .. } => cwd.clone().unwrap_or_default(),
+        McpTransport::Http { .. } => String::new(),
+    }
+}
+
+/// The directory is its own literal path field, never part of shell syntax.
+pub fn mcp_stdio_transport(target: &str, folder: &str) -> McpTransport {
+    let mut words = split_command(target).into_iter();
+    McpTransport::Stdio {
+        command: words.next().unwrap_or_default(),
+        args: words.collect(),
+        cwd: (!folder.trim().is_empty()).then(|| folder.to_owned()),
     }
 }
 
@@ -1313,6 +1439,155 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preference_loads_reject_old_reads_and_keep_other_groups_independent() {
+        let mut loads = PreferenceLoads::default();
+        let first = loads.begin("appearance");
+        let send = loads.begin("send_key");
+        let imported = loads.begin("appearance");
+        assert!(!loads.current("appearance", first));
+        assert!(loads.current("appearance", imported));
+        loads.invalidate("appearance"); // an unsaved font-field edit
+        assert!(!loads.current("appearance", imported));
+        assert!(loads.current("send_key", send));
+    }
+
+    #[test]
+    fn preference_loads_wait_for_all_saves_and_do_not_revive_an_old_read() {
+        let mut loads = PreferenceLoads::default();
+        let read = loads.begin("appearance");
+        loads.saving("appearance");
+        loads.saving("appearance");
+        assert!(loads.begin("appearance").is_none());
+        loads.saved("appearance");
+        assert!(loads.begin("appearance").is_none());
+        loads.saved("appearance");
+        assert!(!loads.current("appearance", read));
+        let fresh = loads.begin("appearance");
+        assert!(loads.current("appearance", fresh));
+        assert!(!loads.current("missing", None));
+    }
+
+    #[test]
+    fn pet_setting_reads_cannot_reopen_a_companion_after_it_was_switched_off() {
+        let mut loads = PreferenceLoads::default();
+        let startup = loads.begin("pet");
+        loads.saving("pet");
+        assert!(loads.is_saving("pet"));
+        assert!(!loads.current("pet", startup));
+        assert_eq!(loads.begin("pet"), None);
+        loads.saved("pet");
+        assert!(!loads.current("pet", startup));
+        let fresh = loads.begin("pet");
+        assert!(loads.current("pet", fresh));
+        let imported = loads.begin("pet");
+        assert!(!loads.current("pet", fresh));
+        assert!(loads.current("pet", imported));
+    }
+
+    #[test]
+    fn language_import_reads_preserve_a_newer_choice_and_other_preference_groups() {
+        let mut loads = PreferenceLoads::default();
+        let appearance = loads.begin("appearance");
+        let startup = loads.begin("language");
+        let imported = loads.begin("language");
+        assert!(!loads.current("language", startup));
+        assert!(loads.current("language", imported));
+        loads.saving("language");
+        loads.saving("language");
+        assert_eq!(loads.begin("language"), None);
+        loads.saved("language");
+        assert!(!loads.current("language", imported));
+        assert_eq!(loads.begin("language"), None);
+        loads.saved("language");
+        assert!(!loads.current("language", imported));
+        assert!(loads.current("appearance", appearance));
+        let latest = loads.begin("language");
+        assert!(loads.current("language", latest));
+    }
+
+    #[test]
+    fn project_resume_reads_cannot_undo_edits_or_a_later_import() {
+        let mut loads = PreferenceLoads::default();
+        let startup = loads.begin("resume_project");
+        let entering = loads.begin("resume_project");
+        assert!(!loads.current("resume_project", startup));
+        assert!(loads.current("resume_project", entering));
+        loads.saving("resume_project");
+        assert!(loads.is_saving("resume_project"));
+        assert!(!loads.current("resume_project", entering));
+        assert_eq!(loads.begin("resume_project"), None);
+        loads.saved("resume_project");
+        assert!(!loads.is_saving("resume_project"));
+        assert!(!loads.current("resume_project", entering));
+        let another_entry = loads.begin("resume_project");
+        let imported = loads.begin("resume_project");
+        assert!(!loads.current("resume_project", another_entry));
+        assert!(loads.current("resume_project", imported));
+    }
+
+    #[test]
+    fn selection_popup_defaults_on_and_only_a_saved_false_disables_it() {
+        let mut choice = SelectionPopup::default();
+        assert!(choice.enabled);
+        for value in [None, Some("true"), Some("invalid")] {
+            let load = choice.loading().unwrap();
+            choice.loaded(load, value);
+            assert!(choice.enabled);
+        }
+        let load = choice.loading().unwrap();
+        choice.loaded(load, Some("false"));
+        assert!(!choice.visible(false));
+        assert!(choice.visible(true), "manual actions remain available");
+    }
+
+    #[test]
+    fn selection_popup_edits_reject_late_loads_and_serialize_saves() {
+        let mut choice = SelectionPopup::default();
+        let load = choice.loading().unwrap();
+        assert_eq!(choice.begin(), Some(false));
+        assert_eq!(choice.begin(), None);
+        choice.loaded(load, Some("true"));
+        assert!(!choice.enabled);
+        choice.finished(true);
+        choice.loaded(load, Some("true"));
+        assert!(!choice.enabled);
+        assert_eq!(choice.begin(), Some(true));
+        choice.finished(true);
+        assert!(choice.enabled && !choice.saving());
+    }
+
+    #[test]
+    fn selection_popup_import_reload_supersedes_an_older_startup_read() {
+        let mut choice = SelectionPopup::default();
+        let startup = choice.loading().unwrap();
+        let imported = choice.loading().unwrap();
+        choice.loaded(imported, Some("false"));
+        choice.loaded(startup, None);
+        assert!(!choice.enabled);
+        choice.begin();
+        assert!(choice.loading().is_none());
+        choice.finished(true);
+        choice.loaded(imported, Some("false"));
+        assert!(choice.enabled);
+    }
+
+    #[test]
+    fn selection_popup_failed_save_restores_the_previous_choice() {
+        let mut choice = SelectionPopup::default();
+        let load = choice.loading().unwrap();
+        choice.begin();
+        choice.finished(false);
+        assert!(choice.enabled && !choice.saving());
+        choice.loaded(load, Some("false"));
+        assert!(choice.enabled);
+        choice.begin();
+        choice.finished(true);
+        choice.begin();
+        choice.finished(false);
+        assert!(!choice.enabled && !choice.saving());
+    }
+
+    #[test]
     fn the_updates_row_says_where_the_check_stands() {
         let found = |newer| {
             Update::Found(wisp_server::desktop::UpdateCheck {
@@ -1401,6 +1676,7 @@ mod tests {
                 "App",
                 "App",
                 "App",
+                "AI",
                 "AI",
                 "AI",
                 "AI",
@@ -1527,6 +1803,38 @@ mod tests {
         for wrong in ["0", "65536", "ssh", "-1"] {
             assert!(port(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn mcp_working_folder_round_trips_separately_from_quoted_commands_and_can_be_cleared() {
+        for folder in [
+            "C:\\Lab One\\MCP",
+            "/lab one/mcp",
+            "./relative folder",
+            " folder with trailing space ",
+        ] {
+            let transport = mcp_stdio_transport("python \"my server.py\" --stdio", folder);
+            assert_eq!(mcp_working_folder(&transport), folder);
+            assert_eq!(
+                mcp_stdio_transport(&transport_line(&transport), &mcp_working_folder(&transport)),
+                transport
+            );
+            assert!(
+                matches!(&transport, McpTransport::Stdio { args, .. } if args == &["my server.py", "--stdio"])
+            );
+        }
+        for folder in ["", "   "] {
+            assert!(matches!(
+                mcp_stdio_transport("python", folder),
+                McpTransport::Stdio { cwd: None, .. }
+            ));
+        }
+        assert_eq!(
+            mcp_working_folder(&McpTransport::Http {
+                url: "https://example.invalid/mcp".into()
+            }),
+            ""
+        );
     }
 
     #[test]
@@ -2079,6 +2387,8 @@ mod tests {
         assert_eq!(search_sections("prox"), [Section::Network]);
         assert_eq!(search_sections("ssh"), [Section::Environments]);
         assert_eq!(search_sections("dark"), [Section::General]);
+        assert_eq!(search_sections("archivist"), [Section::Conversation]);
+        assert_eq!(search_sections("归档"), [Section::Conversation]);
         // A word several pages are about finds them all, in listed order.
         assert_eq!(
             search_sections("key"),

@@ -102,141 +102,20 @@ pub(crate) fn context_epoch_line(
     ))
 }
 
-/// Session health thresholds (#1541). The usage percentage drops back after
-/// every compaction, so it cannot tell whether compaction is still buying
-/// room. Health looks at the compaction history on the head epoch's chain:
-///
-/// - Fewer than [`HEALTH_MIN_COMPACTIONS`] compactions never judge the freed
-///   ratio, and the count alone never triggers anything: sessions that
-///   monitor long runs compact often and legitimately.
-/// - `SplitSoon` when the latest compaction freed less than
-///   [`HEALTH_SPLIT_SOON_FREED`] of its window, or freed less than
-///   [`HEALTH_SPLIT_SOON_DROP`] of what the previous one freed while staying
-///   under [`HEALTH_HEALTHY_FREED`] (a fold that still frees half the window
-///   is healthy however it compares).
-/// - `SplitNow` when the last two compactions both freed less than
-///   [`HEALTH_SPLIT_NOW_FREED`], when the window is in the danger band after
-///   at least one compaction, or when a `SplitSoon` session's conversation
-///   already takes [`HEALTH_SPLIT_NOW_CONVERSATION_SHARE`] of the window (the
-///   residue left by folding is itself filling the window).
-///
-/// The freed ratio of one compaction is `(before - after) / before`.
-pub(crate) const HEALTH_MIN_COMPACTIONS: usize = 2;
-pub(crate) const HEALTH_SPLIT_SOON_FREED: f64 = 0.25;
-pub(crate) const HEALTH_SPLIT_SOON_DROP: f64 = 0.5;
-pub(crate) const HEALTH_HEALTHY_FREED: f64 = 0.5;
-pub(crate) const HEALTH_SPLIT_NOW_FREED: f64 = 0.15;
-pub(crate) const HEALTH_SPLIT_NOW_CONVERSATION_SHARE: f64 = 0.5;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionHealth {
-    Ok,
-    SplitSoon,
-    SplitNow,
-}
-
-impl SessionHealth {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::SplitSoon => "split-soon",
-            Self::SplitNow => "split-now",
-        }
-    }
-
-    fn label_key(self) -> &'static str {
-        match self {
-            Self::Ok => "context_usage.health.ok",
-            Self::SplitSoon => "context_usage.health.split_soon",
-            Self::SplitNow => "context_usage.health.split_now",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SessionHealthReport {
-    pub(crate) level: SessionHealth,
-    /// Compactions on the head epoch's parent chain (undone epochs excluded).
-    pub(crate) compactions: usize,
-    /// Freed ratio of the latest compaction, when its token counts are known.
-    pub(crate) latest_freed: Option<f64>,
-}
-
-fn freed_ratio(epoch: &ContextEpochDto) -> Option<f64> {
-    (epoch.before_tokens > 0).then(|| {
-        epoch.before_tokens.saturating_sub(epoch.after_tokens) as f64 / epoch.before_tokens as f64
-    })
-}
-
-/// Epochs from the head back to the root, newest first. Undone epochs and
-/// sibling branches are not on the chain, so they do not count.
-fn head_epoch_chain(head_epoch: u64, epochs: &[ContextEpochDto]) -> Vec<&ContextEpochDto> {
-    let mut chain = Vec::new();
-    let mut cursor = head_epoch;
-    while cursor != 0 && chain.len() < epochs.len() {
-        let Some(row) = epochs.iter().find(|row| row.epoch == cursor) else {
-            break;
-        };
-        chain.push(row);
-        cursor = row.parent_epoch;
-    }
-    chain
-}
-
-pub(crate) fn session_health(
-    head_epoch: u64,
-    epochs: &[ContextEpochDto],
-    snapshot: &ContextUsageSnapshot,
-) -> SessionHealthReport {
-    let chain = head_epoch_chain(head_epoch, epochs);
-    let compactions = chain.len();
-    let latest_freed = chain.first().and_then(|row| freed_ratio(row));
-    let previous_freed = chain.get(1).and_then(|row| freed_ratio(row));
-    let report = |level| SessionHealthReport {
-        level,
-        compactions,
-        latest_freed,
-    };
-    if compactions == 0 {
-        return report(SessionHealth::Ok);
-    }
-    if context_usage_tone(snapshot.used, snapshot.max) == ContextUsageTone::Danger {
-        return report(SessionHealth::SplitNow);
-    }
-    if compactions < HEALTH_MIN_COMPACTIONS {
-        return report(SessionHealth::Ok);
-    }
-    let Some(latest) = latest_freed else {
-        return report(SessionHealth::Ok);
-    };
-    if previous_freed.is_some_and(|previous| {
-        latest < HEALTH_SPLIT_NOW_FREED && previous < HEALTH_SPLIT_NOW_FREED
-    }) {
-        return report(SessionHealth::SplitNow);
-    }
-    let diminishing = latest < HEALTH_SPLIT_SOON_FREED
-        || previous_freed.is_some_and(|previous| {
-            latest < HEALTH_HEALTHY_FREED && latest < previous * HEALTH_SPLIT_SOON_DROP
-        });
-    if !diminishing {
-        return report(SessionHealth::Ok);
-    }
-    let conversation_share = snapshot
-        .breakdown
-        .filter(|_| snapshot.max > 0)
-        .map(|usage| usage.conversation as f64 / snapshot.max as f64);
-    if conversation_share.is_some_and(|share| share >= HEALTH_SPLIT_NOW_CONVERSATION_SHARE) {
-        report(SessionHealth::SplitNow)
-    } else {
-        report(SessionHealth::SplitSoon)
-    }
-}
+pub(crate) use wisp_dto::context_health::{session_health, SessionHealth, SessionHealthReport};
 
 pub(crate) fn session_health_line(locale: Locale, report: &SessionHealthReport) -> Option<String> {
     if report.compactions == 0 {
         return None;
     }
-    let level = t(locale, report.level.label_key());
+    let level = t(
+        locale,
+        match report.level {
+            SessionHealth::Ok => "context_usage.health.ok",
+            SessionHealth::SplitSoon => "context_usage.health.split_soon",
+            SessionHealth::SplitNow => "context_usage.health.split_now",
+        },
+    );
     let count = report.compactions.to_string();
     Some(match report.latest_freed {
         Some(freed) => tf(

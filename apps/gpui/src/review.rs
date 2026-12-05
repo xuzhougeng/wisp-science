@@ -5,6 +5,111 @@ use wisp_server::desktop::{Review, ReviewFinding, ReviewOutcome};
 
 use crate::present::Tone;
 
+/// A manual review belongs to one opening and one selection generation.
+/// Session ids alone cannot distinguish closing/reopening or A → B → A.
+#[derive(Default)]
+pub struct Request {
+    generation: u64,
+    selection: Option<crate::state::Selection>,
+}
+
+impl Request {
+    pub fn begin(&mut self, selection: crate::state::Selection) -> u64 {
+        self.invalidate();
+        self.selection = Some(selection);
+        self.generation
+    }
+
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.selection = None;
+    }
+
+    pub fn accepts(&self, ticket: u64, selection: &crate::state::Selection, open: bool) -> bool {
+        open && ticket == self.generation && self.selection.as_ref() == Some(selection)
+    }
+}
+
+/// Each window starts from the live cursor it first observed, so reopening
+/// an application never replays past transitions as if they just happened.
+#[derive(Default)]
+pub struct LiveTransitions {
+    baselines: std::collections::HashMap<String, (String, u64)>,
+}
+
+impl LiveTransitions {
+    /// Returns true when older loaded pages belong to a previous host lifetime.
+    pub fn observe(&mut self, snapshot: &wisp_dto::native_conversations::Snapshot) -> bool {
+        let Some(cursor) = snapshot.review_transition_cursor else {
+            return false;
+        };
+        let baseline = self
+            .baselines
+            .entry(snapshot.session_id.clone())
+            .or_insert_with(|| (snapshot.epoch.clone(), cursor));
+        if baseline.0 != snapshot.epoch {
+            *baseline = (snapshot.epoch.clone(), cursor);
+            return true;
+        }
+        false
+    }
+
+    pub fn visible(&self, session: &str, item: &wisp_dto::native_conversations::Item) -> bool {
+        if item.role != "review_transition" {
+            return true;
+        }
+        let Some(row) = transition(item) else {
+            return false;
+        };
+        self.baselines
+            .get(session)
+            .is_some_and(|(_, baseline)| row.id > *baseline)
+    }
+
+    pub fn filtered<'a>(
+        &self,
+        session: &str,
+        rows: &'a [wisp_dto::native_conversations::Item],
+    ) -> std::borrow::Cow<'a, [wisp_dto::native_conversations::Item]> {
+        if rows.iter().all(|row| self.visible(session, row)) {
+            std::borrow::Cow::Borrowed(rows)
+        } else {
+            std::borrow::Cow::Owned(
+                rows.iter()
+                    .filter(|row| self.visible(session, row))
+                    .cloned()
+                    .collect(),
+            )
+        }
+    }
+}
+
+pub fn transition(
+    item: &wisp_dto::native_conversations::Item,
+) -> Option<wisp_dto::native_conversations::ReviewTransition> {
+    (item.role == "review_transition")
+        .then(|| serde_json::from_str(&item.text).ok())
+        .flatten()
+}
+
+pub fn transition_line(phase: wisp_dto::ReviewTransitionPhase) -> (&'static str, &'static str) {
+    use wisp_dto::ReviewTransitionPhase::*;
+    match phase {
+        Reviewing => (
+            "review",
+            tr("Wisp Science nudged Reviewer: please check this response"),
+        ),
+        Correcting => (
+            "undo",
+            tr("Reviewer nudged Wisp Science: findings found, please revise"),
+        ),
+        Passed => (
+            "check",
+            tr("Reviewer nudged Wisp Science: no issues found, please continue"),
+        ),
+    }
+}
+
 /// Where a review stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
@@ -131,6 +236,100 @@ pub fn with_correction(typed: &str, review: &Review) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_reviews_belong_to_their_opening_and_selection_generation() {
+        use crate::{
+            layers::{EscapeStack, Layer},
+            state::WorkspaceState,
+        };
+        let mut state = WorkspaceState::default();
+        state.select(Some("p".into()), Some("a".into()));
+        let mut request = Request::default();
+        let mut layers = EscapeStack::default();
+        layers.open(Layer::Settings);
+        layers.open(Layer::Review);
+        let old = request.begin(state.selection());
+        assert!(request.accepts(old, &state.selection(), layers.contains(Layer::Review)));
+        // Escape is pressed immediately, without focusing the review dialog.
+        assert_eq!(layers.dismiss_top(), Some(Layer::Review));
+        request.invalidate();
+        assert!(layers.contains(Layer::Settings));
+        assert!(!request.accepts(old, &state.selection(), false));
+        layers.open(Layer::Review);
+        let reopened = request.begin(state.selection());
+        assert!(!request.accepts(old, &state.selection(), true));
+        assert!(request.accepts(reopened, &state.selection(), true));
+        // A new turn review replaces even an in-flight review of the same chat.
+        let newer = request.begin(state.selection());
+        assert!(!request.accepts(reopened, &state.selection(), true));
+        state.select(Some("p".into()), Some("b".into()));
+        state.select(Some("p".into()), Some("a".into()));
+        assert!(!request.accepts(newer, &state.selection(), true));
+        let current = request.begin(state.selection());
+        assert!(request.accepts(current, &state.selection(), true));
+        request.invalidate(); // Showing a saved report replaces the request.
+        assert!(!request.accepts(current, &state.selection(), true));
+    }
+
+    #[test]
+    fn live_rows_use_a_window_baseline_without_replaying_other_sessions_or_restarts() {
+        use wisp_dto::native_conversations::{Item, Snapshot};
+        let mut snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "schema":"wisp.native.conversations.v1", "epoch":"host-1", "sequence":1,
+            "project_id":"p", "session_id":"s", "items":[], "running":false,
+            "stopping":false, "read_only":false, "model_id":"m", "approvals":[],
+            "review_transition_cursor":2
+        }))
+        .unwrap();
+        let row = |id| -> Item {
+            serde_json::from_value(serde_json::json!({
+            "role":"review_transition", "text": serde_json::json!({"id":id, "after_seq":10, "phase":"reviewing", "model":null}).to_string()
+        })).unwrap()
+        };
+        let mut live = LiveTransitions::default();
+        live.observe(&snapshot);
+        assert!(!live.visible("s", &row(2)));
+        snapshot.review_transition_cursor = Some(4);
+        live.observe(&snapshot);
+        assert!(live.visible("s", &row(3)));
+        assert_eq!(
+            live.filtered("s", &[row(1), row(2), row(3), row(4)]).len(),
+            2
+        );
+        let rows = [row(3), row(4)];
+        assert!(matches!(
+            live.filtered("s", &rows),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        snapshot.session_id = "other".into();
+        live.observe(&snapshot);
+        assert!(!live.visible("other", &row(4)));
+        assert!(live.visible("s", &row(4)));
+        let mut reopened = LiveTransitions::default();
+        snapshot.session_id = "s".into();
+        reopened.observe(&snapshot);
+        assert!(!reopened.visible("s", &row(4)));
+        snapshot.epoch = "host-2".into();
+        snapshot.review_transition_cursor = Some(0);
+        assert!(live.observe(&snapshot));
+        assert!(!live.observe(&snapshot));
+        assert!(live.visible("s", &row(1)));
+        let mut malformed = row(5);
+        malformed.text = "invalid".into();
+        assert!(!live.visible("s", &malformed));
+        malformed.role = "assistant".into();
+        assert!(live.visible("s", &malformed));
+    }
+
+    #[test]
+    fn transition_labels_distinguish_reviewing_correcting_and_passing() {
+        use wisp_dto::ReviewTransitionPhase::*;
+        assert!(transition_line(Reviewing).1.contains("please check"));
+        assert!(transition_line(Correcting).1.contains("please revise"));
+        assert!(transition_line(Passed).1.contains("no issues found"));
+        assert_ne!(transition_line(Reviewing).0, transition_line(Correcting).0);
+    }
 
     fn finding(verdict: &str, severity: &str) -> ReviewFinding {
         ReviewFinding {

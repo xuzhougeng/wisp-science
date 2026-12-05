@@ -71,9 +71,19 @@ impl Thread {
     pub fn answered_with(&mut self, answer: Result<AsideAnswer, String>) {
         let sources = answer
             .as_ref()
-            .map(|answer| answer.sources.clone())
+            .map(|answer| answer.evidence.clone())
             .unwrap_or_default();
-        self.answered(answer.map(|answer| answer.text));
+        if self.asking.is_none() {
+            return;
+        }
+        self.answered(answer.map(|answer| {
+            if answer.no_evidence {
+                tr("The current conversation does not contain enough evidence to answer that.")
+                    .to_owned()
+            } else {
+                answer.answer
+            }
+        }));
         if let Some(last) = self.entries.last_mut() {
             last.sources = sources;
         }
@@ -164,24 +174,20 @@ pub fn hint(has_conversation: bool) -> &'static str {
     }
 }
 
-/// The line above a passage: its label, who said it and the words of the
-/// question it matched.
-pub fn source_line(source: &AsideSource) -> String {
+/// A source label matches the answering model's ordered citations.
+pub fn source_line(index: usize, source: &AsideSource) -> String {
     let who = match source.role.as_str() {
         "user" => tr("You"),
-        // The product's name is the same in every language.
         "assistant" => "Wisp",
+        "run" => tr("Run"),
+        "server" => tr("Remote server"),
         _ => tr("A tool"),
     };
-    let matched: Vec<String> = source
-        .matched
-        .iter()
-        .take(3)
-        .map(|word| format!("“{word}”"))
-        .collect();
-    crate::i18n::fill(
-        tr("[{}] {} · matched {}"),
-        &[&source.label, &who, &matched.join(", ")],
+    format!(
+        "[S{}] {} · {}",
+        index + 1,
+        who,
+        crate::i18n::host(&source.relevance)
     )
 }
 
@@ -241,25 +247,77 @@ mod tests {
         let mut thread = Thread::default();
         thread.ask("why?").unwrap();
         let source = AsideSource {
-            label: "E1".into(),
+            source_id: "message-2".into(),
+            event_seq: None,
+            message_seq: Some(2),
+            turn: 1,
             role: "assistant".into(),
             excerpt: "Batch two is apart.".into(),
-            matched: vec!["batch".into(), "two".into(), "apart".into(), "pca".into()],
+            relevance: "Matched “batch”".into(),
         };
         thread.answered_with(Ok(AsideAnswer {
-            text: "Because of batch two [E1].".into(),
-            sources: vec![source.clone()],
+            answer: "Because of batch two [S1].".into(),
+            evidence: vec![source.clone()],
+            no_evidence: false,
+            session_id: Some("s".into()),
+            snapshot_version: 2,
         }));
         let entry = thread.entries.last().unwrap();
-        assert_eq!(entry.answer.as_deref(), Ok("Because of batch two [E1]."));
+        assert_eq!(entry.answer.as_deref(), Ok("Because of batch two [S1]."));
         assert_eq!(entry.sources, [source.clone()]);
-        assert_eq!(
-            source_line(&source),
-            "[E1] Wisp · matched “batch”, “two”, “apart”"
-        );
+        assert_eq!(source_line(0, &source), "[S1] Wisp · Matched “batch”");
         thread.ask("again?").unwrap();
         thread.answered_with(Err("no model".into()));
         assert!(thread.entries.last().unwrap().sources.is_empty());
+    }
+
+    #[test]
+    fn missing_evidence_has_an_explicit_answer_and_late_replies_cannot_change_a_thread() {
+        let mut thread = Thread::default();
+        thread.ask("Where are the invoices?");
+        let reply = AsideAnswer {
+            answer: String::new(),
+            evidence: vec![],
+            no_evidence: true,
+            session_id: Some("s".into()),
+            snapshot_version: 4,
+        };
+        thread.answered_with(Ok(reply.clone()));
+        assert_eq!(
+            thread.entries[0].answer.as_deref(),
+            Ok("The current conversation does not contain enough evidence to answer that.")
+        );
+        assert!(thread.entries[0].sources.is_empty());
+        thread.clear();
+        thread.answered_with(Ok(reply));
+        assert!(thread.is_empty());
+    }
+
+    #[test]
+    fn server_evidence_labels_match_the_shared_citations_and_keep_failures_visible() {
+        let source = AsideSource {
+            source_id: "run-r-server".into(),
+            event_seq: None,
+            message_seq: None,
+            turn: 0,
+            role: "server".into(),
+            excerpt: "The server could not be inspected just now: timeout".into(),
+            relevance: "Server inspection failed".into(),
+        };
+        assert_eq!(
+            source_line(2, &source),
+            "[S3] Remote server · Server inspection failed"
+        );
+        let mut thread = Thread::default();
+        thread.ask("Are outputs there?");
+        thread.answered_with(Ok(AsideAnswer {
+            answer: "The server check failed [S1].".into(),
+            evidence: vec![source.clone()],
+            no_evidence: false,
+            session_id: Some("s".into()),
+            snapshot_version: 2,
+        }));
+        assert_eq!(thread.entries[0].sources[0], source);
     }
 
     #[test]

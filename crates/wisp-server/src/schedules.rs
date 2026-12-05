@@ -20,8 +20,8 @@
 //! replaces its previous turn each time it fires, as the WebView's does
 //! (`wisp_store`'s `session_timer_turns`), and is sent as `[Timer: …]`, as
 //! the WebView's is. A timer set before that, which adds a turn each time,
-//! keeps doing so until it is set again. The WebView's own timer is the
-//! WebView's to fire: it is listed nowhere here and never claimed.
+//! keeps doing so until it is edited. Legacy desktop timers are shown with
+//! an explicit transfer action; listing them never claims or fires them.
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
@@ -76,6 +76,8 @@ pub struct ScheduleRow {
     pub prompt: String,
     pub interval_secs: i64,
     pub enabled: bool,
+    /// Visible legacy timer; no firing/editing here until explicitly moved.
+    pub needs_transfer: bool,
     pub next_run_at: i64,
     /// The conversation it is sent into, when it is a conversation's timer.
     pub session: Option<String>,
@@ -139,6 +141,15 @@ fn timer_of(schedule: &ScheduleRecord, session: &str) -> bool {
     fired_here(schedule) && schedule.frame_id.as_deref() == Some(session)
 }
 
+/// An unmarked replacing timer belongs to the legacy desktop.
+fn legacy_timer(schedule: &ScheduleRecord) -> bool {
+    schedule.host.is_none() && schedule.replace_previous_turn && schedule.frame_id.is_some()
+}
+
+fn visible_here(schedule: &ScheduleRecord) -> bool {
+    fired_here(schedule) || legacy_timer(schedule)
+}
+
 impl Server {
     /// A task as the page lists it, with its latest firings.
     async fn row(&self, project_name: &str, schedule: ScheduleRecord) -> Result<ScheduleRow> {
@@ -154,7 +165,9 @@ impl Server {
                 error: run.error,
             })
             .collect();
+        let needs_transfer = legacy_timer(&schedule);
         Ok(ScheduleRow {
+            needs_transfer,
             id: schedule.id,
             project: schedule.project_id,
             project_name: project_name.to_owned(),
@@ -174,7 +187,7 @@ impl Server {
         let mut rows = vec![];
         for (project, project_name, ..) in store.list_projects().await? {
             for schedule in store.list_schedules(&project).await? {
-                if !fired_here(&schedule) {
+                if !visible_here(&schedule) {
                     continue;
                 }
                 rows.push(self.row(&project_name, schedule).await?);
@@ -206,14 +219,17 @@ impl Server {
         project: &str,
         session: &str,
     ) -> Result<Option<ScheduleRow>> {
+        self.own_conversation(project, session).await?;
         let Some(timer) = self
             .0
             .store
             .list_schedules(project)
             .await?
             .into_iter()
-            .filter(|schedule| timer_of(schedule, session))
-            .max_by_key(|schedule| schedule.created_at)
+            .filter(|schedule| {
+                visible_here(schedule) && schedule.frame_id.as_deref() == Some(session)
+            })
+            .max_by_key(|schedule| (fired_here(schedule), schedule.created_at))
         else {
             return Ok(None);
         };
@@ -231,7 +247,7 @@ impl Server {
     /// conversation, as the WebView keeps. Its firing replaces its previous
     /// turn. A changed timer keeps whether it was paused and fires one
     /// interval from now; one set before timers replaced their turn becomes
-    /// one that does. A timer the WebView desktop set is changed there.
+    /// one that does. A legacy timer must first be explicitly moved here.
     pub async fn set_conversation_timer(
         &self,
         project: &str,
@@ -269,7 +285,7 @@ impl Server {
                 && schedule.frame_id.as_deref() == Some(session)
                 && !fired_here(schedule)
         }) {
-            bail!("This conversation's timer was set in the WebView desktop; change or cancel it there.");
+            bail!("Move this conversation's legacy timer to GPUI before changing it.");
         }
         let mut kept = None;
         for schedule in schedules {
@@ -299,6 +315,94 @@ impl Server {
         }
     }
 
+    /// Saves an editor opened on one existing timer. A cancellation in another
+    /// window must not turn an edit into creation of a new timer.
+    pub async fn edit_conversation_timer(
+        &self,
+        id: &str,
+        prompt: &str,
+        interval_secs: i64,
+    ) -> Result<()> {
+        let _admission = self.0.admission.read().await;
+        let timer = self.schedule(id).await?;
+        let session = timer
+            .frame_id
+            .context("That task is not a conversation timer")?;
+        self.own_conversation(&timer.project_id, &session).await?;
+        ensure!(
+            crate::acp_turn::agent_of(&self.0.store, &session)
+                .await?
+                .is_none()
+                && self.subagent_parent(&session).await.is_none(),
+            "Timers require a native Wisp conversation"
+        );
+        let now = chrono::Utc::now().timestamp();
+        let validated = record(
+            &ScheduleInput {
+                prompt: prompt.to_owned(),
+                interval_secs,
+                ..Default::default()
+            },
+            now,
+        )?;
+        ensure!(
+            self.0
+                .store
+                .edit_embedded_timer(id, &validated.prompt, interval_secs, now)
+                .await?,
+            "The timer was cancelled while it was being changed"
+        );
+        Ok(())
+    }
+
+    /// Explicit handoff, after the user closes the legacy desktop. Reading or
+    /// opening a project never takes over a timer or starts its work.
+    pub async fn transfer_conversation_timer(&self, id: &str) -> Result<()> {
+        let _admission = self.0.admission.read().await;
+        let expected = self
+            .0
+            .store
+            .get_schedule(id)
+            .await?
+            .filter(legacy_timer)
+            .context("This timer was already moved or cancelled; refresh the list")?;
+        let frame = expected
+            .frame_id
+            .as_deref()
+            .context("The timer has no conversation")?;
+        let session = self.session(frame);
+        let _accept = session.accept.lock().await;
+        self.own_conversation(&expected.project_id, frame).await?;
+        ensure!(
+            !self.conversation_busy(frame),
+            "Finish this conversation's current turn before moving its timer"
+        );
+        ensure!(
+            !self.archived(frame).await?,
+            "Archived conversations cannot run timers"
+        );
+        self.ensure_not_frozen_branch(frame).await?;
+        ensure!(
+            self.subagent_parent(frame).await.is_none()
+                && crate::acp_turn::agent_of(&self.0.store, frame)
+                    .await?
+                    .is_none(),
+            "Timers require a native Wisp conversation"
+        );
+        let now = chrono::Utc::now().timestamp();
+        record(
+            &ScheduleInput {
+                prompt: expected.prompt.clone(),
+                interval_secs: expected.interval_secs,
+                ..Default::default()
+            },
+            now,
+        )?;
+        ensure!(self.0.store.transfer_session_timer_to_embedded(&expected, now).await?,
+            "The timer changed or this conversation has another timer. Refresh the list and resolve the other timer before moving it.");
+        Ok(())
+    }
+
     /// Whether a turn runs in `session`, messages wait there for one, or
     /// its timer's turn is still open (a correction is to go on with it).
     fn conversation_busy(&self, session: &str) -> bool {
@@ -319,9 +423,10 @@ impl Server {
         session: &str,
     ) -> Result<usize> {
         let _admission = self.0.admission.read().await;
+        self.own_conversation(project, session).await?;
         let mut removed = 0;
         for schedule in self.0.store.list_schedules(project).await? {
-            if timer_of(&schedule, session) {
+            if visible_here(&schedule) && schedule.frame_id.as_deref() == Some(session) {
                 self.0.store.delete_schedule(&schedule.id).await?;
                 removed += 1;
             }
@@ -353,7 +458,12 @@ impl Server {
 
     pub async fn delete_schedule(&self, id: &str) -> Result<()> {
         let _admission = self.0.admission.read().await;
-        self.schedule(id).await?;
+        self.0
+            .store
+            .get_schedule(id)
+            .await?
+            .filter(visible_here)
+            .context("That task no longer exists")?;
         self.0.store.delete_schedule(id).await
     }
 
@@ -410,7 +520,13 @@ impl Server {
             if !self
                 .0
                 .store
-                .claim_schedule_fire(&schedule.id, schedule.next_run_at, next, now)
+                .claim_schedule_fire_for_host(
+                    &schedule.id,
+                    schedule.next_run_at,
+                    next,
+                    now,
+                    Some(EMBEDDED_SCHEDULE_HOST),
+                )
                 .await?
             {
                 continue;
@@ -493,7 +609,13 @@ impl Server {
             if !self
                 .0
                 .store
-                .claim_schedule_fire(&schedule.id, schedule.next_run_at, next, now)
+                .claim_schedule_fire_for_host(
+                    &schedule.id,
+                    schedule.next_run_at,
+                    next,
+                    now,
+                    Some(EMBEDDED_SCHEDULE_HOST),
+                )
                 .await?
             {
                 return Ok(false);

@@ -39,6 +39,12 @@ impl WorkspaceState {
         &self.selection() == selection
     }
 
+    /// A delayed automatic project resume cannot replace an explicit navigation,
+    /// including leaving and returning to the same project.
+    pub fn can_resume_project(&self, selection: &Selection) -> bool {
+        self.current(selection) && self.project.is_some() && self.session.is_none()
+    }
+
     pub fn accept(&mut self, selection: &Selection, snapshot: Snapshot) -> bool {
         if !self.current(selection)
             || snapshot.schema != SCHEMA
@@ -75,6 +81,14 @@ impl WorkspaceState {
             .unwrap_or_default()
     }
 
+    /// The current input is checked directly; these drafts belong to other
+    /// conversations and would otherwise disappear on an application restart.
+    pub fn has_other_drafts(&self) -> bool {
+        self.drafts.iter().any(|(session, text)| {
+            Some(session) != self.session.as_ref() && !text.trim().is_empty()
+        })
+    }
+
     pub fn can_send(&self, text: &str, pending: bool) -> bool {
         !pending
             && !text.trim().is_empty()
@@ -88,6 +102,45 @@ impl WorkspaceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_update_checks_drafts_in_other_conversations_until_cleared_or_removed() {
+        let mut state = WorkspaceState::default();
+        state.select(Some("project".into()), Some("first".into()));
+        state.save_draft("unsent".into());
+        assert!(!state.has_other_drafts());
+        state.select(Some("project".into()), Some("second".into()));
+        assert!(state.has_other_drafts());
+        state.select(Some("project".into()), Some("first".into()));
+        state.save_draft(" \n".into());
+        state.select(Some("project".into()), Some("second".into()));
+        assert!(!state.has_other_drafts());
+        state.save_draft("keep".into());
+        state.select(None, None);
+        assert!(state.has_other_drafts());
+        state.forget_draft("second");
+        assert!(!state.has_other_drafts());
+    }
+
+    #[test]
+    fn project_resume_rejects_navigation_and_revisiting_the_same_project() {
+        let mut state = WorkspaceState::default();
+        assert!(!state.can_resume_project(&state.selection()));
+        state.select(Some("p".into()), None);
+        let first = state.selection();
+        assert!(state.can_resume_project(&first));
+        state.select(Some("p".into()), Some("chosen".into()));
+        assert!(!state.can_resume_project(&first));
+        assert!(!state.can_resume_project(&state.selection()));
+        state.select(Some("p".into()), None);
+        assert!(!state.can_resume_project(&first));
+        let second = state.selection();
+        state.select(None, None);
+        assert!(!state.can_resume_project(&second));
+        state.select(Some("other".into()), None);
+        assert!(!state.can_resume_project(&second));
+        assert!(state.can_resume_project(&state.selection()));
+    }
 
     fn snapshot(project: &str, session: &str, sequence: u64) -> Snapshot {
         serde_json::from_value(serde_json::json!({

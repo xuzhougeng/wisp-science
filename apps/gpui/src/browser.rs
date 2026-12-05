@@ -112,13 +112,13 @@ pub struct Prompts {
     /// The ended turn whose tabs are asked about, the oldest first.
     pub cleanup: Option<BrowserTabCleanupPrompt>,
     /// Its tabs to close: all of them until the user unticks some.
-    pub selected: BTreeSet<i64>,
+    pub selected: BTreeSet<(String, i64)>,
     pub cleanup_busy: bool,
     pub cleanup_error: Option<String>,
     /// The tabs whose page waits for a human; empty while not shown.
     pub human: Vec<BrowserNeedsHumanTab>,
     /// The tabs the user put off with Later, shown again when they change.
-    put_off: Option<Vec<(i64, String)>>,
+    put_off: Option<Vec<(String, i64, String)>>,
     pub human_busy: bool,
     pub human_error: Option<String>,
     /// The extension, while it has to be updated.
@@ -131,10 +131,13 @@ pub struct Prompts {
     pub update_error: Option<String>,
 }
 
-fn human_keys(tabs: &[BrowserNeedsHumanTab]) -> Vec<(i64, String)> {
-    tabs.iter()
-        .map(|tab| (tab.tab_id, tab.turn_id.clone()))
-        .collect()
+fn human_keys(tabs: &[BrowserNeedsHumanTab]) -> Vec<(String, i64, String)> {
+    let mut keys: Vec<_> = tabs
+        .iter()
+        .map(|tab| (tab.session.clone(), tab.tab_id, tab.turn_id.clone()))
+        .collect();
+    keys.sort();
+    keys
 }
 
 impl Prompts {
@@ -150,8 +153,27 @@ impl Prompts {
             match shown {
                 // The same question: what the user unticked stays unticked.
                 Some(now) => {
-                    self.selected
-                        .retain(|tab| now.tabs.iter().any(|item| item.tab_id == *tab));
+                    let previously_shown: BTreeSet<_> = self
+                        .cleanup
+                        .iter()
+                        .flat_map(|prompt| {
+                            prompt
+                                .tabs
+                                .iter()
+                                .map(|tab| (tab.session.clone(), tab.tab_id))
+                        })
+                        .collect();
+                    self.selected.retain(|tab| {
+                        now.tabs
+                            .iter()
+                            .any(|item| (item.session.clone(), item.tab_id) == *tab)
+                    });
+                    for tab in &now.tabs {
+                        let key = (tab.session.clone(), tab.tab_id);
+                        if !previously_shown.contains(&key) {
+                            self.selected.insert(key);
+                        }
+                    }
                     self.cleanup = Some(now.clone());
                 }
                 None => {
@@ -159,7 +181,12 @@ impl Prompts {
                     self.selected = self
                         .cleanup
                         .iter()
-                        .flat_map(|prompt| prompt.tabs.iter().map(|tab| tab.tab_id))
+                        .flat_map(|prompt| {
+                            prompt
+                                .tabs
+                                .iter()
+                                .map(|tab| (tab.session.clone(), tab.tab_id))
+                        })
                         .collect();
                     self.cleanup_error = None;
                 }
@@ -199,7 +226,8 @@ impl Prompts {
     }
 
     /// Ticks or unticks one tab of the question.
-    pub fn toggle(&mut self, tab: i64) {
+    pub fn toggle(&mut self, session: &str, id: i64) {
+        let tab = (session.to_owned(), id);
         if !self.selected.remove(&tab) {
             self.selected.insert(tab);
         }
@@ -210,7 +238,7 @@ impl Prompts {
         self.cleanup
             .iter()
             .flat_map(|prompt| prompt.tabs.iter())
-            .filter(|tab| self.selected.contains(&tab.tab_id))
+            .filter(|tab| self.selected.contains(&(tab.session.clone(), tab.tab_id)))
             .cloned()
             .collect()
     }
@@ -339,6 +367,15 @@ pub fn tab_name(title: &str, url: &str) -> String {
     }
 }
 
+pub fn tab_location(session: &str, url: &str) -> String {
+    let browser = if session == "shared" {
+        tr("Shared browser")
+    } else {
+        tr("Project browser")
+    };
+    format!("{browser} · {url}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,10 +470,13 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(prompts.cleanup.as_ref().unwrap().turn_id, "t1");
-        assert_eq!(prompts.selected, BTreeSet::from([1, 2]));
+        assert_eq!(
+            prompts.selected,
+            BTreeSet::from([("shared".into(), 1), ("shared".into(), 2)])
+        );
         // What the user unticked stays unticked when the host is asked again,
         // and a tab that closed meanwhile goes.
-        prompts.toggle(2);
+        prompts.toggle("shared", 2);
         prompts.accept(BrowserAlerts {
             cleanups: vec![cleanup("t1", &[1, 2]), cleanup("t2", &[3])],
             ..Default::default()
@@ -458,7 +498,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(prompts.cleanup.as_ref().unwrap().turn_id, "t2");
-        assert_eq!(prompts.selected, BTreeSet::from([3]));
+        assert_eq!(prompts.selected, BTreeSet::from([("shared".into(), 3)]));
         prompts.accept(BrowserAlerts::default());
         assert!(prompts.cleanup.is_none());
     }
@@ -491,6 +531,67 @@ mod tests {
         assert!(prompts.human.is_empty());
         prompts.accept(one);
         assert_eq!(prompts.human.len(), 1);
+    }
+
+    #[test]
+    fn workspace_prompts_distinguish_reused_tab_ids_and_restarted_browsers() {
+        let mut prompt = cleanup("turn", &[7]);
+        let mut isolated = prompt.tabs[0].clone();
+        isolated.session = "workspace:project:generation-1".into();
+        prompt.tabs.push(isolated.clone());
+        let mut prompts = Prompts::default();
+        prompts.accept(BrowserAlerts {
+            cleanups: vec![cleanup("turn", &[7])],
+            ..Default::default()
+        });
+        prompts.toggle("shared", 7);
+        assert!(prompts.chosen().is_empty());
+        prompts.accept(BrowserAlerts {
+            cleanups: vec![prompt.clone()],
+            ..Default::default()
+        });
+        assert_eq!(prompts.chosen(), vec![isolated.clone()]);
+        prompts.cleanup_answered();
+        prompts.accept(BrowserAlerts {
+            cleanups: vec![prompt.clone()],
+            ..Default::default()
+        });
+        assert_eq!(prompts.chosen().len(), 2);
+        prompts.toggle("shared", 7);
+        assert_eq!(prompts.chosen(), vec![isolated]);
+        prompts.accept(BrowserAlerts {
+            cleanups: vec![prompt],
+            ..Default::default()
+        });
+        assert_eq!(prompts.chosen().len(), 1);
+        assert!(prompts.chosen()[0].session.starts_with("workspace:"));
+
+        let mut first = waiting(7, "turn");
+        first.session = "workspace:project:generation-1".into();
+        prompts.accept(BrowserAlerts {
+            needs_human: vec![first.clone()],
+            ..Default::default()
+        });
+        prompts.put_off();
+        prompts.accept(BrowserAlerts {
+            needs_human: vec![first.clone()],
+            ..Default::default()
+        });
+        assert!(prompts.human.is_empty());
+        first.session = "workspace:project:generation-2".into();
+        prompts.accept(BrowserAlerts {
+            needs_human: vec![first],
+            ..Default::default()
+        });
+        assert_eq!(prompts.human.len(), 1);
+        assert_eq!(
+            tab_location("shared", "https://example.org"),
+            "Shared browser · https://example.org"
+        );
+        assert_eq!(
+            tab_location("workspace:opaque", "https://example.org"),
+            "Project browser · https://example.org"
+        );
     }
 
     #[test]

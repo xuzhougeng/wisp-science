@@ -417,9 +417,8 @@ impl Server {
                 .await?;
             // Like any new conversation, it starts with the turn defaults.
             if self.turn_defaults().await?.full_access {
-                store
-                    .set_setting(&crate::desktop::full_access_key(ASSISTANT_FRAME_ID), "1")
-                    .await?;
+                self.session(ASSISTANT_FRAME_ID)
+                    .set_session_permission(true);
             }
         }
         Ok((

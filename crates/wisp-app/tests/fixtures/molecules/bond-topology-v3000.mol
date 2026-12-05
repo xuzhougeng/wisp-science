@@ -1,0 +1,27 @@
+Bond topology constraints
+Wisp                3D
+Ring/chain queries on acyclic source edges with sparse IDs.
+  0  0  0  0  0  0  0  0  0  0999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 10 5 0 0 0
+M  V30 BEGIN ATOM
+M  V30 10 C -2 3 0 0
+M  V30 20 C 2 3 1 0
+M  V30 30 C -2 1 0 0
+M  V30 40 C 2 1 1 0
+M  V30 50 C -2 -1 0 0
+M  V30 60 C 2 -1 1 0
+M  V30 70 C -2 -3 0 0
+M  V30 80 C 2 -3 1 0
+M  V30 90 C 5 3 0 0
+M  V30 100 C 5 1 1 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 11 5 10 20 TOPO=1
+M  V30 22 6 30 40 TOPO=2
+M  V30 33 7 50 60 TOPO=1
+M  V30 44 8 70 80 TOPO=2
+M  V30 55 1 90 100 TOPO=1
+M  V30 END BOND
+M  V30 END CTAB
+M  END

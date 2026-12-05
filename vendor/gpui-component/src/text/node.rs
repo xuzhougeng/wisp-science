@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use gpui::{
@@ -119,15 +119,19 @@ pub(crate) struct InlineNode {
     /// The text content.
     pub(crate) text: SharedString,
     pub(crate) image: Option<ImageNode>,
+    pub(super) formula: Option<Arc<super::math::Formula>>,
     /// The text styles, each tuple contains the range of the text and the style.
     pub(crate) marks: Vec<(Range<usize>, TextMark)>,
 
-    state: Arc<Mutex<InlineState>>,
+    pub(super) state: Arc<Mutex<InlineState>>,
 }
 
 impl PartialEq for InlineNode {
     fn eq(&self, other: &Self) -> bool {
-        self.text == other.text && self.image == other.image && self.marks == other.marks
+        self.text == other.text
+            && self.image == other.image
+            && self.formula == other.formula
+            && self.marks == other.marks
     }
 }
 
@@ -136,6 +140,7 @@ impl InlineNode {
         Self {
             text: text.into(),
             image: None,
+            formula: None,
             marks: vec![],
             state: Arc::new(Mutex::new(InlineState::default())),
         }
@@ -145,6 +150,17 @@ impl InlineNode {
         let mut this = Self::new("");
         this.image = Some(image);
         this
+    }
+
+    pub(super) fn formula(source: &str, display: bool) -> Self {
+        let mut node = Self::new(source.to_owned());
+        match super::math::Formula::parse(source, display) {
+            Ok(formula) => node.formula = Some(formula),
+            Err(_) => node
+                .marks
+                .push((0..source.len(), TextMark::default().code())),
+        }
+        node
     }
 
     pub(crate) fn marks(mut self, marks: Vec<(Range<usize>, TextMark)>) -> Self {
@@ -167,6 +183,7 @@ pub(crate) struct Paragraph {
     pub(super) link_refs: HashMap<SharedString, SharedString>,
 
     pub(crate) state: Arc<Mutex<InlineState>>,
+    pub(super) flow: OnceLock<Arc<Vec<super::math::FlowRun>>>,
 }
 
 impl PartialEq for Paragraph {
@@ -178,17 +195,53 @@ impl PartialEq for Paragraph {
 }
 
 impl Paragraph {
+    fn has_math(&self) -> bool {
+        self.children.iter().any(|child| child.formula.is_some())
+    }
+
+    fn flow(&self) -> Arc<Vec<super::math::FlowRun>> {
+        self.flow
+            .get_or_init(|| Arc::new(super::math::flow_runs(&self.children)))
+            .clone()
+    }
+
+    pub(super) fn flow_text(
+        text: SharedString,
+        marks: Vec<(Range<usize>, TextMark)>,
+        state: Arc<Mutex<InlineState>>,
+    ) -> Self {
+        Self {
+            children: vec![InlineNode::new(text).marks(marks)],
+            state,
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn new(text: String) -> Self {
         Self {
             span: None,
             children: vec![InlineNode::new(&text)],
             link_refs: HashMap::new(),
             state: Arc::new(Mutex::new(InlineState::default())),
+            flow: Default::default(),
         }
     }
 
     pub(super) fn selected_text(&self) -> String {
         let mut text = String::new();
+
+        if self.has_math() {
+            for run in self.flow().iter() {
+                let state = run.state.lock().unwrap();
+                if let Some(selected) = &state.selection {
+                    text.push_str(&state.text[selected.start..selected.end]);
+                    if run.hard_break && selected.end == state.text.len() {
+                        text.push('\n');
+                    }
+                }
+            }
+            return text;
+        }
 
         for c in self.children.iter() {
             let state = c.state.lock().unwrap();
@@ -216,7 +269,49 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    pub(crate) fn grid(&self) -> Result<super::TableGrid, String> {
+        super::table_grid(
+            &self
+                .children
+                .iter()
+                .map(|row| row.children.iter().map(|cell| cell.span).collect())
+                .collect::<Vec<_>>(),
+            &self
+                .children
+                .iter()
+                .map(|row| row.group_end.unwrap_or(self.children.len()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn has_spans(&self) -> bool {
+        self.children
+            .iter()
+            .flat_map(|row| &row.children)
+            .any(|cell| cell.span != super::CellSpan::default())
+    }
+
     pub(crate) fn tab_separated_text(&self) -> String {
+        if self.has_spans() {
+            if let Ok(grid) = self.grid() {
+                let mut rows = vec![vec![String::new(); grid.columns]; grid.rows];
+                for placed in grid.cells {
+                    let text: String = self.children[placed.row].children[placed.cell]
+                        .children
+                        .children
+                        .iter()
+                        .map(|n| n.text.as_ref())
+                        .collect();
+                    rows[placed.row][placed.column] =
+                        text.split_whitespace().collect::<Vec<_>>().join(" ");
+                }
+                return rows
+                    .into_iter()
+                    .map(|row| row.join("\t"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
         self.children
             .iter()
             .map(|row| {
@@ -265,12 +360,16 @@ impl From<mdast::AlignKind> for ColumnumnAlign {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableRow {
     pub children: Vec<TableCell>,
+    pub group_end: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableCell {
     pub children: Paragraph,
     pub width: Option<DefiniteLength>,
+    pub span: super::CellSpan,
+    pub align: Option<ColumnumnAlign>,
+    pub header: bool,
 }
 
 impl Paragraph {
@@ -282,6 +381,7 @@ impl Paragraph {
                 children: vec![],
                 link_refs: Default::default(),
                 state: Arc::new(Mutex::new(InlineState::default())),
+                flow: Default::default(),
             },
         )
     }
@@ -434,6 +534,7 @@ impl CodeBlock {
 #[derive(Default, Clone)]
 pub(crate) struct NodeContext {
     pub(super) excerpt_marks: super::ExcerptMarks,
+    pub(super) excerpt_locator: Option<super::excerpts::ExcerptLocator>,
     pub(super) link_handler: super::text_view::LinkHandler,
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: TextViewStyle,
@@ -471,10 +572,15 @@ pub(crate) enum Node {
         /// Only contains ListItem, others will be ignored
         children: Vec<Node>,
         ordered: bool,
+        /// First ordinal from Markdown or static HTML; zero is valid.
+        start: u32,
     },
     ListItem {
         children: Vec<Node>,
         spread: bool,
+        /// HTML value on parsing, then the resolved ordinal from its own list.
+        /// Markdown items use their list's start/index instead.
+        ordinal: Option<i128>,
         /// Whether the list item is checked, if None, it's not a checkbox
         checked: Option<bool>,
     },
@@ -494,6 +600,21 @@ pub(crate) enum Node {
 }
 
 impl Node {
+    /// Attach the request only to the first matching run. Clearing it also
+    /// removes old locators from retained parse trees after a jump completes.
+    pub(super) fn locate_excerpt(&self, locator: Option<&super::excerpts::ExcerptLocator>) {
+        let mut runs = Vec::new();
+        self.excerpt_runs(&mut runs);
+        let texts: Vec<&str> = runs.iter().map(|(_, text)| text.as_str()).collect();
+        let found = locator
+            .and_then(|request| super::ExcerptMarks::new([request.passage.as_ref()]).first(&texts));
+        for (index, (state, _)) in runs.into_iter().enumerate() {
+            state.lock().unwrap().excerpt_locator = found
+                .filter(|(run, _)| *run == index)
+                .and_then(|(_, byte)| locator.map(|locator| (byte, locator.clone())));
+        }
+    }
+
     pub(super) fn mark_excerpts(&self, marks: &super::ExcerptMarks) {
         let mut runs = Vec::new();
         self.excerpt_runs(&mut runs);
@@ -506,6 +627,14 @@ impl Node {
 
     fn excerpt_runs(&self, runs: &mut Vec<(Arc<Mutex<InlineState>>, String)>) {
         let mut paragraph = |p: &Paragraph| {
+            if p.has_math() {
+                runs.extend(
+                    p.flow()
+                        .iter()
+                        .map(|run| (run.state.clone(), run.text.to_string())),
+                );
+                return;
+            }
             let mut text = String::new();
             for child in &p.children {
                 text.push_str(&child.text);
@@ -638,12 +767,59 @@ impl Node {
 }
 
 impl Paragraph {
-    fn render(
+    pub(super) fn render(
         &self,
         node_cx: &NodeContext,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut App,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        if self.has_math() {
+            let mut elements = Vec::new();
+            let mut text_runs = Vec::new();
+            for run in self.flow().iter() {
+                if run.image.is_some()
+                    || run.formula.as_ref().is_some_and(|formula| formula.display)
+                {
+                    if !text_runs.is_empty() {
+                        elements.push(
+                            super::math::MathFlow::new(
+                                Arc::new(std::mem::take(&mut text_runs)),
+                                node_cx,
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                    if let Some(image) = &run.image {
+                        let mut image_paragraph = Self::default();
+                        image_paragraph.push_image(image.clone());
+                        elements.push(image_paragraph.render(node_cx, window, cx));
+                    } else {
+                        elements.push(
+                            super::math::MathFlow::new(Arc::new(vec![run.clone()]), node_cx)
+                                .into_any_element(),
+                        );
+                    }
+                } else {
+                    text_runs.push(run.clone());
+                }
+            }
+            if !text_runs.is_empty() {
+                elements.push(
+                    super::math::MathFlow::new(Arc::new(text_runs), node_cx).into_any_element(),
+                );
+            }
+            return div()
+                .id(self.span.unwrap_or_default())
+                .children(elements.into_iter().enumerate().map(|(i, element)| {
+                    div()
+                        .id(i)
+                        .w_full()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .child(element)
+                }))
+                .into_any_element();
+        }
         let span = self.span;
         let children = &self.children;
 
@@ -677,25 +853,30 @@ impl Paragraph {
                         .into_any_element(),
                     );
                 }
+                let element = img(image.url.clone())
+                    .id(ix)
+                    .object_fit(ObjectFit::Fill)
+                    .when_some(image.link.clone(), |this, link| {
+                        let handler = node_cx.link_handler.clone();
+                        let title = image.title();
+                        this.cursor_pointer()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(title.clone()).build(window, cx)
+                            })
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                handler.open(&link.url, window, cx);
+                            })
+                    });
                 child_nodes.push(
-                    img(image.url.clone())
-                        .id(ix)
-                        .object_fit(ObjectFit::Contain)
-                        .max_w(relative(1.))
-                        .when_some(image.width, |this, width| this.w(width))
-                        .when_some(image.link.clone(), |this, link| {
-                            let handler = node_cx.link_handler.clone();
-                            let title = image.title();
-                            this.cursor_pointer()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(title.clone()).build(window, cx)
-                                })
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    handler.open(&link.url, window, cx);
-                                })
-                        })
-                        .into_any_element(),
+                    super::image::FlowImage::new(
+                        element,
+                        super::ExportImageSize {
+                            width: image.width,
+                            height: image.height,
+                        },
+                    )
+                    .into_any_element(),
                 );
 
                 text.clear();
@@ -766,7 +947,10 @@ impl Paragraph {
             );
         }
 
-        div().id(span.unwrap_or_default()).children(child_nodes)
+        div()
+            .id(span.unwrap_or_default())
+            .children(child_nodes)
+            .into_any_element()
     }
 }
 
@@ -860,12 +1044,16 @@ impl Node {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-            Node::List { children, ordered } => children
+            Node::List {
+                children,
+                ordered,
+                start,
+            } => children
                 .iter()
                 .enumerate()
                 .map(|(i, child)| {
                     let prefix = if *ordered {
-                        format!("{}. ", i + 1)
+                        list_item_prefix(child.list_ordinal(i, *start), true, 0)
                     } else {
                         "- ".to_string()
                     };
@@ -965,9 +1153,20 @@ impl Node {
 }
 
 impl Node {
+    fn list_ordinal(&self, index: usize, start: u32) -> i128 {
+        match self {
+            Self::ListItem {
+                ordinal: Some(ordinal),
+                ..
+            } => *ordinal,
+            _ => i128::from(start) + index as i128,
+        }
+    }
+
     fn render_list_item(
         item: &Node,
         ix: usize,
+        start: u32,
         options: NodeRenderOptions,
         node_cx: &NodeContext,
         window: &mut Window,
@@ -978,6 +1177,7 @@ impl Node {
                 children,
                 spread,
                 checked,
+                ..
             } => v_flex()
                 .id("li")
                 .when(*spread, |this| this.child(div()))
@@ -1020,7 +1220,7 @@ impl Node {
                                         .content_start()
                                         .when(!options.todo && checked.is_none(), |this| {
                                             this.child(list_item_prefix(
-                                                ix,
+                                                item.list_ordinal(ix, start),
                                                 options.ordered,
                                                 options.depth,
                                             ))
@@ -1080,6 +1280,11 @@ impl Node {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
+        if let Node::Table(table) = item {
+            if table.has_spans() {
+                return Self::render_spanned_table(table, node_cx, window, cx);
+            }
+        }
         const DEFAULT_LENGTH: usize = 5;
         const MAX_LENGTH: usize = 150;
         let col_lens = match item {
@@ -1156,7 +1361,9 @@ impl Node {
                                         .children({
                                             let mut cells = Vec::with_capacity(row.children.len());
                                             for (ix, cell) in row.children.iter().enumerate() {
-                                                let align = table.column_align(ix);
+                                                let align = cell
+                                                    .align
+                                                    .unwrap_or_else(|| table.column_align(ix));
                                                 let is_last_col = ix == row.children.len() - 1;
                                                 let len = col_lens
                                                     .get(ix)
@@ -1170,11 +1377,13 @@ impl Node {
                                                         .flex()
                                                         .when(
                                                             align == ColumnumnAlign::Center,
-                                                            |this| this.justify_center(),
+                                                            |this| {
+                                                                this.justify_center().text_center()
+                                                            },
                                                         )
                                                         .when(
                                                             align == ColumnumnAlign::Right,
-                                                            |this| this.justify_end(),
+                                                            |this| this.justify_end().text_right(),
                                                         )
                                                         .w(Length::Definite(relative(len as f32)))
                                                         .px_2()
@@ -1200,6 +1409,80 @@ impl Node {
                 .into_any_element(),
             _ => div().into_any_element(),
         }
+    }
+
+    fn render_spanned_table(
+        table: &Table,
+        node_cx: &NodeContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let grid = match table.grid() {
+            Ok(grid) if grid.columns > 0 => grid,
+            Ok(_) => return div().into_any_element(),
+            Err(error) => return div().child(error).into_any_element(),
+        };
+        let mut cells = Vec::new();
+        let mut occupied = vec![false; grid.rows * grid.columns];
+        for placed in grid.cells {
+            for row in placed.row..placed.row + placed.row_span {
+                occupied[row * grid.columns + placed.column
+                    ..row * grid.columns + placed.column + placed.col_span]
+                    .fill(true);
+            }
+            let cell = &table.children[placed.row].children[placed.cell];
+            let align = cell
+                .align
+                .unwrap_or_else(|| table.column_align(placed.column));
+            cells.push(
+                div()
+                    .id(("merged-cell", placed.row * grid.columns + placed.column))
+                    .col_start((placed.column + 1) as i16)
+                    .col_end((placed.column + placed.col_span + 1) as i16)
+                    .row_start((placed.row + 1) as i16)
+                    .row_end((placed.row + placed.row_span + 1) as i16)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .when(align == ColumnumnAlign::Center, |this| {
+                        this.justify_center().text_center()
+                    })
+                    .when(align == ColumnumnAlign::Right, |this| {
+                        this.justify_end().text_right()
+                    })
+                    .when(cell.header, |this| this.bg(cx.theme().secondary))
+                    .child(cell.children.render(node_cx, window, cx))
+                    .into_any_element(),
+            );
+        }
+        for (slot, used) in occupied.into_iter().enumerate() {
+            if !used {
+                cells.push(
+                    div()
+                        .col_start((slot % grid.columns + 1) as i16)
+                        .row_start((slot / grid.columns + 1) as i16)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .min_h(rems(1.5))
+                        .into_any_element(),
+                );
+            }
+        }
+        div()
+            .pb(node_cx.style.paragraph_gap)
+            .w_full()
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(grid.columns as u16)
+                    .w_full()
+                    .children(cells),
+            )
+            .into_any_element()
     }
 
     pub(super) fn render_root(
@@ -1320,7 +1603,11 @@ impl Node {
                         }),
                 )
                 .into_any_element(),
-            Node::List { children, ordered } => v_flex()
+            Node::List {
+                children,
+                ordered,
+                start,
+            } => v_flex()
                 .id(if *ordered { "ol" } else { "ul" })
                 .pb(mb)
                 .children({
@@ -1332,6 +1619,7 @@ impl Node {
                         items.push(Self::render_list_item(
                             item,
                             ix,
+                            *start,
                             NodeRenderOptions {
                                 ordered: *ordered,
                                 ..options
@@ -1365,4 +1653,73 @@ impl Node {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn excerpt_locations_follow_rendered_code_tables_and_first_occurrence() {
+    let style = TextViewStyle::default();
+    let root = super::format::markdown::parse("## 前言\n\nA **根** [表皮](https://example.org)\n\n```r\nmean(x)\n```\n\n| value |\n|---|\n| β |\n\nA 根 表皮", &style, &mut NodeContext::default(), &style.highlight_theme).unwrap();
+    let Node::Root { children } = &root else {
+        panic!("blocks");
+    };
+    let Node::Paragraph(paragraph) = &children[1] else {
+        panic!("paragraph");
+    };
+    let Node::CodeBlock(code) = &children[2] else {
+        panic!("code");
+    };
+    let Node::Table(table) = &children[3] else {
+        panic!("table");
+    };
+    let locator = crate::text::excerpts::ExcerptLocator::new("根表皮 mean(x) value β".into());
+    root.locate_excerpt(Some(&locator));
+    assert_eq!(
+        paragraph
+            .state
+            .lock()
+            .unwrap()
+            .excerpt_locator
+            .as_ref()
+            .map(|(byte, _)| *byte),
+        Some(2)
+    );
+    assert!(code.state.lock().unwrap().excerpt_locator.is_none());
+    root.locate_excerpt(Some(&crate::text::excerpts::ExcerptLocator::new(
+        "mean(x)".into(),
+    )));
+    assert!(paragraph.state.lock().unwrap().excerpt_locator.is_none());
+    assert_eq!(
+        code.state
+            .lock()
+            .unwrap()
+            .excerpt_locator
+            .as_ref()
+            .map(|(byte, _)| *byte),
+        Some(0)
+    );
+    root.locate_excerpt(Some(&crate::text::excerpts::ExcerptLocator::new(
+        "β".into(),
+    )));
+    assert_eq!(
+        table.children[1].children[0]
+            .children
+            .state
+            .lock()
+            .unwrap()
+            .excerpt_locator
+            .as_ref()
+            .map(|(byte, _)| *byte),
+        Some(0)
+    );
+    root.locate_excerpt(None);
+    assert!(
+        table.children[1].children[0]
+            .children
+            .state
+            .lock()
+            .unwrap()
+            .excerpt_locator
+            .is_none()
+    );
 }

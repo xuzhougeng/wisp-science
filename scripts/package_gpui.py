@@ -155,6 +155,12 @@ def stage(repo, binary, system, out):
             raise SystemExit(f"Missing bundled folder: {source}")
         shutil.copytree(source, resources / name, symlinks=True, ignore=IGNORED)
 
+    # These notices accompany the native renderer's embedded font/code assets.
+    # Older tags predate this directory and are also packaged by the main CI script.
+    notices = repo / "apps" / "gpui" / "third-party"
+    if notices.is_dir():
+        shutil.copytree(notices, resources / "third-party", ignore=IGNORED)
+
     if system == "macos":
         shutil.copy2(repo / "src-tauri" / "icons" / "icon.icns", resources / "icon.icns")
         with open(staged / "Contents" / "Info.plist", "wb") as file:

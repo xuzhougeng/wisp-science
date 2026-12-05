@@ -36,6 +36,8 @@ pub enum RemoteFileBody {
     },
     Pdf(Vec<u8>),
     Document(String),
+    RichDocument(Vec<wisp_dto::notebook_preview::Part>),
+    Workbook(wisp_dto::workbook_preview::Workbook),
     /// A picture, whole.
     Picture {
         content_type: String,
@@ -56,6 +58,8 @@ pub(crate) enum Plan {
     Picture(&'static str),
     Pdf,
     Document,
+    Notebook,
+    Html,
     /// Nothing: the picture is larger than this.
     TooLarge(u64),
     /// Its first megabyte, to see whether it is text.
@@ -75,6 +79,17 @@ pub(crate) fn plan(path: &str, listed_size: Option<u64>) -> Plan {
         Some(Plan::Picture(kind))
     } else if mime == "application/pdf" {
         Some(Plan::Pdf)
+    } else if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"))
+    {
+        Some(Plan::Notebook)
+    } else if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml"))
+    {
+        Some(Plan::Html)
     } else if wisp_tools::read::has_document_preview(path) {
         Some(Plan::Document)
     } else {
@@ -111,16 +126,20 @@ pub(crate) fn fetch(
     let (size, body) = match plan(path, listed_size) {
         Plan::NotShown => (listed_size, RemoteFileBody::NotShown),
         Plan::TooLarge(limit) => (listed_size, RemoteFileBody::TooLarge { limit }),
-        whole @ (Plan::Picture(_) | Plan::Pdf | Plan::Document) => {
+        whole @ (Plan::Picture(_) | Plan::Pdf | Plan::Document | Plan::Notebook | Plan::Html) => {
             let bytes = read_remote_file_whole(context, path, REMOTE_FILE_MAX_BYTES, runner)?;
             let size = bytes.len() as u64;
             let body = match whole {
                 Plan::Pdf => RemoteFileBody::Pdf(bytes),
-                Plan::Document => RemoteFileBody::Document(
-                    crate::Server::document_text(Path::new(path), &bytes)
-                        .map_err(|error| error.to_string())?
-                        .ok_or("Unsupported document format")?,
-                ),
+                Plan::Notebook => RemoteFileBody::Text {
+                    text: String::from_utf8(bytes).map_err(|_| "Notebook is not UTF-8 text")?,
+                    truncated: false,
+                },
+                Plan::Html => RemoteFileBody::Text {
+                    text: String::from_utf8(bytes).map_err(|_| "HTML page is not UTF-8 text")?,
+                    truncated: false,
+                },
+                Plan::Document => document_body(path, &bytes)?,
                 Plan::Picture(content_type) => RemoteFileBody::Picture {
                     content_type: content_type.to_owned(),
                     bytes,
@@ -149,6 +168,38 @@ pub(crate) fn fetch(
         body,
     })
 }
+
+fn document_body(path: &str, bytes: &[u8]) -> Result<RemoteFileBody, String> {
+    #[cfg(feature = "svg")]
+    if wisp_app::document_preview::is_supported(path) {
+        return wisp_app::document_preview::read(path, bytes)
+            .map(RemoteFileBody::RichDocument)
+            .map_err(|error| error.to_string());
+    }
+    #[cfg(feature = "svg")]
+    if wisp_app::workbook::is_workbook(path) {
+        return wisp_app::workbook::read(bytes)
+            .map(RemoteFileBody::Workbook)
+            .map_err(|error| error.to_string());
+    }
+    Ok(RemoteFileBody::Document(
+        crate::Server::document_text(Path::new(path), bytes)
+            .map_err(|error| error.to_string())?
+            .ok_or("Unsupported document format")?,
+    ))
+}
+
+#[cfg(all(test, feature = "svg"))]
+#[path = "../../../contracts/workbook-preview/v1/fixture.rs"]
+mod workbook_fixture;
+
+#[cfg(all(test, feature = "svg"))]
+#[path = "../../../contracts/workbook-preview/v1/ods_fixture.rs"]
+mod ods_fixture;
+
+#[cfg(all(test, feature = "svg"))]
+#[path = "../../../contracts/rich-document/v1/fixture.rs"]
+mod office_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -231,6 +282,334 @@ mod tests {
             );
         }
         assert_eq!(plan("/p/data.zip", None), Plan::NotShown);
+    }
+
+    #[test]
+    fn html_document_preview_fetches_full_pages_with_fake_ssh_and_rejects_large_or_invalid_files() {
+        assert_eq!(
+            REMOTE_FILE_MAX_BYTES,
+            wisp_dto::native_files::HTML_PREVIEW_MAX_BYTES
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        let source = format!("<p>{}</p>", "x".repeat(TEXT_HEAD as usize + 1));
+        let mut reply = b"WISP_REMOTE_FILE_V1\0".to_vec();
+        reply.extend_from_slice(source.as_bytes());
+        for path in [
+            "/data/report.HTML",
+            "/data/report.htm",
+            "/data/report.xhtml",
+        ] {
+            assert_eq!(plan(path, None), Plan::Html);
+            let mut runner = answering(&reply);
+            let file = fetch("gpu", &context, path, None, &mut runner).unwrap();
+            assert_eq!(
+                file.body,
+                RemoteFileBody::Text {
+                    text: source.clone(),
+                    truncated: false
+                }
+            );
+            assert_eq!(
+                runner.asked[0].args.last().unwrap(),
+                &remote_file_script(path, REMOTE_FILE_MAX_BYTES).unwrap()
+            );
+        }
+        let mut idle = Answers {
+            outputs: vec![],
+            asked: vec![],
+        };
+        assert!(matches!(
+            fetch(
+                "gpu",
+                &context,
+                "/data/large.html",
+                Some(REMOTE_FILE_MAX_BYTES + 1),
+                &mut idle
+            )
+            .unwrap()
+            .body,
+            RemoteFileBody::TooLarge { .. }
+        ));
+        assert!(idle.asked.is_empty());
+        let mut invalid = answering(b"WISP_REMOTE_FILE_V1\0\xff");
+        assert!(fetch("gpu", &context, "/data/bad.html", None, &mut invalid)
+            .unwrap_err()
+            .contains("UTF-8"));
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn workbook_preview_fetches_typed_sheets_without_real_ssh() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        let bytes = workbook_fixture::basic();
+        let mut reply = b"WISP_REMOTE_FILE_V1\0".to_vec();
+        reply.extend_from_slice(&bytes);
+        for path in ["/data/结果.xlsx", "/data/results.XLSM"] {
+            let mut runner = answering(&reply);
+            let file = fetch("gpu", &context, path, None, &mut runner).unwrap();
+            let RemoteFileBody::Workbook(book) = file.body else {
+                panic!("expected workbook")
+            };
+            assert_eq!(book.sheets.len(), 2);
+            assert_eq!(book.sheets[0].cell(0, 2).unwrap().text, "5");
+            assert_eq!(file.size, Some(bytes.len() as u64));
+            assert_eq!(
+                runner.asked[0].args.last().unwrap(),
+                &remote_file_script(path, REMOTE_FILE_MAX_BYTES).unwrap()
+            );
+        }
+        let mut idle = Answers {
+            outputs: vec![],
+            asked: vec![],
+        };
+        assert!(matches!(
+            fetch(
+                "gpu",
+                &context,
+                "/data/large.xlsx",
+                Some(REMOTE_FILE_MAX_BYTES + 1),
+                &mut idle
+            )
+            .unwrap()
+            .body,
+            RemoteFileBody::TooLarge { .. }
+        ));
+        assert!(idle.asked.is_empty());
+        let mut invalid = answering(b"WISP_REMOTE_FILE_V1\0not a workbook");
+        assert!(fetch("gpu", &context, "/data/bad.xlsx", None, &mut invalid).is_err());
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn workbook_formats_remote_preview_retains_saved_number_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        let mut reply = b"WISP_REMOTE_FILE_V1\0".to_vec();
+        reply.extend_from_slice(&workbook_fixture::formatted());
+        let mut runner = answering(&reply);
+        let file = fetch("gpu", &context, "/data/formatted.xlsx", None, &mut runner).unwrap();
+        let RemoteFileBody::Workbook(book) = file.body else {
+            panic!("expected workbook")
+        };
+        assert_eq!(book.sheets[0].cell(0, 0).unwrap().text, "12.50%");
+        assert_eq!(book.sheets[0].cell(0, 3).unwrap().text, "60:00:00");
+        assert_eq!(
+            book.sheets[0].cell(1, 0).unwrap().formula.as_deref(),
+            Some("A1*2")
+        );
+        assert_eq!(runner.asked.len(), 1);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn office_images_remote_preview_uses_only_the_opened_file_bytes() {
+        use wisp_dto::notebook_preview::Part;
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        for (path, bytes) in [
+            ("/data/paper.DOCX", office_fixture::docx()),
+            ("/data/talk.pptx", office_fixture::pptx()),
+            ("/data/paper.odt", office_fixture::odf(false)),
+            ("/data/talk.odp", office_fixture::odf(true)),
+            ("/data/paper.rtf", office_fixture::rtf()),
+            ("/data/paper.epub", office_fixture::epub()),
+        ] {
+            let mut reply = b"WISP_REMOTE_FILE_V1\0".to_vec();
+            reply.extend_from_slice(&bytes);
+            let mut runner = answering(&reply);
+            let file = fetch("gpu", &context, path, None, &mut runner).unwrap();
+            let RemoteFileBody::RichDocument(parts) = file.body else {
+                panic!("expected rich document");
+            };
+            assert!(
+                parts
+                    .iter()
+                    .any(|part| matches!(part,Part::Html{images,..} if images.len()==1)),
+                "{path}"
+            );
+            assert_eq!(
+                runner.asked.len(),
+                1,
+                "embedded figures must not open a second SSH resource"
+            );
+            assert_eq!(
+                runner.asked[0].args.last().unwrap(),
+                &remote_file_script(path, REMOTE_FILE_MAX_BYTES).unwrap()
+            );
+            let mut idle = Answers {
+                outputs: vec![],
+                asked: vec![],
+            };
+            assert!(matches!(
+                fetch(
+                    "gpu",
+                    &context,
+                    path,
+                    Some(REMOTE_FILE_MAX_BYTES + 1),
+                    &mut idle
+                )
+                .unwrap()
+                .body,
+                RemoteFileBody::TooLarge { .. }
+            ));
+            assert!(idle.asked.is_empty());
+        }
+        let mut broken = answering(b"WISP_REMOTE_FILE_V1\0bad document");
+        assert!(fetch("gpu", &context, "/data/bad.docx", None, &mut broken).is_err());
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn workbook_binary_preview_fetches_typed_data_without_real_ssh() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        for (path, bytes) in [
+            (
+                "/data/结果.XLS",
+                include_bytes!("../../../contracts/workbook-preview/v1/binary.xls").as_slice(),
+            ),
+            (
+                "/data/结果.XLSB",
+                include_bytes!("../../../contracts/workbook-preview/v1/binary.xlsb").as_slice(),
+            ),
+        ] {
+            let mut reply = b"WISP_REMOTE_FILE_V1\0".to_vec();
+            reply.extend_from_slice(bytes);
+            let mut runner = answering(&reply);
+            let file = fetch("gpu", &context, path, None, &mut runner).unwrap();
+            let RemoteFileBody::Workbook(book) = file.body else {
+                panic!("expected native workbook");
+            };
+            assert_eq!(book.sheets[0].name, "结果");
+            assert_eq!(
+                book.sheets[0].cell(3, 3).unwrap().formula.as_deref(),
+                Some("B4+1")
+            );
+            assert_eq!(book.sheets[0].cell(4, 1).unwrap().text, "12.5%");
+            assert_eq!(runner.asked.len(), 1);
+            assert_eq!(
+                runner.asked[0].args.last().unwrap(),
+                &remote_file_script(path, REMOTE_FILE_MAX_BYTES).unwrap()
+            );
+            let mut idle = Answers {
+                outputs: vec![],
+                asked: vec![],
+            };
+            assert!(matches!(
+                fetch(
+                    "gpu",
+                    &context,
+                    path,
+                    Some(REMOTE_FILE_MAX_BYTES + 1),
+                    &mut idle
+                )
+                .unwrap()
+                .body,
+                RemoteFileBody::TooLarge { .. }
+            ));
+            assert!(idle.asked.is_empty());
+            let mut broken = answering(b"WISP_REMOTE_FILE_V1\0bad workbook");
+            assert!(fetch("gpu", &context, path, None, &mut broken).is_err());
+        }
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn workbook_ods_preview_fetches_typed_sheets_without_real_ssh() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        let mut reply = b"WISP_REMOTE_FILE_V1\0".to_vec();
+        reply.extend_from_slice(&ods_fixture::basic());
+        let mut runner = answering(&reply);
+        let file = fetch("gpu", &context, "/data/分析.ODS", None, &mut runner).unwrap();
+        let RemoteFileBody::Workbook(book) = file.body else {
+            panic!("expected workbook")
+        };
+        assert_eq!(book.sheets.len(), 2);
+        assert_eq!(book.sheets[0].cell(0, 3).unwrap().text, "5.00");
+        assert_eq!(
+            book.sheets[0].cell(0, 3).unwrap().formula.as_deref(),
+            Some("of:=SUM([.B1:.C1])")
+        );
+        assert_eq!(runner.asked.len(), 1);
+        assert_eq!(
+            runner.asked[0].args.last().unwrap(),
+            &remote_file_script("/data/分析.ODS", REMOTE_FILE_MAX_BYTES).unwrap()
+        );
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn workbook_ods_styles_remote_preview_uses_only_the_opened_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        let mut reply = b"WISP_REMOTE_FILE_V1\0".to_vec();
+        reply.extend_from_slice(&ods_fixture::formatted());
+        let mut runner = answering(&reply);
+        let file = fetch("gpu", &context, "/data/formats.ods", None, &mut runner).unwrap();
+        let RemoteFileBody::Workbook(book) = file.body else {
+            panic!("expected workbook")
+        };
+        assert_eq!(book.sheets[0].cell(0, 0).unwrap().text, "12.50%");
+        assert_eq!(book.sheets[0].cell(0, 4).unwrap().text, "36:30:00");
+        assert_eq!(book.sheets[0].cell(0, 7).unwrap().text, "(2.50)");
+        assert_eq!(
+            book.sheets[0].cell(1, 0).unwrap().formula.as_deref(),
+            Some("of:=[.A1]*2")
+        );
+        assert_eq!(runner.asked.len(), 1);
+    }
+
+    #[test]
+    fn notebook_preview_fetches_a_whole_bounded_file_without_real_ssh() {
+        assert_eq!(
+            REMOTE_FILE_MAX_BYTES,
+            wisp_dto::notebook_preview::MAX_SOURCE_BYTES
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let context = host(&dir);
+        let path = "/data/QC.IPYNB";
+        assert_eq!(plan(path, None), Plan::Notebook);
+        let source=serde_json::json!({"cells":[{"cell_type":"markdown","source":"x".repeat(TEXT_HEAD as usize+1)}]}).to_string();
+        let mut bytes = b"WISP_REMOTE_FILE_V1\0".to_vec();
+        bytes.extend_from_slice(source.as_bytes());
+        let mut runner = answering(&bytes);
+        let file = fetch("gpu", &context, path, Some(1), &mut runner).unwrap();
+        assert_eq!(
+            file.body,
+            RemoteFileBody::Text {
+                text: source.clone(),
+                truncated: false
+            }
+        );
+        assert_eq!(file.size, Some(source.len() as u64));
+        assert_eq!(
+            runner.asked[0].args.last().unwrap(),
+            &remote_file_script(path, REMOTE_FILE_MAX_BYTES).unwrap()
+        );
+        let mut idle = Answers {
+            outputs: vec![],
+            asked: vec![],
+        };
+        assert!(matches!(
+            fetch(
+                "gpu",
+                &context,
+                path,
+                Some(REMOTE_FILE_MAX_BYTES + 1),
+                &mut idle
+            )
+            .unwrap()
+            .body,
+            RemoteFileBody::TooLarge { .. }
+        ));
+        assert!(idle.asked.is_empty());
+        let mut invalid = answering(b"WISP_REMOTE_FILE_V1\0\xff");
+        assert!(fetch("gpu", &context, path, None, &mut invalid)
+            .unwrap_err()
+            .contains("UTF-8"));
     }
 
     #[test]
@@ -330,8 +709,14 @@ mod tests {
             .stdout
             .extend_from_slice(b"\0{\\rtf1 Hello}");
         let result = fetch("gpu", &context, "/p/test.rtf", None, &mut document).unwrap();
+        #[cfg(not(feature = "svg"))]
         assert!(
             matches!(result.body, RemoteFileBody::Document(ref text) if text.contains("Hello"))
+        );
+        #[cfg(feature = "svg")]
+        assert!(
+            matches!(result.body, RemoteFileBody::RichDocument(ref parts)
+            if parts.iter().any(|part| matches!(part, wisp_dto::notebook_preview::Part::Html{text,..} if text.contains("Hello"))))
         );
         // The host refusing it (it grew since the listing) is an error.
         let mut refused = Answers {

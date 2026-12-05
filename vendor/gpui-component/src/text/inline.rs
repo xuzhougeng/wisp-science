@@ -31,6 +31,7 @@ pub(super) struct Inline {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct InlineState {
     pub(super) excerpt_ranges: Vec<Range<usize>>,
+    pub(super) excerpt_locator: Option<(usize, super::excerpts::ExcerptLocator)>,
     hovered_index: Option<usize>,
     /// The text that actually rendering, matched with selection.
     pub(super) text: SharedString,
@@ -298,6 +299,12 @@ impl Element for Inline {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
 
+        if let Some((byte, locator)) = &self.state.lock().unwrap().excerpt_locator {
+            if let Some(position) = self.styled_text.layout().position_for_index(*byte) {
+                locator.record(position);
+            }
+        }
+
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         hitbox
     }
@@ -390,7 +397,7 @@ impl Element for Inline {
 }
 
 /// Check if a `pos` is within a `bounds`, considering multi-line selections.
-fn point_in_text_selection(
+pub(super) fn point_in_text_selection(
     pos: Point<Pixels>,
     char_width: Pixels,
     bounds: &Bounds<Pixels>,

@@ -9,11 +9,13 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use wisp_store::Store;
 
 const ENABLED: &str = "pet_enabled";
@@ -41,6 +43,8 @@ pub struct PetLook {
     pub description: String,
     /// The sprite sheet, inside the folder.
     pub sheet: PathBuf,
+    /// Content identity, so native image caches notice an in-place replacement.
+    pub sheet_revision: [u8; 32],
     /// How many frames each row's animation has, by state name.
     pub frames: BTreeMap<String, u8>,
 }
@@ -168,8 +172,8 @@ fn frames(root: &Path) -> Result<BTreeMap<String, u8>> {
     Ok(counts)
 }
 
-/// Checks a pet folder and says what to draw from it. Only headers are
-/// read from the sheet; the window decodes it.
+/// Checks a pet folder and fingerprints its bounded sheet bytes. The window
+/// decodes the image; content identity also detects same-size replacements.
 pub(crate) fn load(directory: &Path) -> Result<PetLook> {
     ensure!(
         directory.is_absolute(),
@@ -214,7 +218,15 @@ pub(crate) fn load(directory: &Path) -> Result<PetLook> {
         fs::metadata(&sheet)?.len() <= MAX_SHEET_BYTES,
         "Pet spritesheet exceeds the 16 MB limit."
     );
-    let bytes = fs::read(&sheet).map_err(|e| anyhow!("Cannot read {}: {e}", sheet.display()))?;
+    let mut bytes = Vec::new();
+    fs::File::open(&sheet)?
+        .take(MAX_SHEET_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| anyhow!("Cannot read {}: {e}", sheet.display()))?;
+    ensure!(
+        bytes.len() as u64 <= MAX_SHEET_BYTES,
+        "Pet spritesheet exceeds the 16 MB limit."
+    );
     let Some(size) = webp_size(&bytes).or_else(|| png_size(&bytes)) else {
         bail!("Pet spritesheet must be a valid PNG or WebP image.");
     };
@@ -228,29 +240,31 @@ pub(crate) fn load(directory: &Path) -> Result<PetLook> {
         name: manifest.display_name.trim().to_owned(),
         description: manifest.description.trim().to_owned(),
         sheet,
+        sheet_revision: Sha256::digest(&bytes).into(),
         frames: frames(&root)?,
     })
 }
 
-pub(crate) async fn read(store: &Store) -> Pet {
-    let enabled = store.get_setting(ENABLED).await.ok().flatten().as_deref() == Some("true");
-    let directory = store
-        .get_setting(DIRECTORY)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let (look, problem) = match enabled.then(|| load(Path::new(&directory))) {
-        Some(Ok(look)) => (Some(look), None),
-        Some(Err(problem)) => (None, Some(problem.to_string())),
-        None => (None, None),
+pub(crate) async fn read(store: &Store) -> Result<Pet> {
+    // One snapshot avoids mixing an old switch with a newly saved folder.
+    let settings = store.get_global_settings(&[ENABLED, DIRECTORY]).await?;
+    let enabled = settings.get(ENABLED).is_some_and(|value| value == "true");
+    let directory = settings.get(DIRECTORY).cloned().unwrap_or_default();
+    let (look, problem) = if enabled {
+        let folder = directory.clone();
+        match tokio::task::spawn_blocking(move || load(Path::new(&folder))).await? {
+            Ok(look) => (Some(look), None),
+            Err(problem) => (None, Some(problem.to_string())),
+        }
+    } else {
+        (None, None)
     };
-    Pet {
+    Ok(Pet {
         enabled,
         directory,
         look,
         problem,
-    }
+    })
 }
 
 /// Keeps the choice. A pet is only turned on with a folder that passes
@@ -266,13 +280,16 @@ pub(crate) async fn save(store: &Store, enabled: bool, directory: &str) -> Resul
             !directory.is_empty(),
             "Choose a pet directory before enabling the pet."
         );
-        load(Path::new(directory))?;
+        let folder = directory.to_owned();
+        tokio::task::spawn_blocking(move || load(Path::new(&folder))).await??;
     }
     store
-        .set_setting(ENABLED, if enabled { "true" } else { "false" })
+        .set_global_settings(&[
+            (ENABLED, if enabled { "true" } else { "false" }),
+            (DIRECTORY, directory),
+        ])
         .await?;
-    store.set_setting(DIRECTORY, directory).await?;
-    Ok(read(store).await)
+    read(store).await
 }
 
 #[cfg(test)]
@@ -353,7 +370,7 @@ mod tests {
     async fn a_pet_is_only_turned_on_with_a_folder_that_holds_one() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
-        assert_eq!(read(&store).await, Pet::default());
+        assert_eq!(read(&store).await.unwrap(), Pet::default());
 
         let folder = temp.path().join("mochi");
         fs::create_dir(&folder).unwrap();
@@ -369,7 +386,7 @@ mod tests {
         assert!(save(&store, true, &typed).await.is_err());
         assert!(save(&store, true, "").await.is_err());
         assert!(save(&store, false, "relative").await.is_err());
-        assert_eq!(read(&store).await, off);
+        assert_eq!(read(&store).await.unwrap(), off);
 
         write_pet(&folder, "sheet.png", (SHEET_WIDTH, SHEET_HEIGHT));
         let on = save(&store, true, &typed).await.unwrap();
@@ -379,8 +396,107 @@ mod tests {
         );
         // A folder that goes bad later is reported, not drawn.
         fs::remove_file(folder.join("pet.json")).unwrap();
-        let broken = read(&store).await;
+        let broken = read(&store).await.unwrap();
         assert!(broken.enabled && broken.look.is_none() && broken.problem.is_some());
+    }
+
+    #[tokio::test]
+    async fn pet_refresh_detects_in_place_images_metadata_and_recovery() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("wisp.sqlite"))
+            .await
+            .unwrap();
+        write_pet(folder.path(), "sheet.png", (SHEET_WIDTH, SHEET_HEIGHT));
+        let directory = folder.path().to_string_lossy().to_string();
+        let initial = save(&store, true, &directory).await.unwrap();
+        assert_eq!(read(&store).await.unwrap(), initial);
+        let mut bytes = png_header(SHEET_WIDTH, SHEET_HEIGHT);
+        // Equal file length and dimensions, but different image content.
+        bytes[9] = 1;
+        fs::write(folder.path().join("sheet.png"), bytes).unwrap();
+        let replaced = read(&store).await.unwrap();
+        let old = initial.look.unwrap();
+        let new = replaced.look.as_ref().unwrap();
+        assert_eq!(old.sheet, new.sheet);
+        assert_ne!(old.sheet_revision, new.sheet_revision);
+        let manifest = folder.path().join("pet.json");
+        let text = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace(" Mochi ", "Updated");
+        fs::write(&manifest, &text).unwrap();
+        fs::write(folder.path().join("validation.json"),
+            r#"{"ok":true,"columns":8,"rows":11,"width":1536,"height":2288,"cells":[{"state":"idle","column":1,"used":true}]}"#).unwrap();
+        let updated = read(&store).await.unwrap().look.unwrap();
+        assert_eq!(updated.name, "Updated");
+        assert_eq!(updated.frames["idle"], 2);
+        assert_eq!(updated.sheet_revision, new.sheet_revision);
+        fs::remove_file(&manifest).unwrap();
+        let broken = read(&store).await.unwrap();
+        assert!(broken.enabled && broken.look.is_none() && broken.problem.is_some());
+        fs::write(&manifest, text).unwrap();
+        assert_eq!(read(&store).await.unwrap().look, Some(updated));
+        store
+            .set_global_settings(&[(ENABLED, "false"), (DIRECTORY, "")])
+            .await
+            .unwrap();
+        assert_eq!(read(&store).await.unwrap(), Pet::default());
+    }
+
+    #[tokio::test]
+    async fn pet_setting_poll_reads_atomic_pairs_during_concurrent_saves() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
+        store
+            .set_global_settings(&[
+                (ENABLED, "true"),
+                (DIRECTORY, "first"),
+                ("unrelated", "keep"),
+            ])
+            .await
+            .unwrap();
+        assert!(store.get_global_settings(&[]).await.unwrap().is_empty());
+        let writer = async {
+            for index in 0..80 {
+                let pair = if index % 2 == 0 {
+                    [(ENABLED, "false"), (DIRECTORY, "second")]
+                } else {
+                    [(ENABLED, "true"), (DIRECTORY, "first")]
+                };
+                store.set_global_settings(&pair).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        };
+        let reader = async {
+            for _ in 0..80 {
+                let pair = store
+                    .get_global_settings(&[ENABLED, DIRECTORY, "missing"])
+                    .await
+                    .unwrap();
+                assert_eq!(pair.len(), 2);
+                assert!(matches!(
+                    (pair[ENABLED].as_str(), pair[DIRECTORY].as_str()),
+                    ("true", "first") | ("false", "second")
+                ));
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::join!(writer, reader);
+    }
+
+    #[test]
+    fn pet_refresh_rejects_oversized_sheets_before_loading_them() {
+        let folder = tempfile::tempdir().unwrap();
+        write_pet(folder.path(), "sheet.png", (SHEET_WIDTH, SHEET_HEIGHT));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(folder.path().join("sheet.png"))
+            .unwrap()
+            .set_len(MAX_SHEET_BYTES + 1)
+            .unwrap();
+        assert!(load(folder.path())
+            .unwrap_err()
+            .to_string()
+            .contains("16 MB"));
     }
 
     #[test]

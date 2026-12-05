@@ -35,8 +35,10 @@ impl Workspace {
         self.notice = None;
         self.share_keywords
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.share_width
+            .update(cx, |input, cx| input.set_value("", window, cx));
         let selection = self.state.selection();
-        let reply = self.backend.share_rows(project, session.clone());
+        let reply = self.backend.share_rows(project.clone(), session.clone());
         cx.spawn_in(window, async move |this, cx| {
             let rows = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
@@ -51,6 +53,7 @@ impl Workspace {
                     Ok(rows) => {
                         this.sharing = Some(Sharing {
                             dialog_id: uuid::Uuid::new_v4(),
+                            project,
                             title,
                             choice: ShareChoice::new(rows),
                             saving: false,
@@ -84,8 +87,12 @@ impl Workspace {
         let title = redact_text(&sharing.title, &keywords);
         let choice = sharing.choice.clone();
         let dark = cx.theme().mode.is_dark();
+        let width = share::ImageWidth::parse(&self.share_width.read(cx).value());
         sharing.saving = true;
         let dialog_id = sharing.dialog_id;
+        let project = sharing.project.clone();
+        let backend = self.backend.clone();
+        let rows = choice.chosen(&keywords);
         self.error = None;
         let folder = dirs::document_dir()
             .or_else(dirs::home_dir)
@@ -100,9 +107,10 @@ impl Workspace {
                 else {
                     return Ok(None);
                 };
+                let prepared = receive(backend.prepare_share_content(project, rows)).await?;
                 cx.background_executor()
                     .spawn(async move {
-                        let bytes = format.encode(&title, &choice.chosen(&keywords), dark)?;
+                        let bytes = format.encode_prepared(&title, &prepared, dark, width)?;
                         std::fs::write(&path, bytes).map_err(|error| {
                             crate::i18n::fill(
                                 tr("Could not save {}: {}"),
@@ -254,6 +262,11 @@ impl Workspace {
                     }),
                 ),
             )
+            .when(sharing.format != Format::Html, |card| {
+                card.child(
+                    gpui_component::input::Input::new(&self.share_width).disabled(sharing.saving),
+                )
+            })
             .child(gpui_component::input::Input::new(&self.share_keywords))
             .child(list);
         if nothing {

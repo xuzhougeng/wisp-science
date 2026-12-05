@@ -4,7 +4,7 @@
 use crate::i18n::{fill, tr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Selectable, Sizable, StyledExt,
@@ -31,6 +31,107 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
+}
+
+pub(super) enum OutputPreview {
+    Image(std::sync::Arc<Image>),
+    Table(Vec<Vec<String>>),
+    Text(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutputPreview;
+
+    fn text(value: &str) -> wisp_dto::FileContent {
+        wisp_dto::FileContent {
+            path: "artifact-version:v1".into(),
+            mime: "text/plain".into(),
+            text: Some(value.into()),
+            base64: None,
+            truncated: false,
+            total_bytes: None,
+        }
+    }
+
+    #[test]
+    fn journey_output_cards_keep_csv_quoting_and_bound_rows_and_columns() {
+        let csv = format!(
+            "gene,description,count,unit,extra\nBRCA1,\"a,b\",7,reads,hidden\n{}",
+            "X,value,1,reads,hidden\n".repeat(15)
+        );
+        let OutputPreview::Table(rows) = OutputPreview::read("counts.csv", text(&csv)).unwrap()
+        else {
+            panic!("expected table");
+        };
+        assert_eq!(rows.len(), 7);
+        assert!(rows.iter().all(|row| row.len() == 4));
+        assert_eq!(rows[1], ["BRCA1", "a,b", "7", "reads"]);
+        let OutputPreview::Table(rows) =
+            OutputPreview::read("counts.TSV", text("gene\tcount\n基因\t8")).unwrap()
+        else {
+            panic!("expected TSV");
+        };
+        assert_eq!(rows[1], ["基因", "8"]);
+    }
+
+    #[test]
+    fn journey_output_text_is_inert_bounded_and_invalid_images_are_reported() {
+        let source = format!(
+            "<script>not executed</script>\n{}",
+            format!("{}\n", "🧬".repeat(180)).repeat(20)
+        );
+        let OutputPreview::Text(shown) = OutputPreview::read("method.md", text(&source)).unwrap()
+        else {
+            panic!("expected text");
+        };
+        assert!(shown.starts_with("<script>not executed</script>"));
+        assert_eq!(shown.lines().count(), 7);
+        assert!(shown.lines().all(|line| line.chars().count() <= 100));
+        assert!(shown.ends_with('…'));
+        let mut image = text("");
+        image.mime = "image/png".into();
+        image.base64 = Some("invalid base64 !!!".into());
+        assert!(OutputPreview::read("figure.png", image).is_err());
+    }
+}
+
+impl OutputPreview {
+    fn read(title: &str, content: wisp_dto::FileContent) -> Result<Self, String> {
+        use base64::Engine;
+        if let Some(encoded) = content.base64 {
+            let format = super::favorites_view::image_format(Some(&content.mime))
+                .ok_or_else(|| tr("This kind of picture cannot be shown here.").to_owned())?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|e| e.to_string())?;
+            return Ok(Self::Image(std::sync::Arc::new(Image::from_bytes(
+                format, bytes,
+            ))));
+        }
+        let text = content.text.unwrap_or_default();
+        if let Some(table) = crate::files::table(title, &text) {
+            return Ok(Self::Table(
+                std::iter::once(table.header)
+                    .chain(table.rows)
+                    .take(7)
+                    .map(|row| {
+                        row.into_iter()
+                            .take(4)
+                            .map(|cell| journey::shorten(&cell, 48))
+                            .collect()
+                    })
+                    .collect(),
+            ));
+        }
+        Ok(Self::Text(
+            text.lines()
+                .take(7)
+                .map(|line| journey::shorten(line, 100))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ))
+    }
 }
 
 impl Workspace {
@@ -61,43 +162,57 @@ impl Workspace {
     /// Reads `month` of the open project's history. Only the answer to the
     /// latest request is shown.
     fn show_month(&mut self, month: Month, window: &mut Window, cx: &mut Context<Self>) {
+        self.journey_browse = Default::default();
+        self.read_journey(month, window, cx);
+    }
+
+    fn read_journey(&mut self, month: Month, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.state.project.clone() else {
             return;
         };
         self.journey_month = Some(month);
         self.journey = None;
+        self.error = None;
+        self.journey_previews.clear();
         self.journey_request += 1;
         let request = self.journey_request;
-        let (from, until) = month.range(&Local);
-        let reply = self.backend.journey(project, from, until);
+        let (from, until) = self.journey_browse.range(month, &Local);
+        let reply = self.backend.journey(project.clone(), from, until);
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
-                if this.journey_request != request {
+                if !this.journey_response_current(&project, request) {
                     return;
                 }
                 match result {
                     Ok(journey) => {
+                        if this.journey_browse.day.is_none() {
+                            this.journey_browse.mark_month(&journey, month, &Local);
+                        }
                         // As in the WebView, the month's first output is
                         // traced unless one that is still there already is.
-                        let kept = this.journey_output.as_ref().is_some_and(|output| {
-                            journey.entries.iter().any(|entry| entry.id == output.id)
-                        });
-                        let first = journey
-                            .entries
-                            .iter()
-                            .find(|entry| entry.kind == "artifact")
+                        let chosen = this
+                            .journey_output
+                            .as_ref()
+                            .and_then(|output| {
+                                journey.entries.iter().find(|entry| entry.id == output.id)
+                            })
+                            .or_else(|| {
+                                journey
+                                    .entries
+                                    .iter()
+                                    .find(|entry| entry.kind == "artifact")
+                            })
                             .cloned();
                         this.journey = Some(journey);
-                        if !kept {
-                            match first {
-                                Some(entry) => this.trace_output(entry, cx),
-                                None => {
-                                    this.journey_output = None;
-                                    this.journey_source = None;
-                                }
+                        match chosen {
+                            Some(entry) => this.trace_output(entry, cx),
+                            None => {
+                                this.journey_output = None;
+                                this.journey_source = None;
                             }
                         }
+                        this.load_journey_preview(cx);
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -111,6 +226,9 @@ impl Workspace {
     /// Drops what the page read besides the month: the graph, the traced
     /// output and the run record, and closes what showed them.
     pub(super) fn forget_journey_extras(&mut self) {
+        self.journey_request += 1;
+        self.journey_previews.clear();
+        self.journey_browse = Default::default();
         self.journey_graph = None;
         self.journey_edge = None;
         self.journey_output = None;
@@ -118,6 +236,58 @@ impl Workspace {
         self.journey_run = None;
         self.layers.close(Layer::JourneyEdge);
         self.layers.close(Layer::JourneyRun);
+    }
+
+    fn journey_response_current(&self, project: &str, request: u64) -> bool {
+        self.layers.contains(Layer::Journey)
+            && self.state.project.as_deref() == Some(project)
+            && self.journey_request == request
+    }
+
+    /// At most one card read is in flight for this history request. New
+    /// searches or output limits change the next card, not the whole month.
+    pub(super) fn load_journey_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.layers.contains(Layer::Journey)
+            || self.journey_graph_shown
+            || self.journey_previews.values().any(Option::is_none)
+        {
+            return;
+        }
+        let (Some(project), Some(history)) = (self.state.project.clone(), &self.journey) else {
+            return;
+        };
+        let days = journey::days(history, &self.journey_search.read(cx).value(), &Local);
+        let next = days
+            .iter()
+            .flat_map(|day| self.journey_browse.visible(day))
+            .map(|(_, entry)| *entry)
+            .find(|entry| {
+                journey::has_preview(entry) && !self.journey_previews.contains_key(&entry.source_id)
+            })
+            .cloned();
+        let Some(entry) = next else {
+            return;
+        };
+        let version = entry.source_id.clone();
+        let request = self.journey_request;
+        self.journey_previews.insert(version.clone(), None);
+        let reply = self
+            .backend
+            .journey_thumbnail(project.clone(), version.clone());
+        cx.spawn(async move |this, cx| {
+            let result = receive(reply)
+                .await
+                .and_then(|content| OutputPreview::read(&entry.title, content));
+            let _ = this.update(cx, |this, cx| {
+                if !this.journey_response_current(&project, request) {
+                    return;
+                }
+                this.journey_previews.insert(version, Some(result));
+                this.load_journey_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Shows the days, or the project's research graph read afresh.
@@ -132,6 +302,7 @@ impl Workspace {
         self.layers.close(Layer::JourneyEdge);
         cx.notify();
         if !shown {
+            self.load_journey_preview(cx);
             return;
         }
         let Some(project) = self.state.project.clone() else {
@@ -162,23 +333,33 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows where an output of the month came from, beside the days.
+    /// Shows a record in place, loading lineage only for artifacts.
     fn trace_output(&mut self, entry: wisp_dto::ResearchJourneyEntry, cx: &mut Context<Self>) {
         let Some(project) = self.state.project.clone() else {
             return;
         };
         let version = entry.source_id.clone();
+        let artifact = entry.kind == "artifact";
+        let id = entry.id.clone();
+        let request = self.journey_request;
         self.journey_output = Some(entry);
         self.journey_source = None;
-        let reply = self.backend.journey_source(project, version.clone());
+        cx.notify();
+        if !artifact {
+            return;
+        }
+        let reply = self
+            .backend
+            .journey_source(project.clone(), version.clone());
         cx.spawn(async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
                 // Only the answer for the output still chosen is shown.
-                if this
-                    .journey_output
-                    .as_ref()
-                    .is_some_and(|output| output.source_id == version)
+                if this.journey_response_current(&project, request)
+                    && this
+                        .journey_output
+                        .as_ref()
+                        .is_some_and(|output| output.id == id && output.source_id == version)
                 {
                     this.journey_source = Some(result);
                     cx.notify();
@@ -429,7 +610,7 @@ impl Workspace {
 
     fn reload_journey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(month) = self.journey_month {
-            self.show_month(month, window, cx);
+            self.read_journey(month, window, cx);
         }
     }
 
@@ -516,11 +697,18 @@ impl Workspace {
         for field in &self.journal_fields {
             field.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        let date = self
+            .journey_browse
+            .day
+            .unwrap_or_else(|| Local::now().date_naive());
+        self.journal_fields[2].update(cx, |input, cx| {
+            input.set_value(date.to_string(), window, cx)
+        });
         self.journal_fields[0].update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
-    /// Saves the record as of now and shows the month it is in.
+    /// Saves the record on its chosen local day and shows its month.
     fn save_journal_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.layers.contains(Layer::JournalForm) {
             return;
@@ -529,9 +717,17 @@ impl Workspace {
             return;
         };
         let text = |index: usize| self.journal_fields[index].read(cx).value().to_string();
-        let at = now();
+        let at = match journey::journal_date(&text(2), &Local) {
+            Ok(at) => at,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        let request = self.journey_request;
         let reply = self.backend.add_journal_entry(
-            project,
+            project.clone(),
             ResearchJournalInput {
                 title: text(0),
                 body: text(1),
@@ -543,6 +739,11 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.journey_response_current(&project, request)
+                    || !this.layers.contains(Layer::JournalForm)
+                {
+                    return;
+                }
                 match result {
                     Ok(_) => {
                         this.layers.close(Layer::JournalForm);
@@ -582,10 +783,16 @@ impl Workspace {
             .border_color(cx.theme().border)
             .child(div().text_sm().child(tr("Add a record")))
             .child(div().text_xs().text_color(muted).child(tr(
-                "Something you want the project to remember as of now. The model does not \
-                 write these; you do.",
+                "Record what happened on a date you choose. These notes are written by you.",
             )))
             .child(kinds)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("Date (YYYY-MM-DD)")),
+            )
+            .child(super::surfaces::input(&self.journal_fields[2], cx).small())
             .child(
                 div()
                     .text_xs()
@@ -627,6 +834,135 @@ impl Workspace {
                             })),
                     ),
             )
+    }
+
+    fn journey_calendar(&self, month: Month, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
+        let hover = cx.theme().list_hover;
+        let today = Local::now().date_naive();
+        let mut grid = div().v_flex().gap_0p5().px_1().py_2();
+        grid = grid.child(
+            div()
+                .h_flex()
+                .gap_0p5()
+                .children(crate::calendar::WEEKDAYS.map(|day| {
+                    div()
+                        .w(px(32.))
+                        .text_xs()
+                        .text_center()
+                        .text_color(muted)
+                        .child(tr(day))
+                })),
+        );
+        for week in crate::calendar::weeks(month) {
+            let mut row = div().h_flex().gap_0p5();
+            for day in week {
+                let Some(day) = day else {
+                    row = row.child(div().w(px(32.)));
+                    continue;
+                };
+                let date = NaiveDate::from_ymd_opt(month.year, month.month, day).unwrap();
+                let chosen = self.journey_browse.day == Some(date);
+                let marked = self.journey_browse.marks[day as usize] > 0;
+                row = row.child(
+                    div()
+                        .id(("journey-calendar-day", day as usize))
+                        .w(px(32.))
+                        .h(px(34.))
+                        .v_flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if chosen || date == today {
+                            accent
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(chosen, |cell| cell.bg(accent.opacity(0.12)))
+                        .hover(move |style| style.bg(hover))
+                        .cursor_pointer()
+                        .child(div().text_xs().child(day.to_string()))
+                        .child(div().size(px(3.)).rounded_full().bg(if marked {
+                            accent
+                        } else {
+                            gpui::transparent_black()
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.journey_browse.day = Some(date);
+                            this.journey = None;
+                            this.journey_search
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            this.reload_journey(window, cx);
+                        })),
+                );
+            }
+            grid = grid.child(row);
+        }
+        if self.journey_browse.day.is_some() {
+            grid = grid.child(
+                Button::new("journey-full-month")
+                    .label(tr("Show full month"))
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_month(month, window, cx);
+                    })),
+            );
+        }
+        grid.child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .pt_1()
+                .child(tr("Dates follow this computer's time zone.")),
+        )
+    }
+
+    fn journey_preview_card(&self, entry: &wisp_dto::ResearchJourneyEntry, cx: &App) -> Div {
+        let body = div().max_h(px(170.)).overflow_hidden().py_2();
+        match self
+            .journey_previews
+            .get(&entry.source_id)
+            .and_then(Option::as_ref)
+        {
+            Some(Ok(OutputPreview::Image(picture))) => body.child(
+                img(picture.clone())
+                    .w_full()
+                    .h(px(150.))
+                    .object_fit(ObjectFit::Contain),
+            ),
+            Some(Ok(OutputPreview::Table(rows))) => {
+                body.v_flex().children(rows.iter().map(|row| {
+                    div()
+                        .h_flex()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .children(row.iter().map(|cell| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_1()
+                                .text_xs()
+                                .truncate()
+                                .child(cell.clone())
+                        }))
+                }))
+            }
+            Some(Ok(OutputPreview::Text(text))) => body.text_xs().child(text.clone()),
+            Some(Err(error)) => body
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(fill(
+                    tr("Preview unavailable: {}"),
+                    &[&crate::i18n::host(error)],
+                )),
+            None => body
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("Loading…")),
+        }
     }
 
     pub(super) fn render_journey(&self, cx: &mut Context<Self>) -> Div {
@@ -791,7 +1127,8 @@ impl Workspace {
                             cx.listener(|this, _, window, cx| this.open_journal_form(window, cx)),
                         ),
                 ),
-            );
+            )
+            .when(!self.journey_graph_shown, |side| side.child(self.journey_calendar(month, cx)));
 
         if self.journey_graph_shown {
             return div()
@@ -841,12 +1178,16 @@ impl Workspace {
         let filter = self.journey_search.read(cx).value().to_string();
         let days = journey::days(history, &filter, &Local);
         let shown = days.iter().map(|day| day.entries.len()).sum();
-        body = body.child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(journey::summary(history, shown)),
-        );
+        if let Some(date) = self.journey_browse.day {
+            body = body.child(surfaces::title(date.to_string()));
+        }
+        body = body.child(div().text_xs().text_color(muted).child(
+            if self.journey_browse.day.is_some() && history.entries.is_empty() {
+                tr("Nothing is recorded for this day.").to_owned()
+            } else {
+                journey::summary(history, shown)
+            },
+        ));
         for (day_index, day) in days.iter().enumerate() {
             let recap = journey::recap_for(history, day.date, &Local);
             let (from, until) = journey::day_range(day.date, &Local);
@@ -886,7 +1227,9 @@ impl Workspace {
             // Its records: when, the kind's icon (no word), what happened
             // and the first line of what it says, its state as a stamp.
             let mut rows = Vec::new();
-            for (entry_index, (time, entry)) in day.entries.iter().enumerate() {
+            for (entry_index, (time, entry)) in
+                self.journey_browse.visible(day).into_iter().enumerate()
+            {
                 let mut row = surfaces::record_row(
                     ("journey-entry", day_index * 10_000 + entry_index),
                     crate::present::title_line(&entry.title),
@@ -903,9 +1246,25 @@ impl Workspace {
                         None => row.suffix(status),
                     };
                 }
-                // An output is traced beside the days, as in the WebView;
-                // another record that came from a conversation opens it.
-                if entry.kind == "artifact" {
+                if journey::has_preview(entry) {
+                    let output = (*entry).clone();
+                    row = row.below(Some(
+                        div()
+                            .id(SharedString::from(format!(
+                                "journey-preview-{}",
+                                entry.source_id
+                            )))
+                            .cursor_pointer()
+                            .child(self.journey_preview_card(entry, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.trace_output(output.clone(), cx)
+                            }))
+                            .into_any_element(),
+                    ));
+                }
+                // A conversation remains a direct link; all other records
+                // can be read without losing the current day or filter.
+                if entry.kind != "session" {
                     let traced = (*entry).clone();
                     let chosen = self
                         .journey_output
@@ -935,6 +1294,25 @@ impl Workspace {
             if !rows.is_empty() {
                 group = group.child(surfaces::record_group(rows, cx));
             }
+            let output_count = day
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.kind == "artifact")
+                .count();
+            if output_count > self.journey_browse.limit(day.date) {
+                let date = day.date;
+                group = group.child(
+                    Button::new(("journey-more-outputs", day_index))
+                        .label(tr("Show more outputs"))
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.journey_browse.more(date);
+                            this.load_journey_preview(cx);
+                            cx.notify();
+                        })),
+                );
+            }
             body = body.child(group);
         }
         div()
@@ -962,13 +1340,84 @@ impl Workspace {
             .pb_3()
             .gap_2()
             .overflow_y_scroll();
-        let header = surfaces::panel_header(tr("Source details"), None, cx);
+        let header = surfaces::panel_header(
+            if self
+                .journey_output
+                .as_ref()
+                .is_some_and(|entry| entry.kind != "artifact")
+            {
+                tr("Record details")
+            } else {
+                tr("Source details")
+            },
+            None,
+            cx,
+        );
         let Some(output) = &self.journey_output else {
             return frame.child(header).child(surfaces::panel_empty(
-                tr("Choose an output to trace where it came from."),
+                tr("Choose an output or a record to see its details."),
                 cx,
             ));
         };
+        if output.kind != "artifact" {
+            panel = panel
+                .child(div().text_sm().child(output.title.clone()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(journey::record_stamp(output, &Local)),
+                )
+                .child(div().text_sm().child(output.summary.clone()));
+            if let Some(added) = journey::added_later(output, &Local) {
+                panel = panel.child(div().text_xs().text_color(muted).child(added));
+            }
+            panel = panel.child(div().text_xs().text_color(muted).child(if output.manual {
+                tr("This entry was added by the researcher.")
+            } else {
+                tr("Related evidence is available in Relationships.")
+            }));
+            if output.kind == "run" {
+                let run = output.source_id.clone();
+                panel = panel.child(
+                    Button::new("journey-record-run")
+                        .icon(glyph("terminal"))
+                        .label(tr("View run record"))
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_journey_run(run.clone(), cx)
+                        })),
+                );
+            }
+            if let Some(frame) = output.frame_id.clone() {
+                if output.kind == "archive" {
+                    let frame = frame.clone();
+                    panel = panel.child(
+                        Button::new("journey-record-archive")
+                            .icon(glyph("archive"))
+                            .label(tr("View the archive"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_journey_conversation(frame.clone(), window, cx);
+                                this.open_frozen_research_archive(window, cx);
+                            })),
+                    );
+                }
+                panel = panel.child(
+                    Button::new("journey-record-conversation")
+                        .icon(glyph("chat"))
+                        .label(tr("Open the conversation"))
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_journey_conversation(frame.clone(), window, cx);
+                        })),
+                );
+            }
+            return frame.child(header).child(panel);
+        }
         let heading = |text: &'static str, glyph_name: &str| {
             surfaces::panel_section(text, cx)
                 .h_flex()

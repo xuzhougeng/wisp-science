@@ -16,6 +16,24 @@ use wisp_store::{ContextEpochRecord, OpenContextEpoch};
 
 use crate::{runtime, Server};
 
+pub(crate) const IDLE_HOURS: &str = "semantic_compact_idle_hours";
+
+pub(crate) async fn idle_hours(store: &wisp_store::Store) -> Result<u64> {
+    Ok(store
+        .get_setting(IDLE_HOURS)
+        .await?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(24))
+}
+
+fn idle_long_enough(hours: u64, activity: i64, now: i64) -> bool {
+    // Old imports sometimes use tiny ranking timestamps, not wall-clock time.
+    hours > 0
+        && activity >= 1_000_000_000
+        && now >= activity
+        && (now - activity) as u64 >= hours.saturating_mul(3_600)
+}
+
 /// Which compaction is asked for, as the WebView's compact dialog offers
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +75,19 @@ impl Server {
         session: &str,
         kind: CompactKind,
     ) -> Result<Compacted> {
+        self.compact_conversation_with_instruction(project, session, kind, None)
+            .await
+    }
+
+    /// The instruction shapes only the semantic checkpoint; it never becomes
+    /// a user turn. Regular pruning makes no summarization request.
+    pub async fn compact_conversation_with_instruction(
+        &self,
+        project: &str,
+        session: &str,
+        kind: CompactKind,
+        instruction: Option<&str>,
+    ) -> Result<Compacted> {
         self.own_conversation(project, session).await?;
         let (_, root) = self
             .0
@@ -83,6 +114,12 @@ impl Server {
         // The WebView compacts by sending `/compact`, which a frozen
         // branch refuses.
         self.ensure_not_frozen_branch(session).await?;
+        ensure!(
+            crate::acp_turn::chosen(&self.0.store, session)
+                .await?
+                .is_none(),
+            "This ACP agent manages its own context; use its advertised commands to compact it"
+        );
         let options = self.stored_options(session).await?;
         let model = self.0.model.read().unwrap().pick(&options.model)?;
         let subagent = self.subagent_model_for(session, &model).await;
@@ -101,6 +138,7 @@ impl Server {
             options.plan_first,
             &[],
             vec![],
+            false,
             &subagent,
             None,
             None,
@@ -116,7 +154,7 @@ impl Server {
             "There is nothing to compact yet"
         );
         let (before, after, _) = agent
-            .compact_with_intent(None, kind.intent())
+            .compact_with_intent(instruction, kind.intent())
             .await
             .map_err(|error| anyhow!(error))?;
         let done = agent
@@ -155,6 +193,32 @@ impl Server {
             after,
             summarised,
         })
+    }
+
+    /// Whether reopening this conversation should offer semantic compaction.
+    /// This only reads saved activity and settings; it never calls a model.
+    pub async fn idle_compaction_offer(&self, project: &str, session: &str) -> Result<Option<u64>> {
+        self.own_conversation(project, session).await?;
+        let hours = idle_hours(&self.0.store).await?;
+        let running = self.session(session).live.lock().unwrap().running;
+        if hours == 0
+            || running
+            || self.archived(session).await?
+            || self.0.store.session_branch_frozen(session).await?
+            || crate::acp_turn::agent_of(&self.0.store, session)
+                .await?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        let Some((activity, has_user_turn)) = self.0.store.session_activity(session).await? else {
+            return Ok(None);
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.as_secs().min(i64::MAX as u64) as i64)
+            .unwrap_or(0);
+        Ok((has_user_turn && idle_long_enough(hours, activity, now)).then_some(hours))
     }
 
     /// Puts back what the latest compaction replaced, as the WebView's undo
@@ -325,6 +389,17 @@ fn undo_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_compaction_uses_real_seconds_and_handles_disabled_or_overflowing_thresholds() {
+        let now = 1_800_000_000;
+        assert!(idle_long_enough(24, now - 24 * 3600, now));
+        assert!(!idle_long_enough(24, now - 24 * 3600 + 1, now));
+        assert!(!idle_long_enough(0, now - 48 * 3600, now));
+        assert!(!idle_long_enough(24, 2000, now));
+        assert!(!idle_long_enough(24, now + 1, now));
+        assert!(!idle_long_enough(u64::MAX, 1_000_000_000, now));
+    }
 
     #[test]
     fn a_compaction_row_goes_on_the_page_with_the_last_message_before_it() {

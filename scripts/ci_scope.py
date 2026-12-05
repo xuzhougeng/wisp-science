@@ -25,7 +25,7 @@ def scopes_for_path(path):
         return TEST
     if path == ".github/workflows/ios.yml" or path.startswith("apps/ios/"):
         return {"ios"}
-    if path == ".github/workflows/gpui.yml" or path.startswith("apps/gpui/"):
+    if path in {".github/workflows/gpui.yml", "scripts/test_gpui_authorized_install.py"} or path.startswith("apps/gpui/"):
         return {"gpui"}
     if path.startswith("apps/android/") or path == ".github/workflows/android.yml":
         return set()  # android.yml has its own path filters.

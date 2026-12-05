@@ -100,6 +100,12 @@ pub fn model_detail(model: &WebViewModel) -> String {
 /// What a group of the WebView's settings is called here.
 pub fn setting_label(group: &str) -> &'static str {
     match group {
+        "appearance" => tr("Appearance, palettes and fonts"),
+        "send_key" => tr("Send key"),
+        "selection_popup" => tr("Selection quick actions"),
+        "notifications" => tr("Notifications and sounds"),
+        "resume_project" => tr("Resuming a project conversation"),
+        "language" => tr("Language"),
         "network" => tr("Network routes and mirrors"),
         "skills" => tr("Skills switched off, and skill tags"),
         "connectors" => tr("Connectors switched off"),
@@ -126,6 +132,7 @@ pub fn group_label(group: &str) -> &'static str {
     match group {
         "mcp_servers" => tr("Your MCP servers"),
         "decision_model" => tr("Decision model"),
+        "media_generation" => tr("Image and video generation"),
         "workflows" => tr("Workflows"),
         "quick_actions" => tr("Quick actions"),
         "favorites" => tr("Favorites"),
@@ -138,16 +145,18 @@ pub fn group_note(group: &str) -> &'static str {
     match group {
         "mcp_servers" => tr(
             "Over HTTP or as a program, switched on or off as they are; the values of their \
-             headers and variables go from the keychain to the keychain.",
+             headers, variables and OAuth sign-ins go from the keychain to the keychain.",
         ),
         "decision_model" => tr(
             "Service, model, thinking mode and timeout, switched on or off as it is; each \
              service's key goes from the keychain to the keychain.",
         ),
+        "media_generation" => tr(
+            "Saved image and video profiles, names, options and routes; keys go from the keychain to the keychain. Unassigned profiles stay unselected. Existing native choices, edits and deletions are kept.",
+        ),
         "workflows" => tr(
-            "Goal, context, approval and each task with what it needs, may do, its expert, \
-             model tier, worktree, token budget and time limit; their descriptions stay, as \
-             workflows here have none.",
+            "Description, goal, context, approval and each task with what it needs, may do, its expert, \
+             model or ACP agent, worktree, token budget and time limit.",
         ),
         "quick_actions" => tr(
             "Each starts its workflow as agents on what you type in the composer, where the \
@@ -207,7 +216,7 @@ pub fn group_detail(group: &WebViewGroup) -> String {
     }
     if !group.without_secret.is_empty() {
         parts.push(fill(
-            tr("keys or values to enter again: {}"),
+            tr("credentials or sign-in needed: {}"),
             &[&without_secret(group).join(", ")],
         ));
     }
@@ -230,14 +239,16 @@ pub fn hold_reason(hold: &WebViewHold) -> String {
         WebViewHold::OwnFolder => {
             tr("it starts in a folder of its own, which servers here cannot").into()
         }
-        WebViewHold::OAuth => tr("it signs in with OAuth, which is not done here").into(),
-        WebViewHold::Activity => tr("a task runs an activity on a host, not an agent").into(),
+        WebViewHold::Activity => tr("an unsupported run activity or input binding").into(),
         WebViewHold::Skills => tr("a task is bound to skills").into(),
         WebViewHold::NamedModel => {
             tr("a task needs a saved model profile that is missing here").into()
         }
-        WebViewHold::Executor => tr("a task is done by an ACP or other outside agent").into(),
-        WebViewHold::Budget => tr("a task is limited in tool calls or cost").into(),
+        WebViewHold::Executor => tr("a task uses an unsupported executor").into(),
+        WebViewHold::AcpAgent(id) => fill(
+            tr("a task needs an ACP agent that is missing here: {}"),
+            &[id],
+        ),
         WebViewHold::Capability(capability) => fill(
             tr("a task may do what agents here are not given: {}"),
             &[capability],
@@ -305,7 +316,7 @@ pub fn summary(outcome: &WebViewOutcome) -> String {
     let again: Vec<&str> = outcome.groups.iter().flat_map(without_secret).collect();
     let again = (!again.is_empty()).then(|| {
         fill(
-            tr("Enter their keys or values again in Settings: {}."),
+            tr("Enter credentials or sign in again in Settings: {}."),
             &[&again.join(", ")],
         )
     });
@@ -492,16 +503,20 @@ mod tests {
         assert_eq!(group_detail(&servers), "2 to come");
         servers.without_secret = vec!["Papers".into()];
         servers.held = vec![
-            ("Signed in".into(), WebViewHold::OAuth),
+            ("Local tools".into(), WebViewHold::OwnFolder),
             (String::new(), WebViewHold::Unreadable),
         ];
         assert_eq!(
             group_detail(&servers),
-            "2 to come · keys or values to enter again: Papers · 2 left behind"
+            "2 to come · credentials or sign-in needed: Papers · 2 left behind"
         );
         assert_eq!(
-            held_line("Signed in", &WebViewHold::OAuth),
-            "Signed in: it signs in with OAuth, which is not done here"
+            held_line("Local tools", &WebViewHold::OwnFolder),
+            "Local tools: it starts in a folder of its own, which servers here cannot"
+        );
+        assert_eq!(
+            hold_reason(&WebViewHold::AcpAgent("worker".into())),
+            "a task needs an ACP agent that is missing here: worker"
         );
         assert_eq!(
             held_line("", &WebViewHold::Unreadable),
@@ -520,7 +535,7 @@ mod tests {
         decision.without_secret = vec!["typesafe".into()];
         assert_eq!(
             group_detail(&decision),
-            "TypeSafe Jev · keys or values to enter again: TypeSafe Jev"
+            "TypeSafe Jev · credentials or sign-in needed: TypeSafe Jev"
         );
         let mut favorites = list("favorites", &["a", "b", "c"]);
         favorites.unlinked = 2;
@@ -556,8 +571,8 @@ mod tests {
         };
         assert_eq!(
             summary(&outcome),
-            "Also brought over: Your MCP servers (2), Decision model (1). Enter their keys or \
-             values again in Settings: Papers, TypeSafe Jev."
+            "Also brought over: Your MCP servers (2), Decision model (1). Enter credentials or \
+             sign in again in Settings: Papers, TypeSafe Jev."
         );
     }
 }

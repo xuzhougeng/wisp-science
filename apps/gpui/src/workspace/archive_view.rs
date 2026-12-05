@@ -63,6 +63,74 @@ fn after_looking(frozen: bool, may_draft: bool) -> Found {
 }
 
 impl Workspace {
+    pub(super) fn archive_busy(&self) -> bool {
+        self.archive_working
+            || matches!(self.archive, Some(ArchiveView::Drafting))
+            || (matches!(self.archive, Some(ArchiveView::Looking)) && self.archive_error.is_none())
+            || matches!(&self.archive, Some(ArchiveView::Reviewing(review)) if review.freezing)
+    }
+
+    fn minimize_research_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_archive_edit(cx);
+        self.archive_task.minimize();
+        self.layers.close(Layer::ResearchArchive);
+        self.layers.open_beneath(Layer::ArchiveStatus);
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    fn restore_research_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.archive_task.restore();
+        self.layers.close(Layer::ArchiveStatus);
+        self.layers.open(Layer::ResearchArchive);
+        window.blur();
+        cx.notify();
+    }
+
+    pub(super) fn render_archive_status(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.archive_task.minimized {
+            return None;
+        }
+        let label = if self.archive_busy() {
+            tr("Archive in progress")
+        } else if self.archive_error.is_some() {
+            tr("Archive needs attention")
+        } else if matches!(self.archive, Some(ArchiveView::Frozen(_))) {
+            tr("Archived milestone")
+        } else {
+            tr("Archive ready for review")
+        };
+        Some(
+            div().absolute().bottom_4().left_4().w(px(310.)).child(
+                surfaces::bar("archive-status", cx)
+                    .h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("archive-restore")
+                            .icon(super::shell::glyph("notebook"))
+                            .label(label)
+                            .small()
+                            .ghost()
+                            .tooltip(self.archive_task.label.clone())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.restore_research_archive(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("archive-status-close")
+                            .icon(super::shell::glyph("close"))
+                            .small()
+                            .ghost()
+                            .disabled(self.archive_busy())
+                            .tooltip(tr("Close"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.leave_research_archive(Leaving::Close, window, cx)
+                            })),
+                    ),
+            ),
+        )
+    }
+
     /// Opens the conversation's archive, or its draft, or drafts one when
     /// it has neither.
     pub(super) fn open_research_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -91,14 +159,34 @@ impl Workspace {
             return;
         };
         self.layers.close(Layer::Palette);
+        if self.archive_task.owner.is_some() {
+            // One review per window. A second entry point restores the existing
+            // review instead of discarding edits or starting a duplicate request.
+            if self.archive_task.owner.as_ref() != Some(&(project, session)) {
+                self.notice = Some(
+                    tr("An archive is already open. Close it before starting another.").into(),
+                );
+            }
+            self.restore_research_archive(window, cx);
+            return;
+        }
+        let label = self
+            .current_row()
+            .map(|row| row.title.clone())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| tr("Untitled conversation").into());
+        self.archive_task
+            .open(project.clone(), session.clone(), label);
+        let ticket = self.archive_task.ticket();
         self.layers.open(Layer::ResearchArchive);
         self.archive = Some(ArchiveView::Looking);
         self.archive_error = None;
+        window.blur();
         let reply = self.backend.research_archive(project, session.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this.archive_is_for(&session, &ArchiveView::Looking) {
+                if !this.archive_is_for(ticket, &ArchiveView::Looking) {
                     return;
                 }
                 match result {
@@ -125,23 +213,26 @@ impl Workspace {
     /// Opens the draft the host kept, as the WebView does, or has the
     /// model write one when there is none.
     fn resume_research_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), Some(session)) =
-            (self.state.project.clone(), self.state.session.clone())
-        else {
+        let Some((project, session)) = self.archive_task.owner.clone() else {
             return;
         };
+        let ticket = self.archive_task.ticket();
         let reply = self
             .backend
             .research_archive_draft(project, session.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this.archive_is_for(&session, &ArchiveView::Looking) {
+                if !this.archive_is_for(ticket, &ArchiveView::Looking) {
                     return;
                 }
                 match result {
                     Ok(Some(kept)) => this.review_research_archive(kept, window, cx),
-                    Ok(None) | Err(_) => this.draft_research_archive(window, cx),
+                    Ok(None) => this.draft_research_archive(window, cx),
+                    Err(error) => {
+                        this.archive_error = Some(error);
+                        this.archive = Some(ArchiveView::NoDraft);
+                    }
                 }
                 cx.notify();
             });
@@ -149,21 +240,18 @@ impl Workspace {
         .detach();
     }
 
-    /// The dialog is still open on `session` and still at `step`.
-    fn archive_is_for(&self, session: &str, step: &ArchiveView) -> bool {
-        self.layers.contains(Layer::ResearchArchive)
-            && self.state.session.as_deref() == Some(session)
-            && self.archive.as_ref() == Some(step)
+    /// Minimized work still accepts its reply; a closed/reopened review does not.
+    fn archive_is_for(&self, ticket: u64, step: &ArchiveView) -> bool {
+        self.archive_task.accepts(ticket) && self.archive.as_ref() == Some(step)
     }
 
     /// Has the model write the draft, which the host keeps in place of an
     /// earlier one, and puts it in the fields.
     fn draft_research_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), Some(session)) =
-            (self.state.project.clone(), self.state.session.clone())
-        else {
+        let Some((project, session)) = self.archive_task.owner.clone() else {
             return;
         };
+        let ticket = self.archive_task.ticket();
         self.layers.close(Layer::ConfirmDiscardArchive);
         self.archive = Some(ArchiveView::Drafting);
         self.archive_error = None;
@@ -173,7 +261,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this.archive_is_for(&session, &ArchiveView::Drafting) {
+                if !this.archive_is_for(ticket, &ArchiveView::Drafting) {
                     return;
                 }
                 match result {
@@ -278,17 +366,16 @@ impl Workspace {
     /// and the files chosen for deletion are deleted for good.
     fn freeze_research_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (title, report) = self.archive_text(cx);
-        let (Some(project), Some(session), Some(ArchiveView::Reviewing(review))) = (
-            self.state.project.clone(),
-            self.state.session.clone(),
-            self.archive.as_mut(),
-        ) else {
+        let (Some((project, session)), Some(ArchiveView::Reviewing(review))) =
+            (self.archive_task.owner.clone(), self.archive.as_mut())
+        else {
             return;
         };
         if !review.ready(&title, &report) {
             return;
         }
         let input = review.request(&title, &report);
+        let ticket = self.archive_task.ticket();
         let id = input.id.clone();
         review.freezing = true;
         self.archive_error = None;
@@ -313,10 +400,7 @@ impl Workspace {
                     &this.archive,
                     Some(ArchiveView::Reviewing(review)) if review.freezing && review.draft.id == id
                 );
-                if !freezing
-                    || !this.layers.contains(Layer::ResearchArchive)
-                    || this.state.session.as_deref() != Some(session.as_str())
-                {
+                if !freezing || !this.archive_task.accepts(ticket) {
                     return;
                 }
                 let frozen = match (result, after) {
@@ -331,7 +415,9 @@ impl Workspace {
                         this.layers.close(Layer::ConfirmDiscardArchive);
                         this.archive = Some(ArchiveView::Frozen(frozen));
                         // The conversation now reads as a record.
-                        this.start_poll(window, cx);
+                        if this.state.session.as_deref() == Some(session.as_str()) {
+                            this.start_poll(window, cx);
+                        }
                     }
                     None => {
                         if let Some(ArchiveView::Reviewing(review)) = this.archive.as_mut() {
@@ -349,11 +435,14 @@ impl Workspace {
 
     /// Tries again to delete what the frozen archive chose to delete.
     fn retry_archive_cleanup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), Some(session)) =
-            (self.state.project.clone(), self.state.session.clone())
-        else {
+        if self.archive_busy() {
+            return;
+        }
+        let Some((project, session)) = self.archive_task.owner.clone() else {
             return;
         };
+        let ticket = self.archive_task.ticket();
+        self.archive_working = true;
         self.archive_error = None;
         let reply = self
             .backend
@@ -361,12 +450,12 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, _, cx| {
-                if !this.layers.contains(Layer::ResearchArchive)
-                    || this.state.session.as_deref() != Some(session.as_str())
+                if !this.archive_task.accepts(ticket)
                     || !matches!(this.archive, Some(ArchiveView::Frozen(_)))
                 {
                     return;
                 }
+                this.archive_working = false;
                 match result {
                     Ok(frozen) => this.archive = Some(ArchiveView::Frozen(frozen)),
                     Err(error) => this.archive_error = Some(error),
@@ -380,16 +469,23 @@ impl Workspace {
 
     /// Goes on from the frozen archive in a new conversation, which opens.
     fn continue_research(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = self.state.selection();
-        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
-        else {
+        if self.archive_busy() {
+            return;
+        }
+        let Some((project, session)) = self.archive_task.owner.clone() else {
             return;
         };
+        let ticket = self.archive_task.ticket();
+        self.archive_working = true;
         self.archive_error = None;
         let reply = self.backend.continue_research(project.clone(), session);
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.archive_task.accepts(ticket) {
+                    return;
+                }
+                this.archive_working = false;
                 match result {
                     Ok(continued) => {
                         this.close_research_archive(window, cx);
@@ -406,7 +502,15 @@ impl Workspace {
 
     /// Shows a file the frozen archive saved, in the Files tab.
     fn open_archive_material(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_research_archive(window, cx);
+        let Some((project, session)) = self.archive_task.owner.clone() else {
+            return;
+        };
+        self.minimize_research_archive(window, cx);
+        if self.state.project.as_ref() != Some(&project)
+            || self.state.session.as_ref() != Some(&session)
+        {
+            self.open_session(project, session, window, cx);
+        }
         self.reveal_file(path, window, cx);
     }
 
@@ -422,6 +526,9 @@ impl Workspace {
     pub(super) fn ask_before_leaving_archive(&mut self, leaving: Leaving, cx: &mut Context<Self>) {
         if let Some(ArchiveView::Reviewing(review)) = self.archive.as_mut() {
             review.asking = Some(leaving);
+            self.archive_task.restore();
+            self.layers.close(Layer::ArchiveStatus);
+            self.layers.open(Layer::ResearchArchive);
             self.layers.open(Layer::ConfirmDiscardArchive);
             cx.notify();
         }
@@ -435,12 +542,16 @@ impl Workspace {
 
     /// Closes the dialog or drafts again, asking first when the draft has
     /// changes that would be given up.
-    fn leave_research_archive(
+    pub(super) fn leave_research_archive(
         &mut self,
         leaving: Leaving,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.archive_busy() {
+            self.minimize_research_archive(window, cx);
+            return;
+        }
         if self.archive_needs_asking(cx) {
             self.ask_before_leaving_archive(leaving, cx);
             return;
@@ -467,12 +578,16 @@ impl Workspace {
     }
 
     fn close_research_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layers.close(Layer::ResearchArchive) {
-            self.archive = None;
-            self.archive_error = None;
+        let visible = self.layers.close(Layer::ResearchArchive);
+        self.layers.close(Layer::ArchiveStatus);
+        self.archive_task.close();
+        self.archive_working = false;
+        self.archive = None;
+        self.archive_error = None;
+        if visible {
             self.focus_composer(window, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     /// The draft's scripts: one to choose at a time, its name and its
@@ -495,6 +610,7 @@ impl Workspace {
                     .xsmall()
                     .ghost()
                     .selected(review.shown == Some(index))
+                    .disabled(review.freezing)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_archive_script(index, window, cx)
                     })),
@@ -504,12 +620,18 @@ impl Workspace {
         if review.shown.is_some() {
             part = part
                 .child(note(tr("Script filename")))
-                .child(super::surfaces::input(&self.archive_fields[2], cx).small())
+                .child(
+                    super::surfaces::input(&self.archive_fields[2], cx)
+                        .small()
+                        .disabled(review.freezing),
+                )
                 .child(note(tr("Script content")))
                 .child(
-                    div()
-                        .h(px(240.))
-                        .child(super::surfaces::input(&self.archive_fields[3], cx).h_full()),
+                    div().h(px(240.)).child(
+                        super::surfaces::input(&self.archive_fields[3], cx)
+                            .h_full()
+                            .disabled(review.freezing),
+                    ),
                 );
         }
         part.child(note(tr(
@@ -654,7 +776,11 @@ impl Workspace {
             "research-archive",
             DialogWidth::Wide,
             tr("Research archive"),
-        );
+        )
+        .child(note(fill(
+            tr("Conversation: {}"),
+            &[&self.archive_task.label],
+        )));
         if let Some(error) = &self.archive_error {
             card = card.child(error_banner(error, cx));
         }
@@ -699,12 +825,18 @@ impl Workspace {
                         .into(),
                     ))
                     .child(note(tr("Title").into()))
-                    .child(super::surfaces::input(&self.archive_fields[0], cx).small())
+                    .child(
+                        super::surfaces::input(&self.archive_fields[0], cx)
+                            .small()
+                            .disabled(review.freezing),
+                    )
                     .child(note(tr("Report, in Markdown").into()))
                     .child(
-                        div()
-                            .h(px(300.))
-                            .child(super::surfaces::input(&self.archive_fields[1], cx).h_full()),
+                        div().h(px(300.)).child(
+                            super::surfaces::input(&self.archive_fields[1], cx)
+                                .h_full()
+                                .disabled(review.freezing),
+                        ),
                     )
                     .child(self.archive_scripts(review, cx))
                     .child(self.archive_files(review, cx));
@@ -772,6 +904,7 @@ impl Workspace {
                             .label(tr("Retry incomplete cleanup"))
                             .small()
                             .ghost()
+                            .disabled(self.archive_busy())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.retry_archive_cleanup(window, cx)
                             })),
@@ -782,6 +915,7 @@ impl Workspace {
                         .label(tr("Continue research"))
                         .small()
                         .primary()
+                        .disabled(self.archive_busy())
                         .tooltip(tr("A new conversation that starts from this archive"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.continue_research(window, cx)),
@@ -790,9 +924,20 @@ impl Workspace {
             }
         }
         card.action(
+            Button::new("archive-minimize")
+                .label(tr("Minimize"))
+                .icon(super::shell::glyph("minus"))
+                .small()
+                .ghost()
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.minimize_research_archive(window, cx)),
+                ),
+        )
+        .action(
             Button::new("archive-close")
                 .label(tr("Close"))
                 .small()
+                .disabled(self.archive_busy())
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.leave_research_archive(Leaving::Close, window, cx)
                 })),
@@ -875,7 +1020,10 @@ mod tests {
         // Escape asks too, before the dialog goes.
         let workspace = include_str!("../workspace.rs");
         let escape = workspace.find("Some(Layer::ResearchArchive) => {").unwrap();
-        let escape = &workspace[escape..escape + 400];
+        let escape = workspace[escape..]
+            .split("Some(Layer::ArchiveStatus)")
+            .next()
+            .unwrap();
         assert!(escape.contains("archive_needs_asking"));
         assert!(escape.contains("ask_before_leaving_archive(archive::Leaving::Close"));
     }

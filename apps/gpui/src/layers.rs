@@ -5,8 +5,14 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
+    /// Selection actions explicitly opened by right-click, without moving focus.
+    TranscriptSelectionActions,
+    LocalSelectionActions,
+    RemoteSelectionActions,
     /// Project file browser docked beside the transcript.
     FilesPanel,
+    /// The project whose memory notes are shown, independent of the conversation.
+    MemoryProjectMenu,
     /// File preview shown over the browser's directory listing.
     FilePreview,
     /// Marking regions on a previewed picture: a drag draws a region
@@ -51,6 +57,12 @@ pub enum Layer {
     ConfirmRunFilesDelete,
     /// Settings, shown in place of the transcript.
     Settings,
+    /// Signed native GPUI release notes and download progress.
+    AppUpdate,
+    /// Separate confirmation after the verified download is ready.
+    ConfirmInstallUpdate,
+    /// Inline confirmation before a saved media model and key are removed.
+    ConfirmRemoveMedia,
     /// Inline title editor for the open conversation.
     Rename,
     /// Confirmation before a conversation is permanently deleted.
@@ -120,6 +132,9 @@ pub enum Layer {
     /// The documents themselves are not layers: Escape never closes one,
     /// as in the WebView.
     CentreTabMenu,
+    /// An active centre divider gesture. Escape stops resizing at the
+    /// current width and leaves the document and conversation open.
+    CentreDividerDrag,
     /// The research journey of the open project: a page of its own.
     Journey,
     /// The form on the journey page for a record of the researcher's own.
@@ -134,6 +149,8 @@ pub enum Layer {
     Schedules,
     /// The form on that page for a new task.
     ScheduleForm,
+    /// Editing the open conversation's timer, above the composer or inspector.
+    ConversationTimer,
     /// Question before a scheduled task is deleted.
     ConfirmDeleteSchedule,
     /// A console on one of the conversation's interpreters, over the
@@ -172,6 +189,8 @@ pub enum Layer {
     Review,
     /// What the model is sent for the open conversation: a dialog over it.
     ModelView,
+    /// A move/resize gesture; Escape cancels it before closing the panel.
+    ModelViewDrag,
     /// The choice of how to compact the open conversation: a dialog over
     /// it, or over What the model is sent when opened from there.
     CompactContext,
@@ -187,6 +206,8 @@ pub enum Layer {
     SessionReuse,
     /// The research archive of the open conversation: a dialog over it.
     ResearchArchive,
+    /// The minimized archive's status, below other window overlays.
+    ArchiveStatus,
     /// Question over that dialog before the changes to its draft are
     /// given up.
     ConfirmDiscardArchive,
@@ -357,7 +378,12 @@ impl Layer {
     /// The surface this one is drawn inside, which it cannot outlive.
     fn parent(self) -> Option<Layer> {
         match self {
+            Layer::RemoteSelectionActions => Some(Layer::RemotePreview),
+            Layer::LocalSelectionActions => Some(Layer::FilePreview),
+            Layer::ConfirmInstallUpdate => Some(Layer::AppUpdate),
+            Layer::ModelViewDrag => Some(Layer::ModelView),
             Layer::FilePreview
+            | Layer::MemoryProjectMenu
             | Layer::PanelTabMenu
             | Layer::FilesMenu
             | Layer::ConfirmCleanRun
@@ -373,6 +399,7 @@ impl Layer {
             | Layer::ConfirmClearMemory
             | Layer::TaskBudget => Some(Layer::FilesPanel),
             Layer::ConfirmDeleteModel
+            | Layer::ConfirmRemoveMedia
             | Layer::McpForm
             | Layer::ConfirmRemoveMcp
             | Layer::EnvironmentForm
@@ -429,7 +456,7 @@ impl Layer {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct EscapeStack(Vec<Layer>);
 
 impl EscapeStack {
@@ -477,6 +504,24 @@ impl EscapeStack {
 
     pub fn contains(&self, layer: Layer) -> bool {
         self.0.contains(&layer)
+    }
+
+    /// A delayed operation may only open/focus an editor while its parent is
+    /// still foremost, not over a newer menu or dialog.
+    pub fn is_top(&self, layer: Layer) -> bool {
+        self.0.last() == Some(&layer)
+    }
+
+    /// Already-open overlays follow their paint order above the page's layers.
+    pub fn order_overlays(&mut self, order: &[Layer]) {
+        let open: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|layer| self.contains(*layer))
+            .collect();
+        for layer in open {
+            self.open(layer);
+        }
     }
 }
 
@@ -536,7 +581,39 @@ pub fn shortcut(key: &str, primary: bool, shift: bool, others: bool) -> Option<S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_permission_question_closes_before_its_watch_only_card() {
+        let mut layers = super::EscapeStack::default();
+        layers.open(super::Layer::ConfirmFullAccess);
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::ConfirmFullAccess));
+        assert_eq!(layers.dismiss_top(), None);
+        layers.open(super::Layer::ConfirmFullAccess);
+        layers.open(super::Layer::Palette);
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::Palette));
+        assert!(layers.contains(super::Layer::ConfirmFullAccess));
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::ConfirmFullAccess));
+    }
     use super::*;
+
+    #[test]
+    fn native_update_escape_closes_only_the_confirmation_before_its_parent() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::Settings);
+        stack.open(Layer::AppUpdate);
+        stack.open(Layer::ConfirmInstallUpdate);
+        // The window interceptor handles Escape before focus dispatch.
+        assert!(is_escape("escape", false));
+        assert_eq!(stack.dismiss_top(), Some(Layer::ConfirmInstallUpdate));
+        assert!(stack.contains(Layer::AppUpdate));
+        assert!(stack.contains(Layer::Settings));
+        assert_eq!(stack.dismiss_top(), Some(Layer::AppUpdate));
+        assert!(stack.contains(Layer::Settings));
+        stack.open(Layer::AppUpdate);
+        stack.open(Layer::ConfirmInstallUpdate);
+        stack.close(Layer::AppUpdate);
+        assert!(!stack.contains(Layer::ConfirmInstallUpdate));
+        assert!(stack.contains(Layer::Settings));
+    }
 
     #[test]
     fn one_escape_closes_only_the_topmost_layer() {
@@ -809,6 +886,55 @@ mod tests {
     }
 
     #[test]
+    fn manual_selection_actions_escape_keeps_the_preview_and_selection_owner() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::FilesPanel);
+        stack.open(Layer::RemotePreview);
+        let parent = stack.clone();
+        stack.open(Layer::RemoteSelectionActions);
+        // Escape is immediate: no focus or child key handler is required.
+        assert_eq!(stack.dismiss_top(), Some(Layer::RemoteSelectionActions));
+        assert!(stack == parent);
+        stack.open(Layer::RemoteSelectionActions);
+        stack.open(Layer::QuickMenu);
+        assert_eq!(stack.dismiss_top(), Some(Layer::QuickMenu));
+        assert!(stack.contains(Layer::RemoteSelectionActions));
+        stack.close(Layer::RemotePreview);
+        assert!(!stack.contains(Layer::RemoteSelectionActions));
+        assert!(stack.contains(Layer::FilesPanel));
+        stack.open(Layer::FilePreview);
+        stack.open(Layer::LocalSelectionActions);
+        assert_eq!(stack.dismiss_top(), Some(Layer::LocalSelectionActions));
+        assert!(stack.contains(Layer::FilePreview));
+        stack.open(Layer::LocalSelectionActions);
+        stack.close(Layer::FilePreview);
+        assert!(!stack.contains(Layer::LocalSelectionActions));
+        stack.open(Layer::TranscriptSelectionActions);
+        assert_eq!(stack.dismiss_top(), Some(Layer::TranscriptSelectionActions));
+        assert!(stack.contains(Layer::FilesPanel));
+    }
+
+    #[test]
+    fn quick_selection_menu_escape_closes_only_the_top_surface_without_refocusing_first() {
+        for preview in [Layer::FilePreview, Layer::RemotePreview] {
+            let mut stack = EscapeStack::default();
+            stack.open(Layer::FilesPanel);
+            stack.open(preview);
+            let before = stack.clone();
+            stack.open(Layer::QuickMenu);
+            // No input focus step: one Escape closes only the menu, including SSH.
+            assert_eq!(stack.dismiss_top(), Some(Layer::QuickMenu));
+            assert!(stack == before);
+            stack.open(Layer::QuickMenu);
+            stack.open(Layer::Palette);
+            assert_eq!(stack.dismiss_top(), Some(Layer::Palette));
+            assert!(stack.contains(Layer::QuickMenu));
+            assert_eq!(stack.dismiss_top(), Some(Layer::QuickMenu));
+            assert!(stack.contains(preview));
+        }
+    }
+
+    #[test]
     fn composer_layers_close_one_at_a_time_and_leave_the_panel() {
         let mut stack = EscapeStack::default();
         stack.open(Layer::FilesPanel);
@@ -896,6 +1022,54 @@ mod tests {
         stack.open(Layer::FileChangedOnDisk);
         assert_eq!(stack.dismiss_top(), Some(Layer::FileChangedOnDisk));
         assert!(stack.contains(Layer::CentreTabMenu));
+    }
+
+    #[test]
+    fn centre_divider_escape_stops_only_the_topmost_interaction() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::FilesPanel);
+        stack.open(Layer::CentreDividerDrag);
+        // Escape immediately after starting a drag, without moving focus.
+        assert!(is_escape("escape", false));
+        assert_eq!(stack.dismiss_top(), Some(Layer::CentreDividerDrag));
+        assert!(stack.contains(Layer::FilesPanel));
+
+        // An overlay opened during the gesture takes the first Escape.
+        stack.open(Layer::CentreDividerDrag);
+        stack.open(Layer::Palette);
+        assert_eq!(stack.dismiss_top(), Some(Layer::Palette));
+        assert!(stack.contains(Layer::CentreDividerDrag));
+        assert_eq!(stack.dismiss_top(), Some(Layer::CentreDividerDrag));
+        assert!(stack.contains(Layer::FilesPanel));
+
+        // Mouse release/cancellation removes only the gesture, even while
+        // another surface is on top. It leaves no stale Escape consumer.
+        stack.open(Layer::CentreDividerDrag);
+        stack.open(Layer::CentreTabMenu);
+        stack.close(Layer::CentreDividerDrag);
+        assert_eq!(stack.dismiss_top(), Some(Layer::CentreTabMenu));
+        assert_eq!(stack.dismiss_top(), Some(Layer::FilesPanel));
+        assert_eq!(stack.dismiss_top(), None);
+    }
+
+    #[test]
+    fn memory_project_menu_escape_keeps_the_panel_and_closes_with_it() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::FilesPanel);
+        stack.open(Layer::MemoryProjectMenu);
+        // Escape immediately, before focus moves into the choice list.
+        assert_eq!(stack.dismiss_top(), Some(Layer::MemoryProjectMenu));
+        assert!(stack.contains(Layer::FilesPanel));
+        stack.open(Layer::MemoryProjectMenu);
+        stack.open(Layer::Palette);
+        assert!(!stack.is_top(Layer::FilesPanel));
+        assert_eq!(stack.dismiss_top(), Some(Layer::Palette));
+        assert!(stack.contains(Layer::MemoryProjectMenu));
+        stack.close(Layer::FilesPanel);
+        assert!(!stack.contains(Layer::MemoryProjectMenu));
+        assert_eq!(stack.dismiss_top(), None);
+        stack.open(Layer::FilesPanel);
+        assert!(stack.is_top(Layer::FilesPanel));
     }
 
     #[test]
@@ -989,6 +1163,38 @@ mod tests {
     }
 
     #[test]
+    fn timer_editor_escape_immediately_closes_only_the_topmost_layer() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::FilesPanel);
+        stack.open(Layer::ModelView);
+        stack.open(Layer::ConversationTimer);
+        stack.open(Layer::Palette);
+        assert_eq!(stack.dismiss_top(), Some(Layer::Palette));
+        assert_eq!(stack.dismiss_top(), Some(Layer::ConversationTimer));
+        assert!(stack.contains(Layer::ModelView));
+        assert!(stack.contains(Layer::FilesPanel));
+    }
+
+    #[test]
+    fn minimized_archive_status_stays_below_dialogs_and_its_discard_question() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::ArchiveStatus);
+        stack.open(Layer::Palette);
+        assert_eq!(stack.dismiss_top(), Some(Layer::Palette));
+        assert!(stack.contains(Layer::ArchiveStatus));
+        stack.close(Layer::ArchiveStatus);
+        stack.open(Layer::ResearchArchive);
+        // A page can finish opening asynchronously behind the restored modal.
+        stack.open(Layer::Settings);
+        stack.order_overlays(&[Layer::ResearchArchive, Layer::ConfirmDiscardArchive]);
+        stack.open(Layer::ConfirmDiscardArchive);
+        assert_eq!(stack.dismiss_top(), Some(Layer::ConfirmDiscardArchive));
+        assert!(stack.contains(Layer::ResearchArchive));
+        assert_eq!(stack.dismiss_top(), Some(Layer::ResearchArchive));
+        assert!(stack.contains(Layer::Settings));
+    }
+
+    #[test]
     fn the_handoff_dialog_closes_first_and_leaves_what_the_model_is_sent() {
         let mut stack = EscapeStack::default();
         // From the command palette: one Escape and it is gone.
@@ -1003,6 +1209,47 @@ mod tests {
         assert!(stack.contains(Layer::ModelView));
         assert_eq!(stack.dismiss_top(), Some(Layer::ModelView));
         assert_eq!(stack.dismiss_top(), None);
+    }
+
+    #[test]
+    fn model_panel_escape_cancels_just_the_gesture_then_the_panel_without_focus_changes() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::FilesPanel);
+        stack.open(Layer::ModelView);
+        stack.open(Layer::ModelViewDrag);
+        assert_eq!(stack.dismiss_top(), Some(Layer::ModelViewDrag));
+        assert!(stack.contains(Layer::ModelView));
+        stack.open(Layer::CompactContext);
+        assert_eq!(stack.dismiss_top(), Some(Layer::CompactContext));
+        assert!(stack.contains(Layer::ModelView));
+        assert_eq!(stack.dismiss_top(), Some(Layer::ModelView));
+        assert!(stack.contains(Layer::FilesPanel));
+        stack.open(Layer::ModelView);
+        stack.open(Layer::ModelViewDrag);
+        stack.close(Layer::ModelView);
+        assert!(!stack.contains(Layer::ModelViewDrag));
+        assert_eq!(stack.dismiss_top(), Some(Layer::FilesPanel));
+    }
+
+    #[test]
+    fn model_panel_paint_order_keeps_page_menus_below_it_and_dialogs_above_it() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::FilesPanel);
+        stack.open(Layer::Review);
+        stack.open(Layer::ModelView);
+        stack.open(Layer::FilesMenu);
+        stack.order_overlays(&[
+            Layer::ModelView,
+            Layer::ModelViewDrag,
+            Layer::Review,
+            Layer::CompactContext,
+        ]);
+        assert_eq!(stack.dismiss_top(), Some(Layer::Review));
+        assert!(stack.contains(Layer::ModelView));
+        assert_eq!(stack.dismiss_top(), Some(Layer::ModelView));
+        assert_eq!(stack.dismiss_top(), Some(Layer::FilesMenu));
+        assert_eq!(stack.dismiss_top(), Some(Layer::FilesPanel));
+        assert!(!stack.contains(Layer::CompactContext));
     }
 
     #[test]
@@ -1269,6 +1516,7 @@ mod tests {
         stack.open(Layer::FilesPanel);
         stack.open(Layer::ImportConversations);
         assert_eq!(stack.dismiss_top(), Some(Layer::ImportConversations));
+        assert!(stack.contains(Layer::FilesPanel));
         assert!(stack.close(Layer::FilesPanel));
         // And bringing the WebView's projects over, opened from the palette.
         stack.open(Layer::Palette);
@@ -1333,6 +1581,23 @@ mod tests {
         stack.open(Layer::PluginAddress);
         assert_eq!(stack.dismiss_top(), Some(Layer::PluginAddress));
         assert!(stack.contains(Layer::Settings));
+    }
+
+    #[test]
+    fn media_removal_escape_keeps_settings_and_parent_close_removes_confirmation() {
+        let mut stack = EscapeStack::default();
+        stack.open(Layer::Settings);
+        stack.open(Layer::ConfirmRemoveMedia);
+        // Immediate window Escape, without focusing the inline confirmation.
+        assert_eq!(stack.dismiss_top(), Some(Layer::ConfirmRemoveMedia));
+        assert!(stack.contains(Layer::Settings));
+        stack.open(Layer::ConfirmRemoveMedia);
+        stack.open(Layer::Palette);
+        assert_eq!(stack.dismiss_top(), Some(Layer::Palette));
+        assert!(stack.contains(Layer::ConfirmRemoveMedia));
+        stack.close(Layer::Settings);
+        assert!(!stack.contains(Layer::ConfirmRemoveMedia));
+        assert_eq!(stack.dismiss_top(), None);
     }
 
     #[test]

@@ -156,25 +156,62 @@ impl Workspace {
             .import_webview(database.clone(), ids, settings, models);
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this.layers.contains(Layer::WebViewImport) {
-                    // Closed meanwhile: the home page still shows them.
-                    this.load_projects(window, cx);
-                    this.load_recent(window, cx);
-                    return;
-                }
-                this.webview_imports.busy = false;
-                match result {
-                    Ok(done) => {
-                        this.webview_imports.done = Some(done);
-                        this.read_webview(database, window, cx);
+            let _ =
+                this.update_in(cx, |this, window, cx| {
+                    if result.as_ref().is_ok_and(|done| {
+                        done.settings.iter().any(|group| group == "selection_popup")
+                    }) {
+                        this.load_selection_popup(window, cx);
+                    }
+                    if result.as_ref().is_ok_and(|done| {
+                        done.settings
+                            .iter()
+                            .any(|group| matches!(group.as_str(), "appearance" | "send_key"))
+                    }) {
+                        this.load_visual_preferences(window, cx);
+                    }
+                    if result.as_ref().is_ok_and(|done| {
+                        done.settings.iter().any(|group| group == "notifications")
+                    }) {
+                        this.load_notifications(window, cx);
+                    }
+                    if result.as_ref().is_ok_and(|done| {
+                        done.settings.iter().any(|group| group == "resume_project")
+                    }) {
+                        this.load_project_resume(window, cx);
+                    }
+                    if result
+                        .as_ref()
+                        .is_ok_and(|done| done.settings.iter().any(|group| group == "language"))
+                    {
+                        crate::language_preference(cx).imported();
+                        this.load_language(window, cx);
+                    }
+                    if result
+                        .as_ref()
+                        .is_ok_and(|done| done.settings.iter().any(|group| group == "pet"))
+                    {
+                        crate::desktop_pet::imported(cx);
+                        this.load_pet(window, cx);
+                    }
+                    if !this.layers.contains(Layer::WebViewImport) {
+                        // Closed meanwhile: the home page still shows them.
                         this.load_projects(window, cx);
                         this.load_recent(window, cx);
+                        return;
                     }
-                    Err(error) => this.webview_imports.error = Some(error),
-                }
-                cx.notify();
-            });
+                    this.webview_imports.busy = false;
+                    match result {
+                        Ok(done) => {
+                            this.webview_imports.done = Some(done);
+                            this.read_webview(database, window, cx);
+                            this.load_projects(window, cx);
+                            this.load_recent(window, cx);
+                        }
+                        Err(error) => this.webview_imports.error = Some(error),
+                    }
+                    cx.notify();
+                });
         })
         .detach();
         cx.notify();
@@ -209,6 +246,9 @@ impl Workspace {
                  its folder is opened there, so both desktops then share it. A group of \
                  settings comes only while none of it is set here. A saved model comes with its \
                  key, from the keychain to the keychain.",
+        )));
+        card = card.child(div().text_xs().text_color(muted).child(tr(
+            "Custom theme CSS is not supported by the native desktop and is not imported.",
         )));
         let place = imports.database.as_ref().map_or_else(
             || tr("No WebView data was found on this computer.").to_owned(),

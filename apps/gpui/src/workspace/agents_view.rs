@@ -583,6 +583,11 @@ impl Workspace {
                         .map(|expert| chip(expert, Tone::Neutral, cx)),
                 )
                 .children(
+                    task.acp_agent
+                        .as_ref()
+                        .map(|agent| chip(format!("ACP · {agent}"), Tone::Neutral, cx)),
+                )
+                .children(
                     task.isolated
                         .then(|| chip(tr("Own worktree"), Tone::Neutral, cx)),
                 )
@@ -624,7 +629,27 @@ impl Workspace {
                 );
             }
             // What is being approved: what each task's agent may do.
-            if agents::awaits_approval(batch) {
+            if let Some(activity) = &task.activity {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(agents::activity_line(activity)),
+                );
+                if let Some(run) = &task.run {
+                    let run = run.clone();
+                    row = row.child(
+                        Button::new(("activity-run", index * 100 + number))
+                            .label(tr("Show in Runs"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.expanded_run = Some(run.clone());
+                                this.show_panel_tab(crate::panel::PanelTab::Runs, window, cx);
+                            })),
+                    );
+                }
+            } else if agents::awaits_approval(batch) {
                 row = row.child(div().text_xs().text_color(muted).child(fill(
                     tr("May: {}"),
                     &[&crate::workflows::capability_line(&task.capabilities)],

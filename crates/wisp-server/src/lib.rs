@@ -1,5 +1,8 @@
 mod acp_agents;
 pub mod acp_bridge;
+mod acp_capabilities;
+mod acp_questions;
+mod acp_task;
 mod acp_turn;
 mod approvals;
 mod aside;
@@ -32,9 +35,13 @@ mod hooks;
 mod mandate_report;
 mod mandates;
 pub mod mcp;
+mod mcp_oauth;
+mod media_generation;
 mod memory_tidy;
 mod method_search;
 mod model_view;
+#[cfg(feature = "svg")]
+mod native_document;
 mod network;
 mod origin;
 mod output;
@@ -54,6 +61,7 @@ mod remote_access;
 mod remote_dir;
 mod remote_file;
 mod research_archive;
+mod research_tools;
 mod review;
 mod run_log;
 mod runtime;
@@ -61,6 +69,7 @@ mod runtimes;
 mod sample;
 mod schedules;
 mod session_import;
+mod session_permissions;
 mod session_reuse;
 mod skill_store;
 mod subagents;
@@ -176,6 +185,7 @@ struct Inner {
     admission: RwLock<()>,
     docx_review_write: tokio::sync::Mutex<()>,
     expert_write: tokio::sync::Mutex<()>,
+    quick_action_write: tokio::sync::Mutex<()>,
     /// How far the project export or import under way has got.
     archive: crate::project_archive::TransferReporter,
     _lock: File,
@@ -188,8 +198,17 @@ struct Inner {
     library: tokio::sync::OnceCell<wisp_store::LibraryStore>,
     /// Connections to the MCP servers the user added.
     mcp: mcp::Connections,
+    mcp_oauth: tokio::sync::Mutex<mcp_oauth::State>,
+    /// Credential edits/sign-out wait for an in-flight handshake, then close
+    /// it; an old credential cannot open a connection after sign-out returns.
+    mcp_access: tokio::sync::RwLock<()>,
+    media_settings: tokio::sync::Mutex<()>,
     /// The install of Python, R and Node under the data directory.
     toolchain: toolchain::Slot,
+    /// The native desktop's signed update download, shared by its windows.
+    updates: wisp_app::gpui_updates::download::Updater,
+    update_restart: Mutex<Option<(std::path::PathBuf, bool)>>,
+    desktop_work: std::sync::atomic::AtomicUsize,
     /// Wisp's tools for ACP agents, served once the first one starts.
     bridge: tokio::sync::OnceCell<Arc<acp_bridge::Bridge>>,
     /// Subscription sign-ins under way.
@@ -318,7 +337,11 @@ enum AfterTurn {
 /// use), or the ACP agent the conversation was given.
 enum Engine {
     Wisp(Box<wisp_core::Agent>, wisp_llm::ProviderConfig),
-    Acp(desktop::AcpAgent, acp_turn::Offered),
+    Acp(
+        desktop::AcpAgent,
+        acp_turn::Offered,
+        acp_turn::PromptContext,
+    ),
 }
 
 type ModelFactory =
@@ -516,6 +539,7 @@ impl Server {
             admission: RwLock::new(()),
             docx_review_write: Default::default(),
             expert_write: Default::default(),
+            quick_action_write: Default::default(),
             archive: Default::default(),
             _lock: lock,
             models,
@@ -523,7 +547,16 @@ impl Server {
             secrets,
             library: Default::default(),
             mcp,
+            mcp_oauth: Default::default(),
+            mcp_access: Default::default(),
+            media_settings: Default::default(),
             toolchain: Default::default(),
+            updates: wisp_app::gpui_updates::download::Updater::new(
+                env!("CARGO_PKG_VERSION"),
+                wisp_app::gpui_updates::target(std::env::consts::OS, std::env::consts::ARCH),
+            ),
+            update_restart: Default::default(),
+            desktop_work: Default::default(),
             bridge: Default::default(),
             sign_ins: Default::default(),
             channels: Default::default(),
@@ -901,6 +934,19 @@ impl Server {
             !self.0.shutting_down.load(Ordering::Relaxed),
             "Server is shutting down"
         );
+        // Hold this before reading exploration scope/freeze state, including
+        // while prompt hooks and Reader prepare the turn. Otherwise a round
+        // could start or end after those checks and before the turn launches.
+        let activity = self
+            .0
+            .project_locks
+            .project(project)
+            .try_read_owned()
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "This project is busy. Try again when the current project operation finishes."
+                )
+            })?;
         // A conversation whose research was archived is a record: it is
         // read, and work goes on in a new one.
         ensure!(
@@ -952,6 +998,19 @@ impl Server {
         let options = self.stored_options(&request.session_id).await?;
         // A conversation an ACP agent runs needs no model of Wisp's.
         let acp = acp_turn::agent_of(&self.0.store, &request.session_id).await?;
+        if acp.is_some() {
+            // ACP owns tools outside our bridge, so its own filesystem work
+            // cannot be restricted by Wisp's read-only/exploration policy.
+            // Match the WebView's boundary before hooks or any agent launch.
+            ensure!(
+                !write_locked,
+                "exploration_mainline_frozen: ACP conversations cannot enforce the exploration read-only project lock; use the built-in Agent or finish the exploration round first."
+            );
+            ensure!(
+                !in_exploration,
+                "exploration_acp_unsupported: ACP conversations cannot run inside an exploration in the MVP."
+            );
+        }
         let model = match &acp {
             Some(_) => None,
             None => {
@@ -1033,18 +1092,6 @@ impl Server {
             hook_failures.extend(notice);
             hook_failures.extend(outcome.errors);
         }
-        // Held while the turn runs, so an exploration is not started or
-        // ended under it.
-        let activity = self
-            .0
-            .project_locks
-            .project(project)
-            .try_read_owned()
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "This project is busy. Try again when the current project operation finishes."
-                )
-            })?;
         let permit = self
             .0
             .turns
@@ -1065,17 +1112,17 @@ impl Server {
         let mandate_reviews = mandate
             .as_ref()
             .is_some_and(|mandate| mandate.review_mutations);
-        let full_access = options.full_access
-            && !mandate_reviews
-            && matches!(
-                origin,
-                channels::TurnOrigin::Desktop
-                    | channels::TurnOrigin::Subagent { unattended: false }
-            );
+        // Conversation permission is consulted live by every approval. This
+        // fixed flag is reserved for explicitly preapproved workflow scopes.
+        let full_access = false;
         let lab_mail = origin == channels::TurnOrigin::LabMail;
-        // A subagent's conversation takes instructions only from its parent;
-        // a parent resumed for a subagent's report is told about it.
         let dispatched_from = self.subagent_parent(&request.session_id).await;
+        let session_permission = !mandate_reviews
+            && origin != channels::TurnOrigin::BrowserPanel
+            && !lab_mail
+            && !write_locked
+            && !options.plan_first
+            && self.delegated_batch_of(&request.session_id).await.is_none();
         ensure!(
             dispatched_from.is_none()
                 || request.resume
@@ -1132,11 +1179,26 @@ impl Server {
         session.live.lock().unwrap().timer_open = timer_open;
         let reader = self.reader_job(&request, &options, model.as_ref()).await?;
         let engine = match (acp, model) {
-            (Some(agent), _) => Engine::Acp(
-                agent,
-                self.bridge_offer(project, root, &request.session_id)
-                    .await?,
-            ),
+            (Some(agent), _) => {
+                if let Some(mandate) = &mandate {
+                    notes.push(mandate.brief.clone());
+                }
+                let context = acp_turn::prompt_context(
+                    &self.0.config,
+                    &self.0.store,
+                    project,
+                    std::path::Path::new(root),
+                    &request,
+                    notes,
+                )
+                .await?;
+                Engine::Acp(
+                    agent,
+                    self.bridge_offer(project, root, &request.session_id)
+                        .await?,
+                    context,
+                )
+            }
             (None, Some(model)) => {
                 let mut notes = notes;
                 if let Some(mandate) = &mandate {
@@ -1196,7 +1258,29 @@ impl Server {
                 tracing::warn!(%error, "Could not name the new conversation");
             }
         }
-        self.begin_turn(&session, page);
+        if self
+            .0
+            .corrections
+            .lock()
+            .unwrap()
+            .contains(&request.session_id)
+        {
+            session.live.lock().unwrap().review_transitions.push(
+                page.latest_seq,
+                wisp_dto::ReviewTransitionPhase::Correcting,
+                match &engine {
+                    Engine::Wisp(_, model) => Some(model.model.clone()),
+                    Engine::Acp(..) => None,
+                },
+            );
+        }
+        self.begin_turn(&session, page, &request.request_id);
+        if mandate_reviews {
+            session.live.lock().unwrap().review_required_turn = Some(request.request_id.clone());
+        }
+        if session_permission {
+            session.live.lock().unwrap().session_permission_turn = Some(request.request_id.clone());
+        }
         session
             .live
             .lock()
@@ -1242,7 +1326,7 @@ impl Server {
                     }),
                     Some(side_model),
                 ),
-                Engine::Acp(agent, offered) => (
+                Engine::Acp(agent, offered, context) => (
                     tokio::spawn(async move {
                         let evidence =
                             project_reader::turn_evidence(reader, &inner.0.store, &running, &input)
@@ -1252,11 +1336,19 @@ impl Server {
                             running,
                             project,
                             input,
-                            full_access,
+                            acp_turn::ToolPolicy {
+                                full_access,
+                                plan_mode,
+                                lab_mail,
+                                write_locked,
+                                isolation,
+                            },
                             root,
                             agent,
                             offered,
+                            context,
                             evidence,
+                            None,
                         )
                         .await
                     }),
@@ -1301,7 +1393,7 @@ impl Server {
         root: &str,
         frame: &str,
     ) -> Result<acp_turn::Offered> {
-        let (tools, hidden) = runtime::bridge_tools(
+        let (mut tools, hidden) = runtime::bridge_tools(
             &self.0.config,
             &self.0.store,
             self.0.runs.clone(),
@@ -1312,6 +1404,16 @@ impl Server {
             self.turn_mcp_tools(project).await,
         )
         .await;
+        tools.extend(self.media_tools(frame).await);
+        if self.subagent_parent(frame).await.is_none() {
+            tools.extend(self.delegation_tools(project, root, frame).await);
+            tools.push(acp_questions::tool(self, project, frame));
+        }
+        if let Some(bridge) = self.0.browser.bridge() {
+            tools.extend(browser::tools(&bridge, &self.0.store));
+        }
+        let capabilities = acp_capabilities::tool(self, project, frame, &tools, &hidden);
+        tools.push(capabilities);
         Ok(acp_turn::Offered {
             bridge: self.bridge().await?,
             tools,
@@ -1332,7 +1434,33 @@ impl Server {
         notes: Vec<String>,
         subagents: Option<subagents::SubagentSetup>,
     ) -> Result<wisp_core::Agent> {
+        self.wisp_agent_with_resources(
+            project, root, request, session, options, model, lab_mail, notes, subagents, None,
+        )
+        .await
+    }
+
+    /// An approved task supplies only its frozen connector grant. Ordinary
+    /// conversations discover their current connectors as before.
+    async fn wisp_agent_with_resources(
+        &self,
+        project: &str,
+        root: &str,
+        request: &dto::SendRequest,
+        session: &Arc<Session>,
+        options: &desktop::ConversationOptions,
+        model: &config::ModelConfig,
+        lab_mail: bool,
+        notes: Vec<String>,
+        subagents: Option<subagents::SubagentSetup>,
+        resources: Option<Vec<Box<dyn wisp_tools::Tool>>>,
+    ) -> Result<wisp_core::Agent> {
         let subagent = self.subagent_model_for(&request.session_id, model).await;
+        let restricted_resources = resources.is_some();
+        let extra_tools = match resources {
+            Some(tools) => tools,
+            None => self.turn_mcp_tools(project).await,
+        };
         // A lab member's agent can list the lab and write to its members.
         let member = self.is_lab_member().await;
         // A turn another member's mail started reads only its own project,
@@ -1360,13 +1488,18 @@ impl Server {
             &request.references,
             options.plan_first,
             &self.service_keys().await,
-            self.turn_mcp_tools(project).await,
+            extra_tools,
+            restricted_resources,
             &subagent,
             self.decision_model_in_use().await,
             self.0.browser.bridge(),
             lab,
         )
         .await?;
+        // Dedicated media models supply tools without becoming chat models.
+        for tool in self.media_tools(&request.session_id).await {
+            agent.add_tool(tool);
+        }
         // A model that cannot see is told what attached pictures show by
         // one that can, as the WebView's image model does.
         if !model.supports_vision {
@@ -1422,9 +1555,13 @@ impl Server {
     }
 
     /// Marks the conversation's turn as running, with what it had so far.
-    fn begin_turn(&self, session: &Session, page: wisp_store::SessionTranscriptPage) {
+    fn begin_turn(&self, session: &Session, page: wisp_store::SessionTranscriptPage, turn: &str) {
         let mut live = session.live.lock().unwrap();
         live.running = true;
+        live.turn_id = turn.into();
+        live.session_permission_turn = None;
+        live.review_required_turn = None;
+        live.explicit_approvals.clear();
         live.guidable = true;
         session.guidance.lock().unwrap().clear();
         live.generation = live.generation.wrapping_add(1);
@@ -1440,6 +1577,7 @@ impl Server {
         live.stop_reason = None;
         live.hook_failures.clear();
         live.recovery = None;
+        live.recovered_after = None;
         // The latest request is this turn's from now on.
         live.context = None;
         session.suggested.notify_waiters();
@@ -1490,6 +1628,7 @@ impl Server {
         // The tabs the turn opened in the browser are closed or offered.
         self.browser_turn_over(&request.request_id);
         let succeeded = error.is_none();
+        let observer_error = error.clone();
         let answered = succeeded && side_model.is_some();
         // A timer's turn is not followed by suggestions or a memory
         // proposal, as the WebView's is not; it is still reviewed.
@@ -1500,10 +1639,14 @@ impl Server {
             live.guidable = false;
             live.generation = live.generation.wrapping_add(1);
             live.approvals.clear();
+            live.questions.clear();
             live.messages.clear();
             live.draft.clear();
             live.reasoning.clear();
             live.recovery = None;
+            if !succeeded {
+                live.recovered_after = None;
+            }
             live.error = error;
             // Set with the turn's end, so whoever sees the turn over
             // can wait for the questions without missing them.
@@ -1514,6 +1657,10 @@ impl Server {
         };
         // The turn is over: what follows is not one of the four.
         drop(permit);
+        session.publish(
+            &request.request_id,
+            output::TurnEvent::Finished(observer_error),
+        );
         let frame = &request.session_id;
         match (answered, side_model) {
             (true, Some(side_model)) => {
@@ -1666,18 +1813,30 @@ impl Server {
         if !wanted {
             return false;
         }
+        let mut through = 0;
         let found = async {
             anyhow::ensure!(
                 !self.0.shutting_down.load(Ordering::Relaxed),
                 "The app is closing"
             );
             let numbered = self.numbered_transcript(frame).await?;
-            let through = numbered.last().map_or(0, |(seq, _)| *seq);
+            through = numbered.last().map_or(0, |(seq, _)| *seq);
             let messages: Vec<_> = numbered.into_iter().map(|(_, message)| message).collect();
             if !review::worth_reviewing(&messages) {
                 return Ok(None);
             }
             let reviewer = self.reviewer(model).await;
+            {
+                let mut live = session.live.lock().unwrap();
+                if live.generation != ended {
+                    return Ok(None);
+                }
+                live.review_transitions.push(
+                    through,
+                    wisp_dto::ReviewTransitionPhase::Reviewing,
+                    None,
+                );
+            }
             let review = review::ask(reviewer.as_ref(), &messages).await?;
             self.keep_review(frame, through, &review).await;
             Ok(Some(review))
@@ -1700,6 +1859,17 @@ impl Server {
             let mut live = session.live.lock().unwrap();
             let current = live.generation == ended;
             if current {
+                if found.as_ref().is_some_and(|result| {
+                    result
+                        .as_ref()
+                        .is_ok_and(|review| review.findings.is_empty())
+                }) {
+                    live.review_transitions.push(
+                        through,
+                        wisp_dto::ReviewTransitionPhase::Passed,
+                        None,
+                    );
+                }
                 live.review = found;
                 live.reviewing = false;
             }
@@ -1823,6 +1993,14 @@ impl Server {
             .store
             .load_session_transcript_page(&request.session_id, request.before_seq, 20)
             .await?;
+        let questions = if request.before_seq.is_none() {
+            self.0
+                .store
+                .ask_user_rows_for_frame(&request.session_id)
+                .await?
+        } else {
+            Vec::new()
+        };
         #[cfg(test)]
         {
             let pause = session.snapshot_after_read.lock().unwrap().take();
@@ -1882,7 +2060,7 @@ impl Server {
         };
         let page_seqs: Vec<i64> = page.messages.iter().map(|(seq, _)| *seq).collect();
         // Only for a client that asked: others would show the row's text.
-        let compactions = if request.compaction_rows {
+        let mut compactions = if request.compaction_rows {
             self.compaction_rows(
                 &request.session_id,
                 started_from.as_ref().map_or(&page_seqs, |(seqs, _)| seqs),
@@ -1901,6 +2079,12 @@ impl Server {
         // complete. A generation also detects a whole turn starting and ending.
         if live.generation != generation {
             return Ok(None);
+        }
+        if request.review_transition_rows {
+            compactions.extend(live.review_transitions.rows(
+                started_from.as_ref().map_or(&page_seqs, |(seqs, _)| seqs),
+                request.before_seq,
+            ));
         }
         let use_live = live.running && request.before_seq.is_none();
         let seqs: Vec<i64> = page.messages.iter().map(|(seq, _)| *seq).collect();
@@ -1933,6 +2117,7 @@ impl Server {
         } else {
             let mut placed = runtime::review_rows(&page.reviews);
             placed.extend(compactions);
+            review::order_transitions(&mut placed);
             runtime::place_after(&mut items, &seqs, &saved, placed);
         }
         // A branch's summary brought back here shows as a card of its own.
@@ -1940,6 +2125,7 @@ impl Server {
         if use_live && !live.draft.is_empty() {
             items.push(runtime::item("assistant", &live.draft));
         }
+        items.extend(acp_questions::items(&live, &questions));
         let approvals: Vec<_> = live
             .approvals
             .values()
@@ -1959,6 +2145,9 @@ impl Server {
             .map(|_| dto::TurnErrorKind::ContextTooLong);
         // Only while the turn runs: one that ended has nothing to retry.
         let stream_recovery = live.recovery.clone().filter(|_| live.running);
+        let stream_recovered_after = live
+            .recovered_after
+            .filter(|_| error.is_none() && !session.cancel.load(Ordering::Relaxed));
         let snapshot = dto::Snapshot {
             magpie: self.0.model.read().unwrap().magpie_info(),
             schema: dto::SCHEMA.into(),
@@ -2015,6 +2204,10 @@ impl Server {
             error,
             error_kind,
             stream_recovery,
+            stream_recovered_after,
+            review_transition_cursor: request
+                .review_transition_rows
+                .then_some(live.review_transitions.cursor()),
             approval_scopes: approvals
                 .iter()
                 .map(|a| (a.approval_id.clone(), vec![dto::ApprovalScope::Once]))
@@ -2045,6 +2238,7 @@ impl Server {
         {
             let _admission = self.0.admission.write().await;
             self.0.shutting_down.store(true, Ordering::Relaxed);
+            let _ = self.0.updates.cancel(self.0.updates.snapshot().operation);
             for session in self.0.sessions.lock().unwrap().values() {
                 session.stop();
             }
@@ -2062,6 +2256,7 @@ impl Server {
             .values()
             .filter_map(|s| s.runtime.lock().unwrap().clone())
             .collect();
+        self.0.mcp_oauth.lock().await.cancel_all();
         self.0.mcp.close_all().await;
         for runtime in runtimes {
             runtime.shutdown_all().await;

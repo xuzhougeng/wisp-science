@@ -24,9 +24,6 @@ use crate::{
     reuse::{self, Dialog, Mode, Selection},
 };
 
-/// How many conversations the destination list shows at once.
-const DESTINATIONS: usize = 50;
-
 impl Workspace {
     /// Whether the open conversation is run by an ACP agent, whose turns
     /// are not saved here to be quoted.
@@ -72,6 +69,9 @@ impl Workspace {
             return;
         };
         self.reuse_loading = true;
+        self.reuse_request += 1;
+        let request = self.reuse_request;
+        let current = self.state.selection();
         self.notice = None;
         let reply = self.backend.render_session_excerpt(
             project,
@@ -83,7 +83,11 @@ impl Workspace {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // Cancelled, or another conversation opened, meanwhile.
-                if !this.reuse_loading || this.reuse_start().is_none_or(|s| s.session != session) {
+                if this.reuse_request != request
+                    || !this.state.current(&current)
+                    || !this.reuse_loading
+                    || this.reuse_start().is_none_or(|s| s.session != session)
+                {
                     return;
                 }
                 this.reuse_loading = false;
@@ -95,6 +99,7 @@ impl Workspace {
                             field.update(cx, |input, cx| input.set_value("", window, cx));
                         }
                         this.layers.open(Layer::SessionReuse);
+                        this.load_reuse_destinations(false, window, cx);
                     }
                     Err(error) => {
                         this.notice = Some(fill(
@@ -136,6 +141,49 @@ impl Workspace {
         }
     }
 
+    pub(super) fn load_reuse_destinations(
+        &mut self,
+        more: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        let Some(project) = selection.project.clone() else {
+            return;
+        };
+        let query = self.reuse_fields[2].read(cx).value().to_string();
+        let Some(dialog) = self.reuse.as_mut() else {
+            return;
+        };
+        let Some((request, pages)) = dialog.destinations.load(&query, more) else {
+            return;
+        };
+        let id = dialog.id;
+        let reply = self.backend.reuse_destinations(
+            project,
+            dialog.excerpt.session_id.clone(),
+            query,
+            pages,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply)
+                .await
+                .map_err(|error| crate::i18n::host(&error));
+            let _ = this.update(cx, |this, cx| {
+                if !this.state.current(&selection) {
+                    return;
+                }
+                if let Some(dialog) = this.reuse.as_mut().filter(|dialog| dialog.id == id)
+                    && dialog.destinations.receive(request, pages, result)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Has the conversation's model distill the turns, with the focus as
     /// it reads now; the draft replaces what the field holds.
     fn generate_experience(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,6 +191,7 @@ impl Workspace {
             return;
         };
         let focus = self.reuse_fields[0].read(cx).value().trim().to_owned();
+        let selection = self.state.selection();
         let Some(dialog) = self.reuse.as_mut() else {
             return;
         };
@@ -150,6 +199,7 @@ impl Workspace {
             return;
         };
         self.reuse_error = None;
+        let id = dialog.id;
         let session = dialog.excerpt.session_id.clone();
         let reply = self.backend.draft_session_experience(
             project,
@@ -161,11 +211,10 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some(dialog) = this
-                    .reuse
-                    .as_mut()
-                    .filter(|dialog| dialog.excerpt.session_id == session)
-                else {
+                if !this.state.current(&selection) {
+                    return;
+                }
+                let Some(dialog) = this.reuse.as_mut().filter(|dialog| dialog.id == id) else {
                     return;
                 };
                 if !dialog.generated(ticket) {
@@ -196,6 +245,7 @@ impl Workspace {
             return;
         };
         let draft = self.reuse_fields[1].read(cx).value().to_string();
+        let selection = self.state.selection();
         let Some(dialog) = self.reuse.as_mut() else {
             return;
         };
@@ -204,6 +254,7 @@ impl Workspace {
         }
         dialog.busy = true;
         self.reuse_error = None;
+        let id = dialog.id;
         let session = dialog.excerpt.session_id.clone();
         let text = reuse::memory_text(&dialog.excerpt, &draft);
         let reply = self
@@ -212,11 +263,12 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(dialog) = this
-                    .reuse
-                    .as_mut()
-                    .filter(|dialog| dialog.excerpt.session_id == session)
+                if !this.state.current(&selection)
+                    || this.reuse.as_ref().is_none_or(|dialog| dialog.id != id)
                 {
+                    return;
+                }
+                if let Some(dialog) = this.reuse.as_mut().filter(|dialog| dialog.id == id) {
                     dialog.busy = false;
                     match &result {
                         // Unless it was changed while it was being kept.
@@ -262,37 +314,40 @@ impl Workspace {
         let Some(quote) = reuse::quote(dialog.mode, &dialog.excerpt, &draft) else {
             return;
         };
-        match dialog.destination.clone() {
-            Some(target) => self.deliver_reuse(target, quote, window, cx),
-            None => {
-                dialog.busy = true;
-                self.reuse_error = None;
-                let selection = self.state.selection();
-                let reply = self.backend.create_conversation(project);
-                cx.spawn_in(window, async move |this, cx| {
-                    let result = receive(reply).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if let Some(dialog) = this.reuse.as_mut() {
-                            dialog.busy = false;
-                        }
-                        // The conversation the quote came from was left.
-                        if !this.state.current(&selection) || this.reuse.is_none() {
-                            return;
-                        }
-                        match result {
-                            Ok(id) => {
-                                this.deliver_reuse(id, quote, window, cx);
-                                this.load_sessions(window, cx);
-                            }
-                            Err(error) => this.reuse_error = Some(crate::i18n::host(&error)),
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+        dialog.busy = true;
+        self.reuse_error = None;
+        let id = dialog.id;
+        let selection = self.state.selection();
+        let reply = self.backend.prepare_reuse_destination(
+            project,
+            dialog.excerpt.session_id.clone(),
+            dialog.destination.clone(),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.state.current(&selection) {
+                    return;
+                }
+                let Some(dialog) = this.reuse.as_mut().filter(|dialog| dialog.id == id) else {
+                    return;
+                };
+                dialog.busy = false;
+                match result {
+                    Ok(target) => {
+                        this.deliver_reuse(target, quote, window, cx);
+                        this.load_sessions(window, cx);
+                    }
+                    Err(error) => {
+                        this.reuse_error = Some(crate::i18n::host(&error));
+                        this.load_reuse_destinations(false, window, cx);
+                    }
+                }
                 cx.notify();
-            }
-        }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn deliver_reuse(
@@ -494,16 +549,6 @@ impl Workspace {
                 ),
         };
         // Where the quote goes.
-        let query = self.reuse_fields[2].read(cx).value().to_string();
-        let source = dialog.excerpt.session_id.as_str();
-        let project = self.state.project.as_deref().unwrap_or_default();
-        let found = reuse::destinations(
-            &self.sessions,
-            project,
-            source,
-            |id| self.dispatched.contains_key(id),
-            &query,
-        );
         let mut list = div()
             .id("reuse-destinations")
             .v_flex()
@@ -511,7 +556,7 @@ impl Workspace {
             .max_h(px(200.))
             .overflow_y_scroll();
         let new_chat = (None, tr("New conversation").to_owned());
-        let rows = std::iter::once(new_chat).chain(found.iter().take(DESTINATIONS).map(|row| {
+        let rows = std::iter::once(new_chat).chain(dialog.destinations.rows.iter().map(|row| {
             let title = crate::present::one_line(&row.title);
             let title = if title.trim().is_empty() {
                 tr("Untitled conversation").to_owned()
@@ -542,8 +587,32 @@ impl Workspace {
                     })),
             );
         }
-        if found.len() > DESTINATIONS {
-            list = list.child(label(tr("Type more of a title to find the others.")));
+        if dialog.destinations.loading {
+            list = list.child(label(tr("Loading conversations…")));
+        } else if let Some(error) = &dialog.destinations.error {
+            list = list.child(error_banner(error, cx)).child(
+                Button::new("reuse-destinations-retry")
+                    .label(tr("Retry"))
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let more = this
+                            .reuse
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.destinations.more);
+                        this.load_reuse_destinations(more, window, cx);
+                    })),
+            );
+        } else if dialog.destinations.more {
+            list = list.child(
+                Button::new("reuse-destinations-more")
+                    .label(tr("Load more conversations"))
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.load_reuse_destinations(true, window, cx)
+                    })),
+            );
+        } else if dialog.destinations.rows.is_empty() {
+            list = list.child(label(tr("No conversation matches.")));
         }
         card = card
             .child(label(tr("Destination")))

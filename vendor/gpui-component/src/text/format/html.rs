@@ -73,6 +73,20 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<node::Node, Sh
         parse_node(&dom.document, &mut paragraph, cx).unwrap_or(node::Node::Unknown);
     let node = node.compact();
 
+    let mut pending = vec![&node];
+    while let Some(current) = pending.pop() {
+        match current {
+            node::Node::Table(table) => {
+                table.grid().map_err(SharedString::from)?;
+            }
+            node::Node::Root { children }
+            | node::Node::List { children, .. }
+            | node::Node::ListItem { children, .. }
+            | node::Node::Blockquote { children } => pending.extend(children),
+            _ => {}
+        }
+    }
+
     Ok(node)
 }
 
@@ -167,9 +181,28 @@ fn attr_width_height(
     (width, height)
 }
 
-fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
+fn table_align(attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<node::ColumnumnAlign> {
+    match attr_value(attrs, local_name!("align"))?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "left" => Some(node::ColumnumnAlign::Left),
+        "center" => Some(node::ColumnumnAlign::Center),
+        "right" => Some(node::ColumnumnAlign::Right),
+        _ => None,
+    }
+}
+
+fn parse_table_row(table: &mut Table, node: &Rc<Node>, inherited: Option<node::ColumnumnAlign>) {
+    let NodeData::Element { name, attrs, .. } = &node.data else {
+        return;
+    };
+    if name.local != local_name!("tr") {
+        return;
+    }
+    let align = table_align(attrs).or(inherited);
     let mut row = TableRow::default();
-    let mut count = 0;
     for child in node.children.borrow().iter() {
         match child.data {
             NodeData::Element {
@@ -177,35 +210,63 @@ fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
                 ref attrs,
                 ..
             } if name.local == local_name!("td") || name.local == local_name!("th") => {
-                if child.children.borrow().is_empty() {
-                    continue;
-                }
-
-                count += 1;
-                parse_table_cell(&mut row, child, attrs);
+                parse_table_cell(
+                    &mut row,
+                    child,
+                    attrs,
+                    align,
+                    name.local == local_name!("th"),
+                );
             }
             _ => {}
         }
     }
 
-    if count > 0 {
-        table.children.push(row);
-    }
+    table.children.push(row);
 }
 
 fn parse_table_cell(
     row: &mut node::TableRow,
     node: &Rc<Node>,
     attrs: &RefCell<Vec<html5ever::Attribute>>,
+    inherited: Option<node::ColumnumnAlign>,
+    header: bool,
 ) {
     let mut paragraph = Paragraph::default();
     for child in node.children.borrow().iter() {
         parse_paragraph(&mut paragraph, child);
     }
     let width = attr_width_height(attrs).0;
+    if header {
+        for child in &mut paragraph.children {
+            child
+                .marks
+                .push((0..child.text.len(), TextMark::default().bold()));
+        }
+    }
+    let span_value = |name| {
+        attr_value(attrs, name).map_or(1, |raw| {
+            let raw = raw.trim();
+            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return 1;
+            }
+            // Keep numeric overflow distinguishable from malformed syntax so
+            // the grid refuses it instead of silently unmerging the cell.
+            raw.parse::<usize>().unwrap_or(usize::MAX)
+        })
+    };
+    let span = super::super::CellSpan {
+        columns: span_value(local_name!("colspan")).max(1),
+        rows: span_value(local_name!("rowspan")),
+    };
     let table_cell = node::TableCell {
         children: paragraph,
         width,
+        span,
+        header,
+        align: table_align(attrs)
+            .or(inherited)
+            .or(header.then_some(node::ColumnumnAlign::Center)),
     };
     row.children.push(table_cell);
 }
@@ -228,6 +289,33 @@ fn trim_text(text: &str) -> String {
     }
 
     out
+}
+
+/// Keep embedded images in order through inline formatting and link wrappers.
+/// The original flattened text path remains sufficient for text-only children.
+fn append_child_paragraph(
+    paragraph: &mut Paragraph,
+    children: Paragraph,
+    text: &str,
+    marks: &[(Range<usize>, TextMark)],
+    outer: Option<&TextMark>,
+) {
+    if !children.children.iter().any(|child| child.image.is_some()) {
+        paragraph.push(InlineNode::new(text.to_owned()).marks(marks.to_vec()));
+        return;
+    }
+    for mut child in children.children {
+        if let Some(mark) = outer {
+            if let Some(image) = &mut child.image {
+                if let Some(link) = &mark.link {
+                    image.link.get_or_insert_with(|| link.clone());
+                }
+            } else if !child.text.is_empty() {
+                child.marks.push((0..child.text.len(), mark.clone()));
+            }
+        }
+        paragraph.push(child);
+    }
 }
 
 fn parse_paragraph(
@@ -258,6 +346,10 @@ fn parse_paragraph(
             paragraph.push_str(&text);
         }
         NodeData::Element { name, attrs, .. } => match name.local {
+            local_name!("br") => {
+                text.push('\n');
+                paragraph.push_str(&text);
+            }
             local_name!("em") | local_name!("i") => {
                 let mut child_paragraph = Paragraph::default();
                 for child in node.children.borrow().iter() {
@@ -265,7 +357,13 @@ fn parse_paragraph(
                     merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
                 }
                 marks.push((0..text.len(), TextMark::default().italic()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+                append_child_paragraph(
+                    paragraph,
+                    child_paragraph,
+                    &text,
+                    &marks,
+                    marks.last().map(|(_, mark)| mark),
+                );
             }
             local_name!("strong") | local_name!("b") => {
                 let mut child_paragraph = Paragraph::default();
@@ -274,7 +372,13 @@ fn parse_paragraph(
                     merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
                 }
                 marks.push((0..text.len(), TextMark::default().bold()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+                append_child_paragraph(
+                    paragraph,
+                    child_paragraph,
+                    &text,
+                    &marks,
+                    marks.last().map(|(_, mark)| mark),
+                );
             }
             local_name!("del") | local_name!("s") => {
                 let mut child_paragraph = Paragraph::default();
@@ -283,7 +387,13 @@ fn parse_paragraph(
                     merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
                 }
                 marks.push((0..text.len(), TextMark::default().strikethrough()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+                append_child_paragraph(
+                    paragraph,
+                    child_paragraph,
+                    &text,
+                    &marks,
+                    marks.last().map(|(_, mark)| mark),
+                );
             }
             local_name!("code") => {
                 let mut child_paragraph = Paragraph::default();
@@ -292,7 +402,13 @@ fn parse_paragraph(
                     merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
                 }
                 marks.push((0..text.len(), TextMark::default().code()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+                append_child_paragraph(
+                    paragraph,
+                    child_paragraph,
+                    &text,
+                    &marks,
+                    marks.last().map(|(_, mark)| mark),
+                );
             }
             local_name!("a") => {
                 let mut child_paragraph = Paragraph::default();
@@ -311,13 +427,21 @@ fn parse_paragraph(
                         ..Default::default()
                     }),
                 ));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+                append_child_paragraph(
+                    paragraph,
+                    child_paragraph,
+                    &text,
+                    &marks,
+                    marks.last().map(|(_, mark)| mark),
+                );
             }
             local_name!("img") => {
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
-                    if cfg!(debug_assertions) {
-                        tracing::warn!("Image node missing src attribute");
-                    }
+                    text = format!(
+                        "[{}]",
+                        attr_value(attrs, local_name!("alt")).unwrap_or_default()
+                    );
+                    paragraph.push_str(&text);
                     return (text, marks);
                 };
 
@@ -341,7 +465,7 @@ fn parse_paragraph(
                     let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
                     merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
                 }
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+                append_child_paragraph(paragraph, child_paragraph, &text, &marks, None);
             }
         },
         _ => {
@@ -350,7 +474,7 @@ fn parse_paragraph(
                 let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
                 merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
             }
-            paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+            append_child_paragraph(paragraph, child_paragraph, &text, &marks, None);
         }
     }
 
@@ -416,10 +540,11 @@ fn parse_node(
                 consume_paragraph(&mut children, paragraph);
 
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
-                    if cfg!(debug_assertions) {
-                        tracing::warn!("image node missing src attribute");
-                    }
-                    return None;
+                    children.push(node::Node::Paragraph(Paragraph::new(format!(
+                        "[{}]",
+                        attr_value(attrs, local_name!("alt")).unwrap_or_default()
+                    ))));
+                    return Some(node::Node::Root { children });
                 };
 
                 let alt = attr_value(&attrs, local_name!("alt"));
@@ -445,8 +570,33 @@ fn parse_node(
             }
             local_name!("ul") | local_name!("ol") => {
                 let ordered = name.local == local_name!("ol");
-                let children = consume_children_nodes(node, paragraph, cx);
-                Some(node::Node::List { children, ordered })
+                let explicit_start = attr_value(attrs, local_name!("start"))
+                    .and_then(|value| super::super::utils::html_list_integer(&value));
+                let reversed = ordered && attr_value(attrs, local_name!("reversed")).is_some();
+                let mut children = consume_children_nodes(node, paragraph, cx);
+                let count = children.iter().filter(|child| child.is_list_item()).count();
+                let mut next = explicit_start.map(i128::from).unwrap_or(if reversed {
+                    count as i128
+                } else {
+                    1
+                });
+                let start = u32::try_from(next).unwrap_or(1);
+                for child in &mut children {
+                    if let node::Node::ListItem { ordinal, .. } = child {
+                        if ordered {
+                            next = ordinal.unwrap_or(next);
+                            *ordinal = Some(next);
+                            next += if reversed { -1 } else { 1 };
+                        } else {
+                            *ordinal = None;
+                        }
+                    }
+                }
+                Some(node::Node::List {
+                    children,
+                    ordered,
+                    start,
+                })
             }
             local_name!("li") => {
                 let mut children = vec![];
@@ -472,10 +622,19 @@ fn parse_node(
 
                 consume_paragraph(&mut children, paragraph);
 
+                // Empty items and items starting with a nested list still own
+                // a marker, independently of the nested list's numbering.
+                if children.is_empty() || matches!(children.first(), Some(node::Node::List { .. }))
+                {
+                    children.insert(0, node::Node::Paragraph(Paragraph::default()));
+                }
                 Some(node::Node::ListItem {
                     children,
                     spread: false,
                     checked: None,
+                    ordinal: attr_value(attrs, local_name!("value"))
+                        .and_then(|value| super::super::utils::html_list_integer(&value))
+                        .map(i128::from),
                 })
             }
             local_name!("table") => {
@@ -486,15 +645,33 @@ fn parse_node(
                 for child in node.children.borrow().iter() {
                     match child.data {
                         NodeData::Element { ref name, .. }
-                            if name.local == local_name!("tbody")
-                                || name.local == local_name!("thead") =>
+                            if name.local == local_name!("caption") =>
                         {
+                            let mut caption = Paragraph::default();
+                            for part in child.children.borrow().iter() {
+                                parse_paragraph(&mut caption, part);
+                            }
+                            children.push(node::Node::Paragraph(caption));
+                        }
+                        NodeData::Element {
+                            ref name,
+                            ref attrs,
+                            ..
+                        } if name.local == local_name!("tbody")
+                            || name.local == local_name!("thead")
+                            || name.local == local_name!("tfoot") =>
+                        {
+                            let start = table.children.len();
                             for sub_child in child.children.borrow().iter() {
-                                parse_table_row(&mut table, &sub_child);
+                                parse_table_row(&mut table, &sub_child, table_align(attrs));
+                            }
+                            let end = table.children.len();
+                            for row in &mut table.children[start..end] {
+                                row.group_end = Some(end);
                             }
                         }
                         _ => {
-                            parse_table_row(&mut table, &child);
+                            parse_table_row(&mut table, &child, None);
                         }
                     }
                 }
@@ -623,6 +800,105 @@ mod tests {
     }
 
     #[test]
+    fn native_table_parser_keeps_groups_spans_alignment_headers_and_sparse_copy() {
+        let source = "<table><thead><tr><th rowspan='2'>Sample</th><th colspan='2'>Results</th></tr><tr><th>A</th><th align='right'>B</th></tr></thead><tbody align='RIGHT'><tr><td rowspan='0' align='left'>X</td><td>1</td><td>2</td></tr><tr><td align='center'>3</td><td>4</td></tr></tbody><tfoot><tr><td colspan='3'>Total</td></tr></tfoot></table>";
+        let Node::Table(table) = super::parse(source, &mut NodeContext::default()).unwrap() else {
+            panic!("table");
+        };
+        let grid = table.grid().unwrap();
+        assert_eq!((grid.rows, grid.columns), (5, 3));
+        assert_eq!(
+            table
+                .children
+                .iter()
+                .map(|r| r.group_end)
+                .collect::<Vec<_>>(),
+            [Some(2), Some(2), Some(4), Some(4), Some(5)]
+        );
+        assert_eq!(
+            table.children[0].children[0].align,
+            Some(crate::text::node::ColumnumnAlign::Center)
+        );
+        assert!(table.children[0].children[0].header);
+        assert_eq!(
+            table.children[2].children[1].align,
+            Some(crate::text::node::ColumnumnAlign::Right)
+        );
+        assert_eq!(
+            table.children[3].children[0].align,
+            Some(crate::text::node::ColumnumnAlign::Center)
+        );
+        assert_eq!(
+            table.tab_separated_text(),
+            "Sample\tResults\t\n\tA\tB\nX\t1\t2\n\t3\t4\nTotal\t\t"
+        );
+        assert_eq!(
+            grid.cells
+                .iter()
+                .find(|c| c.row == 2 && c.cell == 0)
+                .unwrap()
+                .row_span,
+            2
+        );
+    }
+
+    #[test]
+    fn native_table_parser_rejects_overlap_and_expansion_but_defaults_bad_span_syntax() {
+        for source in [
+            "<table><tr><td>A</td><td rowspan='2'>B</td></tr><tr><td colspan='2'>C</td></tr></table>",
+            "<table><tr><td colspan='257'>A</td></tr></table>",
+            "<table><tr><td colspan='18446744073709551616000'>A</td></tr></table>",
+            "<table><tr><td rowspan='18446744073709551616000'>A</td></tr></table>",
+        ] {
+            assert!(super::parse(source, &mut NodeContext::default()).is_err());
+        }
+        let Node::Table(table) = super::parse("<table><tr><td colspan='bad' rowspan='-1'>A</td><td colspan='0'>B</td></tr><tr></tr></table>", &mut NodeContext::default()).unwrap() else { panic!("table"); };
+        assert_eq!(table.grid().unwrap().rows, 2);
+        assert!(
+            table.children[0]
+                .children
+                .iter()
+                .all(|c| c.span == crate::text::CellSpan::default())
+        );
+    }
+
+    #[test]
+    fn native_table_parser_keeps_adjacent_body_groups_separate() {
+        let source = "<table><tbody><tr><td rowspan='0'>First</td><td>A</td></tr><tr><td>B</td></tr></tbody><tbody><tr><td rowspan='0'>Second</td><td>C</td></tr><tr><td>D</td></tr></tbody></table>";
+        let Node::Table(table) = super::parse(source, &mut NodeContext::default()).unwrap() else {
+            panic!("table");
+        };
+        assert_eq!(
+            table
+                .children
+                .iter()
+                .map(|r| r.group_end)
+                .collect::<Vec<_>>(),
+            [Some(2), Some(2), Some(4), Some(4)]
+        );
+        assert_eq!(table.tab_separated_text(), "First\tA\n\tB\nSecond\tC\n\tD");
+    }
+
+    #[test]
+    fn native_table_parser_keeps_explicit_breaks_inside_cells_and_inline_marks() {
+        let Node::Table(table) = super::parse(
+            "<table><tr><td>first<br>second<strong><br>third</strong></td></tr></table>",
+            &mut NodeContext::default(),
+        )
+        .unwrap() else {
+            panic!("table");
+        };
+        let content: String = table.children[0].children[0]
+            .children
+            .children
+            .iter()
+            .map(|n| n.text.as_ref())
+            .collect();
+        assert_eq!(content, "first\nsecond\nthird");
+        assert_eq!(table.tab_separated_text(), "first second third");
+    }
+
+    #[test]
     fn test_keep_spaces() {
         let html = r#"<p>and <code>code</code> text</p>"#;
         let mut cx = NodeContext::default();
@@ -667,6 +943,111 @@ mod tests {
         assert_eq!(super::value_to_length("100%"), Some(relative(1.)));
         assert_eq!(super::value_to_length("56%"), Some(relative(0.56)));
         assert_eq!(super::value_to_length("240"), Some(px(240.).into()));
+    }
+
+    #[test]
+    fn notebook_html_source_less_images_render_literal_alternative_text() {
+        let mut cx = NodeContext::default();
+        for source in [
+            r#"<img alt="![literal](https://invalid/image) &amp; &lt;b&gt;">"#,
+            r#"<p><span><img alt="![literal](https://invalid/image) &amp; &lt;b&gt;"></span></p>"#,
+        ] {
+            let Node::Paragraph(paragraph) = super::parse(source, &mut cx).unwrap() else {
+                panic!("expected paragraph");
+            };
+            assert!(!paragraph.children.iter().any(|child| child.image.is_some()));
+            let text = paragraph
+                .children
+                .iter()
+                .map(|child| child.text.as_ref())
+                .collect::<String>();
+            assert_eq!(text, "[![literal](https://invalid/image) & <b>]");
+            assert!(
+                !paragraph
+                    .children
+                    .iter()
+                    .flat_map(|child| &child.marks)
+                    .any(|(_, mark)| mark.link.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn notebook_html_images_survive_nested_inline_wrappers_in_order() {
+        let mut cx = NodeContext::default();
+        let Node::Paragraph(paragraph) = super::parse(
+            r#"<p>before<span><strong>bold<img src="wisp-notebook-attachment:1" alt="plot"><em>after</em></strong></span>end</p>"#,
+            &mut cx,
+        ).unwrap() else { panic!("expected a paragraph"); };
+        let order = paragraph
+            .children
+            .iter()
+            .map(|child| {
+                child
+                    .image
+                    .as_ref()
+                    .map(|i| i.url.to_string())
+                    .unwrap_or_else(|| child.text.to_string())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            order,
+            [
+                "before",
+                "bold",
+                "wisp-notebook-attachment:1",
+                "after",
+                "end"
+            ]
+        );
+        let bold = &paragraph.children[1];
+        assert!(
+            bold.marks
+                .iter()
+                .any(|(range, mark)| range == &(0..4) && mark.bold)
+        );
+        let after = &paragraph.children[3];
+        assert!(after.marks.iter().any(|(_, mark)| mark.bold));
+        assert!(after.marks.iter().any(|(_, mark)| mark.italic));
+    }
+
+    #[test]
+    fn notebook_html_image_links_apply_only_to_their_own_wrapped_images() {
+        let mut cx = NodeContext::default();
+        let Node::Paragraph(paragraph) = super::parse(
+            r#"<p><a href="https://example.invalid/figure" title="Figure"><span><img src="wisp-notebook-attachment:1"></span>caption</a><span><a href="https://example.invalid/text">text</a><img src="wisp-notebook-attachment:2"></span></p>"#,
+            &mut cx,
+        ).unwrap() else { panic!("expected a paragraph"); };
+        let images = paragraph
+            .children
+            .iter()
+            .filter_map(|child| child.image.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(images.len(), 2);
+        let link = images[0].link.as_ref().unwrap();
+        assert_eq!(link.url.as_ref(), "https://example.invalid/figure");
+        assert_eq!(link.title.as_ref().unwrap().to_string(), "Figure");
+        assert!(images[1].link.is_none());
+        let caption = paragraph
+            .children
+            .iter()
+            .find(|child| child.text.as_ref() == "caption")
+            .unwrap();
+        assert!(caption.marks.iter().any(|(_, mark)| {
+            mark.link
+                .as_ref()
+                .is_some_and(|link| link.url.as_ref() == "https://example.invalid/figure")
+        }));
+    }
+
+    #[test]
+    fn notebook_html_table_cells_keep_nested_images_and_surrounding_text() {
+        let mut cx = NodeContext::default();
+        let node = super::parse(r#"<table><tr><td>before<span><em><img src="wisp-notebook-attachment:1" alt="plot"></em></span>after</td></tr></table>"#, &mut cx).unwrap();
+        let text = node.to_markdown();
+        assert!(text.contains("![plot](wisp-notebook-attachment:1)"));
+        assert!(text.find("before").unwrap() < text.find("![plot]").unwrap());
+        assert!(text.find("![plot]").unwrap() < text.find("after").unwrap());
     }
 
     #[test]

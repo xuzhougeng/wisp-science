@@ -76,7 +76,7 @@ async fn fire_schedule(app: AppHandle, schedule: ScheduleRecord, now: i64, advan
         let new_next = next_slot_after(schedule.next_run_at, schedule.interval_secs, now);
         match state
             .store
-            .claim_schedule_fire(&schedule.id, schedule.next_run_at, new_next, now)
+            .claim_schedule_fire_for_host(&schedule.id, schedule.next_run_at, new_next, now, None)
             .await
         {
             Ok(true) => {}
@@ -309,6 +309,13 @@ async fn fire_session_timer(
     };
     // Re-read after acquiring the workflow: pause/delete/edit can race a tick.
     let schedule = load_schedule(state, &scheduled.id).await?;
+    if !wisp_store::schedule_fired_by(&schedule, None) {
+        return if advance {
+            Ok(())
+        } else {
+            Err("This timer now runs in GPUI.".into())
+        };
+    }
     if advance && (!schedule.enabled || schedule.next_run_at != scheduled.next_run_at) {
         return Ok(());
     }
@@ -316,11 +323,12 @@ async fn fire_session_timer(
     if advance
         && !state
             .store
-            .claim_schedule_fire(
+            .claim_schedule_fire_for_host(
                 &schedule.id,
                 schedule.next_run_at,
                 next_slot_after(schedule.next_run_at, schedule.interval_secs, now),
                 now,
+                None,
             )
             .await
             .map_err(|e| e.to_string())?

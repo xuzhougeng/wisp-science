@@ -1,0 +1,14 @@
+tetrahedral carbon (native preview fixture)
+Wisp                3D
+Authored tetrahedron; the first atom is bonded to four distinct halogens.
+  5  4  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.0000    1.0000    1.0000 F   0  0  0  0  0  0  0  0  0  0  0  0
+   -1.0000   -1.0000    1.0000 Cl  0  0  0  0  0  0  0  0  0  0  0  0
+   -1.0000    1.0000   -1.0000 Br  0  0  0  0  0  0  0  0  0  0  0  0
+    1.0000   -1.0000   -1.0000 I   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0
+  1  3  1  0
+  1  4  1  0
+  1  5  1  0
+M  END

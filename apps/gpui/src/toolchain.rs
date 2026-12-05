@@ -7,8 +7,141 @@ use crate::{
     present::Tone,
 };
 
-/// The tools offered, by the host's id. uv comes with Python.
-pub const CHOICES: [&str; 3] = ["python", "r", "node"];
+/// The tools offered, by the host's id. uv can also be installed separately
+/// when Python is already available.
+pub const CHOICES: [&str; 4] = ["uv", "python", "r", "node"];
+
+/// One status watcher at a time. Starting an installation invalidates an
+/// in-flight idle read, which must not hide the new install or stop its poll.
+#[derive(Default)]
+pub struct Watch {
+    generation: u64,
+    active: bool,
+    pub starting: bool,
+}
+
+impl Watch {
+    pub fn begin(&mut self) -> Option<u64> {
+        if self.active || self.starting {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.active = true;
+        Some(self.generation)
+    }
+
+    pub fn accepts(&self, ticket: u64) -> bool {
+        self.active && self.generation == ticket
+    }
+
+    pub fn finish(&mut self, ticket: u64, keep: bool) {
+        if self.accepts(ticket) {
+            self.active = keep;
+        }
+    }
+
+    pub fn start_install(&mut self) -> bool {
+        if self.starting {
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.active = false;
+        self.starting = true;
+        true
+    }
+}
+
+/// Detection is shared by Settings and onboarding. Late checks cannot replace
+/// a newer result after a path edit or an installation.
+#[derive(Default)]
+pub struct Discovery {
+    generation: u64,
+    pub loading: bool,
+    pub result: Option<Result<wisp_dto::LocalEnvironmentStatus, String>>,
+}
+
+impl Discovery {
+    pub fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = true;
+        self.generation
+    }
+
+    pub fn finish(
+        &mut self,
+        ticket: u64,
+        result: Result<wisp_dto::LocalEnvironmentStatus, String>,
+    ) -> bool {
+        if ticket != self.generation {
+            return false;
+        }
+        self.loading = false;
+        self.result = Some(result);
+        true
+    }
+
+    pub fn ready(&self) -> bool {
+        !self.loading && matches!(self.result, Some(Ok(_)))
+    }
+
+    pub fn missing(&self, tool: &str) -> bool {
+        let Some(Ok(report)) = &self.result else {
+            return false;
+        };
+        let key = match tool {
+            "python" => "python_executable",
+            "r" => "rscript_executable",
+            "uv" => "uv_executable",
+            "node" => "node_executable",
+            _ => return false,
+        };
+        !self.loading && !report.paths.contains_key(key)
+    }
+
+    pub fn update_choices(&self, choices: &mut Vec<&'static str>, touched: bool) {
+        if !self.ready() {
+            return;
+        }
+        choices.retain(|tool| self.missing(tool));
+        if !touched {
+            *choices = ["python", "uv"]
+                .into_iter()
+                .find(|tool| self.missing(tool))
+                .into_iter()
+                .collect();
+        }
+    }
+
+    pub fn line(&self) -> String {
+        if self.loading || self.result.is_none() {
+            return tr("Checking installed tools…").into();
+        }
+        match self.result.as_ref().unwrap() {
+            Err(error) => crate::i18n::host(error),
+            Ok(report) => {
+                let names: Vec<_> = [
+                    ("Python", "python_executable"),
+                    ("R", "rscript_executable"),
+                    ("uv", "uv_executable"),
+                    ("Node.js", "node_executable"),
+                    ("npm", "npm_executable"),
+                    ("sci", "sci_executable"),
+                    ("pixi", "pixi_executable"),
+                    ("cua-driver", "cua_driver_executable"),
+                ]
+                .into_iter()
+                .filter(|(_, key)| report.paths.contains_key(*key))
+                .map(|(name, _)| name)
+                .collect();
+                if names.is_empty() {
+                    tr("No local tools detected. Set a path or choose tools to install.").into()
+                } else {
+                    fill(tr("Available tools: {}"), &[&names.join(", ")])
+                }
+            }
+        }
+    }
+}
 
 pub fn tool_name(id: &str) -> &'static str {
     match id {
@@ -94,6 +227,68 @@ pub fn outcome(status: &ToolchainStatus) -> Option<(String, Tone)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_idle_read_cannot_hide_a_new_install_or_stop_its_watcher() {
+        let mut watch = Watch::default();
+        let idle = watch.begin().unwrap();
+        assert!(watch.begin().is_none());
+        assert!(watch.start_install());
+        assert!(!watch.start_install());
+        assert!(!watch.accepts(idle));
+        assert!(watch.begin().is_none());
+        watch.starting = false; // The start request resolved.
+        let install = watch.begin().unwrap();
+        watch.finish(idle, false);
+        assert!(watch.accepts(install));
+        watch.finish(install, true);
+        assert!(watch.accepts(install));
+        watch.finish(install, false);
+        assert!(!watch.accepts(install));
+        assert!(watch.begin().is_some());
+    }
+
+    #[test]
+    fn discovery_offers_only_missing_tools_and_rejects_stale_checks() {
+        let mut discovery = Discovery::default();
+        assert!(!discovery.ready());
+        assert!(!discovery.missing("python"));
+        let old = discovery.begin();
+        let newer = discovery.begin();
+        assert!(!discovery.finish(old, Err("old failure".into())));
+        assert!(discovery.loading);
+        let report = wisp_dto::LocalEnvironmentStatus {
+            paths: [
+                ("python_executable".into(), "/python".into()),
+                ("node_executable".into(), "/node".into()),
+            ]
+            .into(),
+            warning: None,
+        };
+        assert!(discovery.finish(newer, Ok(report)));
+        assert!(discovery.ready());
+        assert!(!discovery.missing("python"));
+        assert!(discovery.missing("uv"));
+        assert!(!discovery.missing("unknown"));
+        assert_eq!(discovery.line(), "Available tools: Python, Node.js");
+        let mut choices = vec!["python", "node", "r"];
+        discovery.update_choices(&mut choices, true);
+        assert_eq!(choices, ["r"]); // A user's remaining choice is preserved.
+        discovery.update_choices(&mut choices, false);
+        assert_eq!(choices, ["uv"]); // Python is never reinstalled for missing uv.
+        let next = discovery.begin();
+        assert!(!discovery.missing("r"));
+        assert_eq!(discovery.line(), "Checking installed tools…");
+        assert!(discovery.finish(next, Err("detection failed".into())));
+        assert!(!discovery.ready());
+        assert!(!discovery.missing("python"));
+        assert_eq!(discovery.line(), "detection failed");
+        let empty = discovery.begin();
+        discovery.finish(empty, Ok(Default::default()));
+        discovery.update_choices(&mut choices, false);
+        assert_eq!(choices, ["python"]);
+        assert!(discovery.line().starts_with("No local tools detected."));
+    }
 
     fn status(state: &str) -> ToolchainStatus {
         ToolchainStatus {

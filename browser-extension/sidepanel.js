@@ -9,6 +9,7 @@ const T = zh
       send: "提问",
       stop: "停止",
       stopping: "正在停止…",
+      stopped: "已停止",
       newChat: "新对话",
       empty: "问问这个页面有没有你需要的信息。先选中一段文字，就只针对那一段提问。",
       thinking: "思考中…",
@@ -33,6 +34,7 @@ const T = zh
       send: "Ask",
       stop: "Stop",
       stopping: "Stopping…",
+      stopped: "Stopped",
       newChat: "New chat",
       empty: "Ask whether this page has what you need. Select text first to ask about just that passage.",
       thinking: "Thinking…",
@@ -164,6 +166,10 @@ function showApproval(message) {
 }
 
 function onMessage(message) {
+  if (message && message.type === "side_disconnected") {
+    if (pending) fail(T.interrupted);
+    return;
+  }
   if (!pending || !message || message.id !== pending.id) return;
   switch (message.type) {
     case "side_sent": {
@@ -188,6 +194,11 @@ function onMessage(message) {
       renderMarkdown(pending.answer, pending.text);
       scrollToEnd();
       break;
+    case "side_replace":
+      pending.text = message.text || "";
+      renderMarkdown(pending.answer, pending.text);
+      scrollToEnd();
+      break;
     case "side_tool":
       if (message.state === "started") {
         // Text written after the tool call starts a new paragraph.
@@ -203,7 +214,7 @@ function onMessage(message) {
     case "side_done":
       // The page text is in the conversation only once the turn was accepted.
       if (pending.sentUrl) conv.sentUrl = pending.sentUrl;
-      renderMarkdown(pending.answer, message.answer || pending.text || T.noReply);
+      renderMarkdown(pending.answer, message.answer || pending.text || (message.stopped ? T.stopped : T.noReply));
       finish();
       scrollToEnd();
       break;

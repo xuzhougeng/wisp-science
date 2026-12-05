@@ -109,6 +109,18 @@ impl AssetSource for Assets {
     }
 }
 
+/// Resolve user metadata to a name from the embedded native icon set.
+pub fn known_icon(name: &str) -> Option<&'static str> {
+    ICONS
+        .iter()
+        .filter_map(|(path, _)| {
+            let path: &'static str = path;
+            path.strip_prefix("icons/")
+                .and_then(|p| p.strip_suffix(".svg"))
+        })
+        .find(|known| *known == name)
+}
+
 pub fn icon_path(name: &str) -> SharedString {
     debug_assert!(
         ICONS.iter().any(|(path, _)| path

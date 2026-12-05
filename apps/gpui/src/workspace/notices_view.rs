@@ -19,7 +19,7 @@ use crate::{
 
 impl Workspace {
     /// The project this window shows, or none on the home page.
-    pub(super) fn shown_project(&self) -> Option<String> {
+    pub(crate) fn shown_project(&self) -> Option<String> {
         (self.screen == Screen::Project)
             .then(|| self.state.project.clone())
             .flatten()

@@ -31,11 +31,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if tab != PanelTab::Memory {
+            self.leave_memory();
+        }
         self.layers.close(Layer::FilePreview);
         self.layers.close(Layer::PanelTabMenu);
         // The panel's preview, not a document shown in the centre.
         if !self.preview_in_centre() {
             self.files.close_preview();
+            self.file_rich_preview = None;
+            self.file_workbook = None;
         }
         // What a tab showed in place of its list is not left open, out of
         // sight, for Escape to close.
@@ -957,6 +962,11 @@ impl Workspace {
                 }
             }
             if expanded {
+                if let Some(environment) =
+                    self.render_run_environment(run, &format!("panel-{}", run.id), window, cx)
+                {
+                    below = below.child(environment);
+                }
                 let whole = self.run_logs.get(&run.id);
                 let shown = match whole {
                     Some(Ok(log)) => present::whole_log(log),
@@ -1089,6 +1099,30 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Open the owner's evidence, including from the project-wide list. The
+    /// current conversation is kept when it already owns the artifact.
+    fn show_artifact_provenance(
+        &mut self,
+        project: &str,
+        artifact: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = panel::artifact_provenance_session(
+            project,
+            self.state.project.as_deref(),
+            &self.artifacts,
+            artifact,
+        )
+        .map(str::to_owned) else {
+            return;
+        };
+        if self.state.session.as_deref() != Some(session.as_str()) {
+            self.open_session(project.to_owned(), session, window, cx);
+        }
+        self.show_panel_tab(PanelTab::Provenance, window, cx);
     }
 
     /// Where an artifact came from, under its row.
@@ -1378,7 +1412,7 @@ impl Workspace {
                 row = row.action(
                     surfaces::icon_action(
                         ("artifact-origin", index),
-                        "timeline",
+                        "code",
                         tr("Which tool call wrote it"),
                         tone(asked),
                         cx,
@@ -1392,6 +1426,22 @@ impl Workspace {
                             window,
                             cx,
                         )
+                    })),
+                );
+            }
+            if let Some(project) = self.state.project.clone() {
+                let id = artifact.id.clone();
+                row = row.action(
+                    surfaces::icon_action(
+                        ("artifact-provenance", index),
+                        "timeline",
+                        tr("Provenance"),
+                        surfaces::IconTone::Faded,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.show_artifact_provenance(&project, &id, window, cx)
                     })),
                 );
             }

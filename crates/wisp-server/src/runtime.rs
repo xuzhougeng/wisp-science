@@ -385,6 +385,7 @@ pub async fn build(
     plan_mode: bool,
     service_keys: &[(String, String)],
     extra_tools: Vec<Box<dyn wisp_tools::Tool>>,
+    restricted_resources: bool,
     subagent: &ModelConfig,
     decision: Option<wisp_llm::systemone::DecisionModel>,
     browser: Option<Arc<crate::browser::Bridge>>,
@@ -441,7 +442,12 @@ pub async fn build(
     // The bundled literature and biology connectors that are switched on.
     // They only read, and a name a built-in tool already has stays the
     // built-in's.
-    for tool in connector_tools(store, service_keys).await {
+    let bundled = if restricted_resources {
+        vec![]
+    } else {
+        connector_tools(store, service_keys).await
+    };
+    for tool in bundled {
         let domain = wisp_bio::domain_for_tool(tool.name()).unwrap_or_default();
         let given = connectors.as_ref().is_none_or(|ids| ids.contains(domain));
         if given && tools.get(tool.name()).is_none() {
@@ -451,11 +457,12 @@ pub async fn build(
     // What the user's own MCP servers offer; a name already taken stays
     // with the tool that had it.
     for tool in extra_tools {
-        let given = servers.as_ref().is_none_or(|prefixes| {
-            prefixes
-                .iter()
-                .any(|prefix| tool.name().starts_with(prefix.as_str()))
-        });
+        let given = restricted_resources
+            || servers.as_ref().is_none_or(|prefixes| {
+                prefixes
+                    .iter()
+                    .any(|prefix| tool.name().starts_with(prefix.as_str()))
+            });
         if given && tools.get(tool.name()).is_none() {
             tools.add(tool);
         }
@@ -569,7 +576,10 @@ pub async fn build(
     }
     // Context the user attached to this turn only. It goes in front of
     // their request and is not saved with the conversation.
-    for injection in reference_context(store, &skills, references, frame, &root).await? {
+    for injection in reference_context(store, &skills, references, frame, &root)
+        .await?
+        .text
+    {
         agent.ctx.inject_user(injection);
     }
     // A lab member's agent is told about the lab every turn.
@@ -680,12 +690,6 @@ pub async fn build(
     Ok(agent)
 }
 
-/// Why `set_runtime_interpreter` refuses `local` here: this computer's
-/// interpreters start from the managed environment and `PATH`
-/// (`wisp_runtime`'s own launcher), which never reads a path kept on the
-/// `local` context as the WebView's launcher does.
-pub(crate) const LOCAL_INTERPRETER_REFUSED: &str = "this app starts Python and R on this computer from its managed environment and PATH and does not read a path saved for 'local'; to use another interpreter here, run it through the shell or a run. A path can be saved for an SSH host (ssh:<alias>).";
-
 /// A conversation's interpreters, as the shared `set_runtime_interpreter`
 /// restarts them: keyed as its `python` and `r` key theirs.
 struct ConversationRuntimes(wisp_runtime::RuntimeManager);
@@ -725,7 +729,7 @@ impl wisp_runs::runtime_config_tool::InterpreterRuntimes for ConversationRuntime
 
 /// The WebView's `set_runtime_interpreter` for a conversation whose
 /// interpreters are `runtime`, keyed by the project folder `root` as its
-/// `python` and `r` tools key them; `local` is refused.
+/// `python` and `r` tools key them, locally or on an attached remote.
 pub(crate) fn interpreter_tool(
     store: &Store,
     runtime: wisp_runtime::RuntimeManager,
@@ -739,7 +743,6 @@ pub(crate) fn interpreter_tool(
         scope_key,
         "",
     )
-    .refusing(wisp_runtime::LOCAL_CONTEXT_ID, LOCAL_INTERPRETER_REFUSED)
 }
 
 /// The Python and R workers interpreters are started with; a path that
@@ -786,7 +789,7 @@ pub(crate) fn session_runtimes(
                 config.data.clone(),
                 worker.clone(),
                 Some(r_worker.clone()),
-                envs,
+                envs.clone(),
                 Some(Arc::new(move || {
                     crate::toolchain::Layout::new(&data).rscript()
                 })),
@@ -798,7 +801,8 @@ pub(crate) fn session_runtimes(
                     worker,
                     r_worker,
                     runner,
-                ),
+                )
+                .with_local_envs(envs),
             ))
         })
         .clone()
@@ -906,7 +910,12 @@ pub(crate) async fn record_artifacts(
 /// model: its name and where its file is now, in the conversation's state
 /// (an exploration's own copy, or the project). One that is gone, hidden
 /// from this state or no longer readable fails the send.
-async fn artifact_line(store: &Store, id: &str, frame: &str, root: &Path) -> Result<String> {
+async fn artifact_reference(
+    store: &Store,
+    id: &str,
+    frame: &str,
+    root: &Path,
+) -> Result<(String, ReferencedFile)> {
     use anyhow::Context;
     let artifact = store
         .get_artifact_detail(id)
@@ -939,7 +948,27 @@ async fn artifact_line(store: &Store, id: &str, frame: &str, root: &Path) -> Res
                 artifact.name
             )
         })?;
-    Ok(format!("- {}: {}", artifact.name, real.display()))
+    Ok((
+        format!("- {}: {}", artifact.name, real.display()),
+        ReferencedFile {
+            root: base,
+            path: real,
+        },
+    ))
+}
+
+/// A file explicitly referenced by the user, confined to its owning workspace.
+/// Mainline references can name another project's artifact; exploration scope
+/// resolution above instead selects that exploration's own materialization.
+pub(crate) struct ReferencedFile {
+    pub root: PathBuf,
+    pub path: PathBuf,
+}
+
+#[derive(Default)]
+pub(crate) struct ReferenceContext {
+    pub text: Vec<String>,
+    pub files: Vec<ReferencedFile>,
 }
 
 /// Turns the composer's references into context for one turn. A reference
@@ -953,13 +982,14 @@ pub(crate) async fn reference_context(
     references: &[wisp_dto::ComposerReferenceArg],
     frame: &str,
     root: &Path,
-) -> Result<Vec<String>> {
+) -> Result<ReferenceContext> {
     use anyhow::Context;
     use wisp_dto::ComposerReferenceArg as Reference;
     use wisp_store::ExecutionContextKind;
     let mut seen = std::collections::HashSet::new();
     let mut conversations = Vec::new();
     let mut artifact_lines = Vec::new();
+    let mut files = Vec::new();
     let mut context_lines = Vec::new();
     let mut runtime_lines = Vec::new();
     let mut skill_blocks = Vec::new();
@@ -996,7 +1026,9 @@ pub(crate) async fn reference_context(
             Reference::Session { .. } | Reference::Project { .. } => {}
             Reference::Artifact { id } => {
                 if seen.insert(format!("artifact:{id}")) {
-                    artifact_lines.push(artifact_line(store, id, frame, root).await?);
+                    let (line, file) = artifact_reference(store, id, frame, root).await?;
+                    artifact_lines.push(line);
+                    files.push(file);
                 }
             }
             Reference::Context { id } => {
@@ -1079,7 +1111,10 @@ pub(crate) async fn reference_context(
         ));
     }
     conversations.extend(workflow_blocks);
-    Ok(conversations)
+    Ok(ReferenceContext {
+        text: conversations,
+        files,
+    })
 }
 
 /// Saves what a turn hands its output, in order, after the conversation's
@@ -1147,7 +1182,8 @@ pub(crate) async fn persisting(
 
 /// The tools an ACP agent is offered through the bridge: what is Wisp's
 /// own science rather than what the agent has itself (files, the shell).
-/// Listed: skills, memory while it is on, and runs. Found by search: the
+/// Listed: skills, memory while it is on, execution contexts, runs, artifacts and the research
+/// graph. Found by search: the
 /// switched-on connectors and the user's MCP servers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn bridge_tools(
@@ -1169,6 +1205,7 @@ pub(crate) async fn bridge_tools(
         Box::new(wisp_skills::SearchSkillsTool::new(skills.clone())),
         Box::new(wisp_skills::UseSkillTool::new(skills)),
     ];
+    tools.extend(wisp_app::project_context::tools(store, project, frame));
     if memory_enabled(store).await {
         tools.push(Box::new(wisp_core::SearchMemoryTool::new(Arc::new(
             MemoryManager::new(root),
@@ -1262,6 +1299,7 @@ pub async fn run(
         frame: request.session_id.clone(),
         project,
         turn: request.request_id,
+        tool_context: None,
         persist: tx,
         full_access,
         plan_mode,
@@ -1343,6 +1381,7 @@ pub async fn run(
     // What the turn's model calls used, for the usage statistics. Written
     // after the messages, when nothing else is numbering events.
     let calls = std::mem::take(&mut session.live.lock().unwrap().calls);
+    let had_usage = !calls.is_empty();
     if !calls.is_empty() {
         let model = agent.provider.model().to_owned();
         let mut seq = store.next_session_ui_event_seq(&request.session_id).await?;
@@ -1444,6 +1483,17 @@ pub async fn run(
                 },
             )
             .await?;
+    }
+    // Bind the last request's category counts to the final persisted context,
+    // after any automatic compaction changed the working set and its epoch.
+    if had_usage {
+        let saved_request = {
+            let live = session.live.lock().unwrap();
+            live.context.clone().zip(live.usage.clone())
+        };
+        if let Some((sent, usage)) = saved_request {
+            crate::model_view::save_request(&store, &request.session_id, &sent, &usage).await?;
+        }
     }
     // A subagent's parent learns whether it stopped at its step limit.
     if let Ok(outcome) = &result {

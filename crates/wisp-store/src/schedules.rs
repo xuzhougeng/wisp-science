@@ -112,6 +112,62 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
+    /// Edits this host's existing conversation timer. Never recreates a
+    /// cancelled row or takes over another host's timer. Older append timers
+    /// become replacing timers, retaining their identity, pause state and runs.
+    pub async fn edit_embedded_timer(
+        &self,
+        id: &str,
+        prompt: &str,
+        interval: i64,
+        now: i64,
+    ) -> Result<bool> {
+        if let Some(store) = self.route_entity("schedules", "id", id).await? {
+            return Box::pin(store.edit_embedded_timer(id, prompt, interval, now)).await;
+        }
+        let result = sqlx::query("UPDATE schedules SET prompt=?,name=?,interval_secs=?,next_run_at=?,updated_at=?,replace_previous_turn=1,host=? WHERE id=? AND frame_id IS NOT NULL AND (host=? OR (host IS NULL AND replace_previous_turn=0))")
+            .bind(prompt)
+            .bind(prompt.lines().next().unwrap_or_default().chars().take(80).collect::<String>())
+            .bind(interval).bind(now + interval).bind(now)
+            .bind(EMBEDDED_SCHEDULE_HOST).bind(id).bind(EMBEDDED_SCHEDULE_HOST)
+            .execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Explicitly hand a legacy desktop timer to the native host. The row and
+    /// run history stay intact. A stale editor/tick, deletion, or a second timer
+    /// in that conversation prevents the transfer instead of losing changes.
+    pub async fn transfer_session_timer_to_embedded(
+        &self,
+        expected: &ScheduleRecord,
+        now: i64,
+    ) -> Result<bool> {
+        if let Some(store) = self.route_entity("schedules", "id", &expected.id).await? {
+            return Box::pin(store.transfer_session_timer_to_embedded(expected, now)).await;
+        }
+        if expected.host.is_some() || !expected.replace_previous_turn || expected.frame_id.is_none()
+        {
+            return Ok(false);
+        }
+        let mut next = now
+            .checked_add(expected.interval_secs)
+            .ok_or_else(|| anyhow::anyhow!("Timer date is out of range"))?;
+        // Older desktop versions claim only by slot, without checking host.
+        // Always invalidate the slot they could already have read.
+        if next == expected.next_run_at {
+            next = next
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("Timer date is out of range"))?;
+        }
+        let changed = sqlx::query("UPDATE schedules SET host=?1,next_run_at=?2,updated_at=?3 WHERE id=?4 AND project_id=?5 AND frame_id=?6 AND host IS NULL AND replace_previous_turn=1 AND updated_at=?7 AND next_run_at=?8 AND last_run_at IS ?9 AND enabled=?10 AND interval_secs=?11 AND prompt=?12 AND NOT EXISTS(SELECT 1 FROM schedules other WHERE other.project_id=?5 AND other.frame_id=?6 AND other.id<>?4)")
+            .bind(EMBEDDED_SCHEDULE_HOST).bind(next).bind(now).bind(&expected.id)
+            .bind(&expected.project_id).bind(&expected.frame_id).bind(expected.updated_at)
+            .bind(expected.next_run_at).bind(expected.last_run_at).bind(expected.enabled)
+            .bind(expected.interval_secs).bind(&expected.prompt)
+            .execute(&self.pool).await?;
+        Ok(changed.rows_affected() == 1)
+    }
+
     pub async fn delete_schedule(&self, id: &str) -> Result<()> {
         if let Some(store) = self.route_entity("schedules", "id", id).await? {
             return Box::pin(store.delete_schedule(id)).await;
@@ -194,24 +250,68 @@ impl Store {
         new_next_run_at: i64,
         fired_at: i64,
     ) -> Result<bool> {
+        self.claim_schedule_fire_checked(
+            id,
+            expected_next_run_at,
+            new_next_run_at,
+            fired_at,
+            false,
+            None,
+        )
+        .await
+    }
+
+    /// Claims a slot only while it still belongs to this host. Ownership can
+    /// change between reading the due list and advancing its slot.
+    pub async fn claim_schedule_fire_for_host(
+        &self,
+        id: &str,
+        expected_next_run_at: i64,
+        new_next_run_at: i64,
+        fired_at: i64,
+        host: Option<&str>,
+    ) -> Result<bool> {
+        self.claim_schedule_fire_checked(
+            id,
+            expected_next_run_at,
+            new_next_run_at,
+            fired_at,
+            true,
+            host,
+        )
+        .await
+    }
+
+    async fn claim_schedule_fire_checked(
+        &self,
+        id: &str,
+        expected_next_run_at: i64,
+        new_next_run_at: i64,
+        fired_at: i64,
+        check_host: bool,
+        host: Option<&str>,
+    ) -> Result<bool> {
         if let Some(store) = self.route_entity("schedules", "id", id).await? {
-            return Box::pin(store.claim_schedule_fire(
+            return Box::pin(store.claim_schedule_fire_checked(
                 id,
                 expected_next_run_at,
                 new_next_run_at,
                 fired_at,
+                check_host,
+                host,
             ))
             .await;
         }
         let result = sqlx::query(
             "UPDATE schedules SET next_run_at=?, last_run_at=?, updated_at=? \
-             WHERE id=? AND next_run_at=? AND enabled=1",
+             WHERE id=? AND next_run_at=? AND enabled=1 AND (?6=0 OR CASE WHEN ?7 IS NULL THEN host IS NULL ELSE (host=?7 OR (host IS NULL AND replace_previous_turn=0)) END)",
         )
         .bind(new_next_run_at)
         .bind(fired_at)
         .bind(fired_at)
         .bind(id)
         .bind(expected_next_run_at)
+        .bind(check_host).bind(host)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() == 1)
@@ -317,6 +417,156 @@ mod tests {
         let store = Store::open(&root.join("store.sqlite")).await.unwrap();
         store.create_project("p1", "proj", "").await.unwrap();
         (store, root)
+    }
+
+    #[tokio::test]
+    async fn timer_transfer_preserves_identity_pause_history_and_invalidates_legacy_claims() {
+        let (store, _) = test_store().await;
+        store
+            .create_frame("f", "p1", "main", "offline")
+            .await
+            .unwrap();
+        let old = ScheduleRecord {
+            frame_id: Some("f".into()),
+            replace_previous_turn: true,
+            enabled: false,
+            interval_secs: 600,
+            ..test_schedule("timer", "p1", 1600)
+        };
+        store.create_schedule(&old).await.unwrap();
+        let run = ScheduleRunRecord {
+            id: "run".into(),
+            schedule_id: old.id.clone(),
+            frame_id: old.frame_id.clone(),
+            status: "failed".into(),
+            error: Some("offline history".into()),
+            fired_at: 500,
+        };
+        store.record_schedule_run(&run).await.unwrap();
+        assert!(store
+            .transfer_session_timer_to_embedded(&old, 1000)
+            .await
+            .unwrap());
+        let moved = store.get_schedule(&old.id).await.unwrap().unwrap();
+        assert_eq!(moved.host.as_deref(), Some(EMBEDDED_SCHEDULE_HOST));
+        assert_eq!(
+            moved.next_run_at, 1601,
+            "even an equal new slot must invalidate old clients"
+        );
+        assert_eq!(
+            (
+                &moved.id,
+                &moved.prompt,
+                moved.enabled,
+                moved.last_run_at,
+                moved.created_at
+            ),
+            (
+                &old.id,
+                &old.prompt,
+                old.enabled,
+                old.last_run_at,
+                old.created_at
+            )
+        );
+        assert_eq!(
+            store.list_schedule_runs(&old.id, 5).await.unwrap(),
+            vec![run]
+        );
+        assert!(!store
+            .transfer_session_timer_to_embedded(&old, 1000)
+            .await
+            .unwrap());
+        store
+            .set_schedule_enabled(&old.id, true, 1001)
+            .await
+            .unwrap();
+        // Pre-owner-check versions cannot claim the slot they cached either.
+        assert!(!store
+            .claim_schedule_fire(&old.id, old.next_run_at, 2200, 1600)
+            .await
+            .unwrap());
+        assert!(!store
+            .claim_schedule_fire_for_host(&old.id, moved.next_run_at, 2201, 1601, None)
+            .await
+            .unwrap());
+        assert!(store
+            .claim_schedule_fire_for_host(
+                &old.id,
+                moved.next_run_at,
+                2201,
+                1601,
+                Some(EMBEDDED_SCHEDULE_HOST)
+            )
+            .await
+            .unwrap());
+        assert!(!store
+            .claim_schedule_fire_for_host(
+                &old.id,
+                moved.next_run_at,
+                2201,
+                1601,
+                Some(EMBEDDED_SCHEDULE_HOST)
+            )
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn timer_transfer_refuses_stale_edits_claims_conflicts_foreign_owners_and_deletion() {
+        let (store, _) = test_store().await;
+        store
+            .create_frame("f", "p1", "main", "offline")
+            .await
+            .unwrap();
+        let original = ScheduleRecord {
+            frame_id: Some("f".into()),
+            replace_previous_turn: true,
+            interval_secs: 600,
+            ..test_schedule("timer", "p1", 1000)
+        };
+        store.create_schedule(&original).await.unwrap();
+        assert!(store
+            .claim_schedule_fire_for_host(&original.id, 1000, 1600, 1000, None)
+            .await
+            .unwrap());
+        assert!(!store
+            .transfer_session_timer_to_embedded(&original, 1000)
+            .await
+            .unwrap());
+        let claimed = store.get_schedule(&original.id).await.unwrap().unwrap();
+        // Same-second edit with an unchanged slot must also be detected.
+        sqlx::query("UPDATE schedules SET prompt='changed' WHERE id='timer'")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert!(!store
+            .transfer_session_timer_to_embedded(&claimed, 1001)
+            .await
+            .unwrap());
+        let changed = store.get_schedule(&original.id).await.unwrap().unwrap();
+        let other = ScheduleRecord {
+            id: "other".into(),
+            replace_previous_turn: false,
+            host: Some(EMBEDDED_SCHEDULE_HOST.into()),
+            ..changed.clone()
+        };
+        store.create_schedule(&other).await.unwrap();
+        assert!(!store
+            .transfer_session_timer_to_embedded(&changed, 1001)
+            .await
+            .unwrap());
+        assert!(!store
+            .transfer_session_timer_to_embedded(&other, 1001)
+            .await
+            .unwrap());
+        store.delete_schedule("other").await.unwrap();
+        store.delete_schedule("timer").await.unwrap();
+        assert!(!store
+            .transfer_session_timer_to_embedded(&changed, 1001)
+            .await
+            .unwrap());
+        assert!(store.get_schedule("timer").await.unwrap().is_none());
     }
 
     #[tokio::test]

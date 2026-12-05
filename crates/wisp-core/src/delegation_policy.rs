@@ -387,7 +387,7 @@ impl CapabilityRegistry {
             definitions.push(definition);
         }
 
-        let grant = compose_grant(&definitions, host)?;
+        let grant = compose_grant(&definitions, host, proposal.specialist.as_ref())?;
         let workspace_policy = if proposal.isolated {
             AgentWorkspacePolicy::Isolated
         } else {
@@ -695,6 +695,7 @@ struct ComposedGrant {
 fn compose_grant(
     definitions: &[&CapabilityDefinition],
     host: &DelegationHostPolicy,
+    specialist: Option<&SpecialistSnapshot>,
 ) -> Result<ComposedGrant, ResolutionError> {
     let mut risk = CapabilityRisk::ReadOnly;
     let mut tools = Vec::new();
@@ -712,7 +713,13 @@ fn compose_grant(
 
     for definition in definitions {
         risk = risk.max(definition.risk);
-        extend_unique(&mut tools, &definition.permissions.tools);
+        let scoped = crate::research_connectors::scoped_tools(
+            &definition.permissions.tools,
+            &host.permission_ceiling.tools,
+            specialist,
+        )
+        .ok_or_else(|| ResolutionError::UnavailableCapability(definition.id.clone()))?;
+        extend_unique(&mut tools, &scoped);
         extend_unique(&mut required_paths, &definition.permissions.paths);
         network |= definition.permissions.network;
         write |= definition.permissions.write;
@@ -850,11 +857,16 @@ fn definition_available(definition: &CapabilityDefinition, host: &DelegationHost
             .required_connectors
             .iter()
             .all(|id| host.available_connectors.contains(id))
-        && definition
-            .permissions
-            .tools
-            .iter()
-            .all(|id| host.permission_ceiling.tools.contains(id))
+        && crate::research_connectors::scoped_tools(
+            &definition.permissions.tools,
+            &host.permission_ceiling.tools,
+            None,
+        )
+        .is_some_and(|tools| {
+            tools
+                .iter()
+                .all(|id| host.permission_ceiling.tools.contains(id))
+        })
         && (!definition.permissions.network || host.permission_ceiling.network)
         && (!definition.permissions.write || host.permission_ceiling.write)
         && (!definition.permissions.execute || host.permission_ceiling.execute)
@@ -2102,6 +2114,62 @@ mod tests {
         assert!(!registry
             .available_ids(&host)
             .contains(&"image_inspection".into()));
+    }
+
+    #[test]
+    fn research_snapshot_grants_are_sealed_and_narrowed_by_experts_and_nested_ceilings() {
+        use crate::research_connectors::{ConnectorClass, ConnectorResource};
+        let token = |id: &str| {
+            ConnectorResource {
+                id: id.into(),
+                class: ConnectorClass::Literature,
+                fingerprint: format!("config-{id}"),
+            }
+            .snapshot_token()
+        };
+        let pubmed = token("pubmed");
+        let biorxiv = token("biorxiv");
+        let mut definitions = CapabilityRegistry::builtins().definitions();
+        let definition = definitions
+            .iter_mut()
+            .find(|d| d.id == "literature_search")
+            .unwrap();
+        definition.required_connectors.clear();
+        definition.permissions.tools = vec![pubmed.clone(), biorxiv.clone()];
+        let registry = CapabilityRegistry::new("research-v2", definitions).unwrap();
+        let mut host = host_policy();
+        host.permission_ceiling
+            .tools
+            .extend([pubmed.clone(), biorxiv.clone()]);
+        let mut task = proposal("papers", &["literature_search"]);
+        task.specialist = Some(SpecialistSnapshot {
+            id: "expert".into(),
+            name: "Expert".into(),
+            instructions: String::new(),
+            model_id: None,
+            skills: None,
+            connectors: Some(vec!["pubmed".into()]),
+        });
+        let resolved = registry.resolve_task(task.clone(), &host).unwrap();
+        assert_eq!(resolved.spec().permissions.tools, [pubmed.clone()]);
+        registry
+            .validate_resolved_spec(resolved.spec(), &host)
+            .unwrap();
+        let mut forged = resolved.spec().clone();
+        forged.permissions.tools.push(biorxiv.clone());
+        assert!(matches!(
+            registry.validate_resolved_spec(&forged, &host),
+            Err(ResolutionError::IntegrityMismatch)
+        ));
+        host.permission_ceiling = resolved.spec().permissions.clone();
+        task.specialist = None;
+        let nested = registry.resolve_task(task.clone(), &host).unwrap();
+        assert_eq!(nested.spec().permissions.tools, [pubmed]);
+        host.permission_ceiling.tools.clear();
+        assert!(registry.resolve_task(task.clone(), &host).is_err());
+        host.permission_ceiling.tools = vec![biorxiv];
+        host.permission_ceiling.network = false;
+        assert!(registry.resolve_task(task, &host).is_err());
     }
 
     #[test]

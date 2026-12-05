@@ -6,7 +6,8 @@ name: GPUI Release
 # aarch64.app.zip, x64.app.zip, x64.zip, x64_en-US.msi, amd64.tar.gz). Like the other platform
 # workflows it waits for the release and uploads files only; it never sets
 # the release title or body. The WebView installers stay the release channel:
-# the download picker and the updater manifest do not select these files.
+# the website picker and WebView updater do not select these files. GPUI has
+# its own signed gpui-latest.json feed, built after both macOS packages.
 #
 # - Tag push: build, sign, attach.
 # - workflow_dispatch from main with a tag: rebuild that tag. publish=false is
@@ -33,6 +34,9 @@ on:
       - .github/workflows/release-gpui.yml
       - scripts/package_gpui.py
       - scripts/test_package_gpui.py
+      - scripts/gpui_update_manifest.py
+      - scripts/test_gpui_update_manifest.py
+      - contracts/gpui-updates/**
       - scripts/gpui-windows.wxs
       - scripts/gpui_windows_msi.py
       - scripts/test_gpui_windows_msi.py
@@ -87,6 +91,7 @@ jobs:
           sparse-checkout: |
             .github/actions/wait-for-release
             scripts
+            contracts/gpui-updates
           path: _release_ci
 
       - name: Wait for GitHub release
@@ -116,6 +121,9 @@ jobs:
 
       - name: Check the packaging script
         run: python -m unittest discover -s _release_ci/scripts -p test_package_gpui.py
+
+      - name: Check the native update manifest contract
+        run: python -m unittest discover -s _release_ci/scripts -p test_gpui_update_manifest.py
 
       - name: Build the GPUI desktop (release)
         run: cargo build --locked --release --manifest-path apps/gpui/Cargo.toml --target ${{ matrix.target }}
@@ -306,8 +314,94 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then files+=("$INSTALLER"); fi
           gh release upload "$RELEASE_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
-  verify-assets:
+  update-feed:
+    name: Sign the independent GPUI update feed
     needs: package
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            scripts
+            contracts/gpui-updates
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Read the final published macOS packages
+        if: env.PUBLISH == 'true'
+        run: |
+          mkdir -p update-feed
+          version="${RELEASE_TAG#v}"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir update-feed \
+            --pattern "wisp-science-gpui_${version}_aarch64.app.zip" \
+            --pattern "wisp-science-gpui_${version}_x64.app.zip"
+
+      - name: Read the final dry-run macOS packages
+        if: env.PUBLISH != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: gpui-macos-*
+          path: update-feed
+          merge-multiple: true
+
+      - name: Bind both architectures to their exact version and final bytes
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,body > release.json
+          python scripts/gpui_update_manifest.py --tag "$RELEASE_TAG" --assets update-feed \
+            --release release.json --out update-feed/gpui-latest.json
+
+      # The CLI is a release-time file signer only. No Tauri/WebView runtime
+      # is linked into GPUI. Sign the manifest as well as the package digests
+      # it contains, so a version/architecture substitution cannot verify.
+      - name: Sign the complete GPUI manifest
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+          npm exec --yes --package=@tauri-apps/cli@2.10.1 -- tauri signer sign update-feed/gpui-latest.json
+          test -s update-feed/gpui-latest.json.sig
+
+      - name: Verify with the public key shipped to native clients
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          python -c 'import base64,pathlib; p=pathlib.Path("update-feed/gpui-latest.json"); p.with_suffix(".json.minisig").write_bytes(base64.b64decode(p.with_suffix(".json.sig").read_text().strip(),validate=True))'
+          minisign -Vm update-feed/gpui-latest.json -p contracts/gpui-updates/update.pub \
+            -x update-feed/gpui-latest.json.minisig
+
+      - name: Keep the signed feed with the dry run
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-update-feed
+          path: |
+            update-feed/gpui-latest.json
+            update-feed/gpui-latest.json.sig
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Attach the independent feed to the existing release
+        if: env.PUBLISH == 'true'
+        run: |
+          gh release upload "$RELEASE_TAG" update-feed/gpui-latest.json.sig update-feed/gpui-latest.json \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+  verify-assets:
+    needs: [package, update-feed]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     env:
@@ -327,4 +421,7 @@ jobs:
               echo "::error::Expected one ${name} asset, found $count"
               exit 1
             fi
+          done
+          for name in gpui-latest.json gpui-latest.json.sig; do
+            test "$(grep -cxF "$name" assets.txt || true)" -eq 1
           done

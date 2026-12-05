@@ -17,6 +17,10 @@ tracing = { workspace = true }
 wisp-llm = { workspace = true }
 wisp-tools = { workspace = true }
 reqwest = { workspace = true }
+chrono = { workspace = true }
+ring = { workspace = true }
+sha2 = { workspace = true }
+url = { workspace = true }
 
 # Only the process-tree regression fixture inspects PIDs directly.
 [target.'cfg(unix)'.dev-dependencies]

@@ -1398,6 +1398,7 @@ pub(super) fn dialog(
         on_outside: None,
         aside: Vec::new(),
         actions: Vec::new(),
+        floating: None,
     }
 }
 
@@ -1413,9 +1414,21 @@ pub(super) struct Dialog {
     body: Stateful<Div>,
     aside: Vec<AnyElement>,
     actions: Vec<AnyElement>,
+    floating: Option<(Bounds<Pixels>, AnyElement, Option<AnyElement>)>,
 }
 
 impl Dialog {
+    /// A nonmodal inspector uses the same card, scrolling body and actions,
+    /// with its own movable header and optional resize grip. It owns Escape.
+    pub(super) fn floating(
+        mut self,
+        bounds: Bounds<Pixels>,
+        header: impl IntoElement,
+        grip: Option<AnyElement>,
+    ) -> Self {
+        self.floating = Some((bounds, header.into_any_element(), grip));
+        self
+    }
     /// Closes it on a press beside the card. A dialog that holds work the
     /// user would lose (a draft, a guide part way through) leaves this out,
     /// so only its own buttons and Escape close it.
@@ -1516,6 +1529,36 @@ fn dialog_card(width: DialogWidth, cx: &App) -> Div {
 
 impl RenderOnce for Dialog {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some((bounds, header, grip)) = self.floating {
+            let footer = div()
+                .h_flex()
+                .flex_wrap()
+                .gap_2()
+                .flex_shrink_0()
+                .children(self.aside)
+                .children(self.actions);
+            return dialog_card(self.width, cx)
+                .id(self.id)
+                .absolute()
+                .left(bounds.origin.x)
+                .top(bounds.origin.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .max_w(bounds.size.width)
+                .max_h(bounds.size.height)
+                .occlude()
+                .child(header)
+                .child(
+                    self.body
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .overflow_x_scroll(),
+                )
+                .child(footer)
+                .children(grip)
+                .into_any_element();
+        }
         let fixed = self.height.is_some();
         let body = self
             .body
@@ -1558,6 +1601,7 @@ impl RenderOnce for Dialog {
                 })
             })
             .child(card)
+            .into_any_element()
     }
 }
 
@@ -2849,6 +2893,7 @@ mod tests {
             ("workspace/capabilities_view.rs", "render_capabilities"),
             ("workspace/review_view.rs", "render_review"),
             ("workspace/compact_view.rs", "render_compact_dialog"),
+            ("workspace/timer_view.rs", "render_timer_editor"),
             ("workspace/archive_view.rs", "render_research_archive"),
             ("workspace/archive_view.rs", "render_discard_archive"),
             ("workspace/explore_view.rs", "render_exploration_preview"),

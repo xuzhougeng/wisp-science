@@ -55,12 +55,14 @@ pub enum ChannelState {
 }
 
 /// Who started a turn: the desktop, a chat app, or another lab member's
-/// mail. Only the desktop's turns may run with the conversation's full
-/// access.
+/// mail. Explicit live conversation permission may cover chat turns too;
+/// lab mail and mandatory review never inherit it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TurnOrigin {
     Desktop,
     Chat,
+    /// External browser side-panel turns keep their own approval flow.
+    BrowserPanel,
     LabMail,
     /// A subagent's turn its parent started; `unattended` when the
     /// parent's own turn was not the desktop's.

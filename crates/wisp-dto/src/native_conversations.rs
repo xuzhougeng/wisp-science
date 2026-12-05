@@ -3,6 +3,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const SCHEMA: &str = "wisp.native-conversations.v1";
+
+/// A conversation's live, process-local grant. Revisions let clients
+/// reject status reads that started before a grant was changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SessionPermission {
+    pub enabled: bool,
+    pub revision: u64,
+}
+
+/// A writable destination for quoting turns from another conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ReuseDestination {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ReuseDestinations {
+    pub rows: Vec<ReuseDestination>,
+    pub more: bool,
+}
+
 pub const COMMANDS: &[&str] = &[
     "native_conversation_explorations",
     "native_conversation_exploration_abandon",
@@ -570,6 +592,20 @@ pub struct ShareRow {
     pub role: String,
     pub text: String,
 }
+/// Immutable, selected/redacted share rows with bounded native image resources.
+/// Attachment URIs refer only to these bytes; they are never filesystem paths.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedShare {
+    pub rows: Vec<ShareRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::notebook_preview::Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<crate::notebook_preview::AnimatedAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShareExportRequest {
@@ -680,6 +716,9 @@ pub struct SessionRequest {
     /// their raw text; other commands ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_rows: bool,
+    /// Live-only review transitions, for clients that render them as notices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_transition_rows: bool,
 }
 
 /// Deletion choices come from the native preview of the same project/selection.
@@ -1232,6 +1271,16 @@ pub struct StreamRecoveryState {
     pub error: String,
 }
 
+/// A live review handoff anchored after the last message it read. Never saved
+/// in conversation history; `id` increases within one host/session lifetime.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ReviewTransition {
+    pub id: u64,
+    pub after_seq: i64,
+    pub phase: crate::ReviewTransitionPhase,
+    pub model: Option<String>,
+}
+
 /// A replacement event, never a delta. Sequence orders responses within one
 /// host epoch. Reconnects fetch another snapshot; mutations are never replayed.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1299,6 +1348,14 @@ pub struct Snapshot {
     /// client that does not know it shows the turn running as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_recovery: Option<StreamRecoveryState>,
+    /// The most recent successful retry, kept through a successful turn end
+    /// so polling cannot miss it. Cleared by the next turn/retry/failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_recovered_after: Option<u64>,
+    /// Latest live transition id, even when none lies on this transcript page.
+    /// A new window uses its first cursor as a baseline, without replaying history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_transition_cursor: Option<u64>,
     pub approvals: Vec<super::PendingToolApproval>,
     /// Exact pending IDs and the scopes each request can actually grant.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -1315,6 +1372,39 @@ pub struct Snapshot {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_progress_metadata_is_optional_and_review_rows_are_opt_in() {
+        let request: super::SessionRequest =
+            serde_json::from_value(serde_json::json!({"session_id":"s"})).unwrap();
+        assert!(!request.review_transition_rows);
+        let mut snapshot: super::Snapshot = serde_json::from_value(serde_json::json!({
+            "schema":super::SCHEMA,"epoch":"host","sequence":1,"project_id":"p","session_id":"s",
+            "items":[],"running":false,"stopping":false,"read_only":false,"model_id":"m","approvals":[]
+        })).unwrap();
+        assert_eq!(snapshot.stream_recovered_after, None);
+        assert_eq!(snapshot.review_transition_cursor, None);
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert!(value.get("stream_recovered_after").is_none());
+        snapshot.stream_recovered_after = Some(2);
+        snapshot.review_transition_cursor = Some(3);
+        let restored: super::Snapshot =
+            serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap();
+        assert_eq!(restored.stream_recovered_after, Some(2));
+        assert_eq!(restored.review_transition_cursor, Some(3));
+        let row = super::ReviewTransition {
+            id: 3,
+            after_seq: 10,
+            phase: crate::ReviewTransitionPhase::Passed,
+            model: None,
+        };
+        let value = serde_json::to_value(&row).unwrap();
+        assert_eq!(value["phase"], "passed");
+        assert_eq!(
+            serde_json::from_value::<super::ReviewTransition>(value).unwrap(),
+            row
+        );
+    }
+
     #[test]
     fn compaction_rows_are_sent_only_when_a_snapshot_request_asks() {
         let plain: super::SessionRequest =
@@ -2101,6 +2191,24 @@ mod tests {
         assert!(output.reset);
         assert_eq!(output.terminal_id, "terminal-a");
     }
+    #[test]
+    fn prepared_share_contract_allows_empty_resource_fields() {
+        let prepared: PreparedShare = serde_json::from_value(
+            serde_json::json!({"rows":[{"role":"assistant","text":"Saved snapshot"}]}),
+        )
+        .unwrap();
+        assert_eq!(prepared.rows[0].text, "Saved snapshot");
+        assert!(
+            prepared.images.is_empty()
+                && prepared.animations.is_empty()
+                && prepared.notices.is_empty()
+        );
+        assert!(serde_json::from_value::<PreparedShare>(
+            serde_json::json!({"rows":[],"unexpected":true})
+        )
+        .is_err());
+    }
+
     #[test]
     fn share_fixture_excludes_tool_machinery() {
         let rows: Vec<ShareRow> = serde_json::from_str(include_str!(

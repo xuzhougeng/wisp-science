@@ -164,71 +164,81 @@ pub fn stopped<'a>(
         .collect()
 }
 
-/// The systems that are told apart here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum System {
-    Mac,
-    Linux,
-    Windows,
-}
+use wisp_dto::notification_sounds;
+use wisp_dto::notification_sounds::WindowsCue;
+pub use wisp_dto::notification_sounds::{Platform as System, sounds};
 
-impl System {
-    pub fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            System::Mac
-        } else if cfg!(target_os = "windows") {
-            System::Windows
-        } else {
-            System::Linux
-        }
-    }
-}
-
-/// A program and what it is given.
+/// A program and what it is given (macOS and Linux use system utilities).
 pub type Command = (&'static str, Vec<String>);
 
-/// The sounds a system offers, as the WebView desktop offers them, its
-/// default first: the alert sounds macOS ships, freedesktop sound-theme
-/// ids on Linux, and the sounds .NET plays by name on Windows. A saved
-/// choice only ever names one of these, never a file or an argument.
-pub fn sounds(system: System) -> &'static [&'static str] {
-    match system {
-        System::Mac => &[
-            "Glass",
-            "Basso",
-            "Blow",
-            "Bottle",
-            "Frog",
-            "Funk",
-            "Hero",
-            "Morse",
-            "Ping",
-            "Pop",
-            "Purr",
-            "Sosumi",
-            "Submarine",
-            "Tink",
-        ],
-        System::Linux => &[
-            "complete",
-            "message",
-            "message-new-instant",
-            "bell",
-            "dialog-information",
-            "dialog-warning",
-        ],
-        System::Windows => &["Asterisk", "Beep", "Exclamation", "Hand", "Question"],
+pub fn sound_of(system: System, saved: Option<&str>) -> &'static str {
+    notification_sounds::resolve(system, saved)
+}
+
+pub fn sound_label(sound: &str) -> &str {
+    match sound {
+        "Notification.Default" => tr("Notification sound"),
+        "Notification.IM" => tr("Instant message sound"),
+        "Notification.Mail" => tr("Mail sound"),
+        "Notification.Reminder" => tr("Reminder sound"),
+        "Notification.SMS" => tr("Text message sound"),
+        "SystemAsterisk" => tr("System asterisk"),
+        "SystemExclamation" => tr("System exclamation"),
+        "SystemNotification" => tr("System notification"),
+        _ => sound,
     }
 }
 
-/// The sound to play for a saved choice: one the system has, else its
-/// default, as a choice made on another system falls back.
-pub fn sound_of(system: System, saved: Option<&str>) -> &'static str {
-    let offered = sounds(system);
-    saved
-        .map(str::trim)
-        .and_then(|saved| offered.iter().copied().find(|sound| *sound == saved))
-        .unwrap_or(offered[0])
+/// A pure playback plan: testable without making a sound or posting a notification.
+fn windows_sound(choice: Choice, sound: &str) -> Option<WindowsCue> {
+    choice
+        .sound
+        .then(|| notification_sounds::windows_cue(sound_of(System::Windows, Some(sound))))
+        .flatten()
+}
+
+#[cfg(windows)]
+fn play_windows_sound(cue: WindowsCue) -> Result<(), String> {
+    use notification_sounds::MessageSound;
+    use windows::{
+        Win32::{
+            Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM},
+            System::Diagnostics::Debug::MessageBeep,
+            UI::WindowsAndMessaging::{
+                MB_ICONASTERISK, MB_ICONEXCLAMATION, MB_ICONHAND, MB_ICONQUESTION, MB_OK,
+            },
+        },
+        core::HSTRING,
+    };
+    match cue {
+        WindowsCue::Alias(alias) => {
+            // Respect the user's sound scheme and System sounds volume. A
+            // missing/muted event must not turn into an unrelated default beep.
+            let alias = HSTRING::from(alias);
+            let played = unsafe {
+                PlaySoundW(
+                    &alias,
+                    None,
+                    SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM,
+                )
+            };
+            if played.as_bool() {
+                Ok(())
+            } else {
+                Err(tr("Windows could not play that sound; it may be muted or unavailable.").into())
+            }
+        }
+        WindowsCue::Message(sound) => {
+            let kind = match sound {
+                MessageSound::Asterisk => MB_ICONASTERISK,
+                MessageSound::Beep => MB_OK,
+                MessageSound::Exclamation => MB_ICONEXCLAMATION,
+                MessageSound::Hand => MB_ICONHAND,
+                MessageSound::Question => MB_ICONQUESTION,
+            };
+            unsafe { MessageBeep(kind) }.map_err(|error| error.to_string())
+        }
+    }
 }
 
 /// What is run to tell the user, in order. Title and body are handed over
@@ -298,21 +308,8 @@ pub fn commands_with(
                 ));
             }
         }
-        System::Windows => {
-            if choice.sound {
-                run.push((
-                    "powershell.exe",
-                    vec![
-                        "-NoProfile".into(),
-                        "-NonInteractive".into(),
-                        "-Command".into(),
-                        format!(
-                            "[System.Media.SystemSounds]::{sound}.Play(); Start-Sleep -Milliseconds 600"
-                        ),
-                    ],
-                ));
-            }
-        }
+        // Windows uses the native APIs in post_text, with no shell process.
+        System::Windows => {}
     }
     run
 }
@@ -330,25 +327,93 @@ pub fn post_run_end(choice: Choice, sound: &str, status: &str, conversation: &st
     post_text(choice, sound, title(event), &body(&line));
 }
 
-/// [`post`] with the body as it is to be shown.
+/// Run only a sound. The two runners keep OS playback outside offline tests.
+fn execute_sound(
+    system: System,
+    sound: &str,
+    mut native: impl FnMut(WindowsCue) -> Result<(), String>,
+    mut process: impl FnMut(Command) -> Result<(), String>,
+) -> Result<(), String> {
+    let audible = Choice {
+        banner: false,
+        sound: true,
+    };
+    if system == System::Windows {
+        return native(windows_sound(audible, sound).expect("the catalog has a Windows default"));
+    }
+    for command in commands_with(system, audible, sound, "", "") {
+        process(command)?;
+    }
+    Ok(())
+}
+
+/// Preview ignores focus and the saved switch, but reports playback/start errors.
+pub fn preview(sound: &str) -> Result<(), String> {
+    execute_sound(
+        System::current(),
+        sound,
+        |cue| {
+            #[cfg(windows)]
+            {
+                play_windows_sound(cue)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = cue;
+                Err("Windows sound is unavailable on this system".into())
+            }
+        },
+        start_program,
+    )
+}
+
+fn start_program((program, arguments): Command) -> Result<(), String> {
+    if program == "/usr/bin/afplay"
+        && arguments
+            .first()
+            .is_none_or(|path| !std::path::Path::new(path).is_file())
+    {
+        return Err(tr("The selected system sound file is unavailable.").into());
+    }
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("{program}: {error}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// [`post`] with the body as it is to be shown. Background failures are nonfatal.
 fn post_text(choice: Choice, sound: &str, title: &str, body: &str) {
     #[cfg(windows)]
     if choice.banner {
         let _ = windows_toast(title, body).and_then(|toast| show_windows_toast(&toast));
     }
-    for (program, arguments) in commands_with(System::current(), choice, sound, title, body) {
-        let mut command = std::process::Command::new(program);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
-        let _ = command
-            .args(arguments)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+    for command in commands_with(
+        System::current(),
+        Choice {
+            sound: false,
+            ..choice
+        },
+        sound,
+        title,
+        body,
+    ) {
+        let _ = start_program(command);
+    }
+    if choice.sound {
+        let _ = preview(sound);
     }
 }
 
@@ -463,6 +528,73 @@ mod tests {
     }
 
     #[test]
+    fn sound_preview_reports_errors_and_never_posts_a_banner() {
+        let mut native_calls = 0;
+        let result = execute_sound(
+            System::Windows,
+            "Notification.Mail",
+            |cue| {
+                native_calls += 1;
+                assert_eq!(cue, WindowsCue::Alias("Notification.Mail"));
+                Err("muted or missing".into())
+            },
+            |_| panic!("Windows does not launch a player"),
+        );
+        assert_eq!(result, Err("muted or missing".into()));
+        assert_eq!(native_calls, 1);
+        for system in [System::Mac, System::Linux] {
+            let mut commands = Vec::new();
+            assert_eq!(
+                execute_sound(
+                    system,
+                    "../../bad",
+                    |_| panic!("not Windows"),
+                    |command| {
+                        commands.push(command);
+                        Err("player unavailable".into())
+                    }
+                ),
+                Err("player unavailable".into())
+            );
+            assert_eq!(commands.len(), 1);
+            assert_eq!(
+                commands[0].0,
+                if system == System::Mac {
+                    "/usr/bin/afplay"
+                } else {
+                    "canberra-gtk-play"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn windows_notification_sounds_use_native_events_without_a_shell_or_an_extra_banner_sound() {
+        let audible = Choice {
+            banner: false,
+            sound: true,
+        };
+        for alias in &notification_sounds::WINDOWS[..8] {
+            assert_eq!(
+                windows_sound(audible, alias),
+                Some(WindowsCue::Alias(alias))
+            );
+            assert!(commands_with(System::Windows, audible, alias, "title", "body").is_empty());
+            assert_eq!(windows_sound(Choice::default(), alias), None);
+        }
+        assert_eq!(
+            windows_sound(audible, "C:/payload.wav"),
+            Some(WindowsCue::Alias("Notification.Default"))
+        );
+        for old in ["Asterisk", "Beep", "Exclamation", "Hand", "Question"] {
+            assert!(matches!(
+                windows_sound(audible, old),
+                Some(WindowsCue::Message(_))
+            ));
+        }
+    }
+
+    #[test]
     fn the_chosen_sound_is_played_and_only_a_known_one() {
         let chosen = |system, sound| {
             commands_with(
@@ -489,7 +621,18 @@ mod tests {
         );
         assert_eq!(chosen(System::Linux, "bell").1[0], "--id=bell");
         assert_eq!(chosen(System::Linux, "Glass").1[0], "--id=complete");
-        assert!(chosen(System::Windows, "Exclamation").1[3].contains("::Exclamation.Play()"));
+        assert_eq!(
+            windows_sound(
+                Choice {
+                    banner: false,
+                    sound: true
+                },
+                "Exclamation"
+            ),
+            Some(WindowsCue::Message(
+                notification_sounds::MessageSound::Exclamation
+            ))
+        );
         assert_eq!(sound_of(System::Mac, None), "Glass");
         assert_eq!(sound_of(System::Mac, Some(" Ping ")), "Ping");
         for system in [System::Mac, System::Linux, System::Windows] {
@@ -574,10 +717,14 @@ mod tests {
         assert_eq!(linux[0].0, "notify-send");
         assert_eq!(linux[0].1, ["--app-name=Wisp", "--", "-t", "--body"]);
         assert_eq!(linux[1].0, "canberra-gtk-play");
-        // Windows posts its banner with WinRT. Only the optional sound launches a process.
+        // Both the banner and optional sound are native on Windows.
         let windows = commands(System::Windows, BOTH, "t", "b");
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].0, "powershell.exe");
+        assert!(windows.is_empty());
+        assert_eq!(
+            windows_sound(BOTH, "Notification.Mail"),
+            Some(WindowsCue::Alias("Notification.Mail"))
+        );
+        assert_eq!(windows_sound(Choice::default(), "Notification.Mail"), None);
         assert!(commands(System::Windows, Choice::default(), "t", "b").is_empty());
     }
 

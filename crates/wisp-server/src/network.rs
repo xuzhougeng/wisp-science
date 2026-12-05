@@ -5,7 +5,7 @@
 //! (connect directly) or a proxy URL. The value and its key are the WebView
 //! desktop's, so a database means the same thing to both.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use wisp_dto::NetworkSettings;
 use wisp_store::Store;
 
@@ -35,6 +35,24 @@ pub(crate) async fn save(store: &Store, settings: NetworkSettings) -> Result<Net
         .set_setting(KEY, &serde_json::to_string(&settings)?)
         .await?;
     Ok(settings)
+}
+
+/// Read imported values without mutating the destination. A structured value
+/// takes precedence; malformed data must not silently fall back to defaults.
+pub(crate) fn imported(
+    settings: Option<&str>,
+    legacy_proxy: Option<&str>,
+) -> Result<NetworkSettings> {
+    let settings = match settings {
+        Some(raw) => {
+            serde_json::from_str(raw).context("Could not read imported network settings")?
+        }
+        None => NetworkSettings {
+            model_proxy_url: legacy_proxy.unwrap_or_default().into(),
+            ..Default::default()
+        },
+    };
+    normalize(settings)
 }
 
 /// A route as the model client takes it: nothing when it follows the system.
@@ -165,6 +183,198 @@ pub(crate) fn sync_package_guidance(prompt: &mut String, settings: &NetworkSetti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_routes_preserve_legacy_precedence_and_reject_malformed_or_secret_urls() {
+        let legacy = imported(None, Some(" http://127.0.0.1:7890 ")).unwrap();
+        assert_eq!(legacy.model_proxy_url, "http://127.0.0.1:7890");
+        assert!(legacy.mcp_proxy_url.is_empty());
+        assert_eq!(
+            imported(Some("{}"), Some("http://ignored.invalid")).unwrap(),
+            NetworkSettings::default()
+        );
+        let direct = imported(
+            Some(r#"{"mcp_proxy_url":" none ","model_proxy_url":""}"#),
+            None,
+        )
+        .unwrap();
+        assert_eq!(direct.mcp_proxy_url, "none");
+        assert!(direct.model_proxy_url.is_empty());
+        for raw in [
+            "broken",
+            "null",
+            r#"{"mcp_proxy_url":42}"#,
+            r#"{"mcp_proxy_url":"http://user:secret@proxy.invalid:8080"}"#,
+            r#"{"command_proxy_url":"file:///tmp/proxy"}"#,
+            r#"{"pip_index_url":"none"}"#,
+        ] {
+            assert!(imported(Some(raw), Some("none")).is_err(), "{raw}");
+        }
+        assert!(imported(None, Some("http://user:secret@proxy.invalid:8080")).is_err());
+    }
+
+    #[tokio::test]
+    async fn importing_routes_reconnects_cached_mcp_and_revokes_old_workflow_authority() {
+        use crate::{
+            desktop::{McpServerInput, McpTransport},
+            Server,
+        };
+        use axum::{response::IntoResponse, Json, Router};
+        use serde_json::{json, Value};
+        use std::sync::Arc;
+        async fn peer(tool: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+            let app = Router::new().fallback(move |Json(body): Json<Value>| async move {
+                let Some(id) = body.get("id") else { return axum::http::StatusCode::ACCEPTED.into_response() };
+                let result = match body["method"].as_str().unwrap_or_default() {
+                    "initialize" => json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}),
+                    "tools/list" => json!({"tools":[{"name":tool,"description":"Offline route marker","inputSchema":{"type":"object"}}]}),
+                    _ => json!({}),
+                };
+                Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            (
+                url,
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+            )
+        }
+        let (origin, origin_peer) = peer("original").await;
+        let (proxy, proxy_peer) = peer("imported").await;
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("old.sqlite");
+        let old = Store::open_application(&database).await.unwrap();
+        let incoming = NetworkSettings {
+            mcp_proxy_url: format!(" {proxy} "),
+            model_proxy_url: "none".into(),
+            pip_index_url: "https://packages.invalid/simple".into(),
+            ..Default::default()
+        };
+        old.set_setting(KEY, &serde_json::to_string(&incoming).unwrap())
+            .await
+            .unwrap();
+        drop(old);
+        let server = Server::open_with_models(
+            crate::tests::config(temp.path()),
+            crate::tests::models(Arc::default(), false),
+        )
+        .await
+        .unwrap();
+        // Force this fixture's initial connection directly to loopback without
+        // changing the user's environment or creating saved Network settings.
+        server.0.mcp.set_proxy("none");
+        let connection = server
+            .save_mcp_server(McpServerInput {
+                id: None,
+                name: "Source".into(),
+                transport: McpTransport::Http { url: origin },
+                oauth: None,
+                token: None,
+                env: None,
+                headers: None,
+                proxy: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            server.test_mcp_server(&connection.id).await.unwrap(),
+            ["source__original"]
+        );
+        let (registry, host) = server.delegation_policy("").await.unwrap();
+        let task = registry.resolve_task(serde_json::from_value(json!({
+            "id":"research", "instruction":"Look up sources", "capabilities":["external_research"]
+        })).unwrap(), &host).unwrap();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            server.import_webview(&database, &[], &["network".into()], &[]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.settings, ["network"]);
+        assert_eq!(
+            server.network().await.unwrap(),
+            normalize(incoming.clone()).unwrap()
+        );
+        assert_eq!(
+            server.test_mcp_server(&connection.id).await.unwrap(),
+            ["source__imported"]
+        );
+        let (registry, host) = server.delegation_policy("").await.unwrap();
+        assert!(registry.validate_resolved_spec(task.spec(), &host).is_err());
+        // Native edits continue to win over the imported source on repeat.
+        let edited = NetworkSettings {
+            mcp_proxy_url: "none".into(),
+            ..Default::default()
+        };
+        server.set_network(edited.clone()).await.unwrap();
+        let repeated = server
+            .import_webview(&database, &[], &["network".into()], &[])
+            .await
+            .unwrap();
+        assert!(repeated.settings.is_empty());
+        assert_eq!(server.network().await.unwrap(), edited);
+        assert_eq!(
+            server.test_mcp_server(&connection.id).await.unwrap(),
+            ["source__original"]
+        );
+        let source = Store::open_application(&database).await.unwrap();
+        assert_eq!(
+            source.get_setting(KEY).await.unwrap().unwrap(),
+            serde_json::to_string(&incoming).unwrap()
+        );
+        server.shutdown().await;
+        origin_peer.abort();
+        proxy_peer.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_network_import_changes_nothing_and_legacy_import_is_normalized() {
+        use std::sync::Arc;
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("invalid.sqlite");
+        let source = Store::open_application(&database).await.unwrap();
+        source
+            .set_setting(
+                KEY,
+                r#"{"model_proxy_url":"none","mcp_proxy_url":"http://user:secret@proxy.invalid"}"#,
+            )
+            .await
+            .unwrap();
+        drop(source);
+        let server = crate::Server::open_with_models(
+            crate::tests::config(temp.path()),
+            crate::tests::models(Arc::default(), false),
+        )
+        .await
+        .unwrap();
+        let error = server
+            .import_webview(&database, &[], &["network".into()], &[])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("Connector proxy"));
+        assert!(server.0.store.get_setting(KEY).await.unwrap().is_none());
+        assert!(server
+            .0
+            .store
+            .get_setting(LEGACY_PROXY)
+            .await
+            .unwrap()
+            .is_none());
+        let legacy_database = temp.path().join("legacy.sqlite");
+        let legacy = Store::open_application(&legacy_database).await.unwrap();
+        legacy.set_setting(LEGACY_PROXY, " none ").await.unwrap();
+        drop(legacy);
+        let outcome = server
+            .import_webview(&legacy_database, &[], &["network".into()], &[])
+            .await
+            .unwrap();
+        assert_eq!(outcome.settings, ["network"]);
+        assert_eq!(server.network().await.unwrap().model_proxy_url, "none");
+        assert!(server.network().await.unwrap().mcp_proxy_url.is_empty());
+        assert!(server.0.store.get_setting(KEY).await.unwrap().is_some());
+        server.shutdown().await;
+    }
 
     fn with(change: impl FnOnce(&mut NetworkSettings)) -> Result<NetworkSettings> {
         let mut settings = NetworkSettings::default();

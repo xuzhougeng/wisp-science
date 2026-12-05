@@ -1,0 +1,19 @@
+Element-list queries
+Wisp                3D
+Allow, exclude, single-element and legacy overridden lists.
+  5  4  1  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.0000    1.0000    1.0000 L   0  0  0  0  0  0  0  0  0  0  0  0
+   -1.0000   -1.0000    1.0000 L   0  0  0  0  0  0  0  0  0  0  0  0
+   -1.0000    1.0000   -1.0000 L   0  0  0  0  0  0  0  0  0  0  0  0
+    1.0000   -1.0000   -1.0000 L   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0
+  1  3  1  0
+  1  4  1  0
+  1  5  1  0
+  2 T    2   8   9
+M  ALS   2  2 F C   N   
+M  ALS   3  2 T N   O   
+M  ALS   4  1 F Cl  
+M  ALS   5  1 T F   
+M  END

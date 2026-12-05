@@ -60,6 +60,47 @@ pub enum Leaving {
     Redraft,
 }
 
+/// The archive belongs to its original conversation while the user browses
+/// elsewhere. Hiding/restoring it preserves both edits and pending replies.
+#[derive(Default)]
+pub struct Task {
+    pub owner: Option<(String, String)>,
+    pub label: String,
+    pub minimized: bool,
+    generation: u64,
+}
+
+impl Task {
+    pub fn open(&mut self, project: String, session: String, label: String) {
+        self.close();
+        self.owner = Some((project, session));
+        self.label = label;
+    }
+
+    pub fn close(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.owner = None;
+        self.label.clear();
+        self.minimized = false;
+    }
+
+    pub fn minimize(&mut self) {
+        self.minimized = self.owner.is_some();
+    }
+
+    pub fn restore(&mut self) {
+        self.minimized = false;
+    }
+
+    pub fn ticket(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn accepts(&self, ticket: u64) -> bool {
+        self.owner.is_some() && ticket == self.generation
+    }
+}
+
 /// A kept draft under review.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Review {
@@ -297,6 +338,26 @@ pub fn cleanup_incomplete(archive: &ResearchArchive) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimized_archive_keeps_its_owner_and_accepts_work_until_closed() {
+        let mut task = Task::default();
+        task.open("p1".into(), "a".into(), "Original notebook".into());
+        let ticket = task.ticket();
+        task.minimize();
+        assert!(task.accepts(ticket));
+        assert_eq!(task.owner, Some(("p1".into(), "a".into())));
+        task.restore();
+        assert!(!task.minimized);
+        assert!(task.accepts(ticket));
+        task.close();
+        assert!(!task.accepts(ticket));
+        task.open("p1".into(), "a".into(), "Reopened".into());
+        assert!(!task.accepts(ticket));
+        task.open("p2".into(), "b".into(), "Another notebook".into());
+        assert!(!task.accepts(ticket));
+        assert!(task.accepts(task.ticket()));
+    }
 
     fn file(path: &str, action: &str, can_delete: bool, size_bytes: u64) -> ArchiveFile {
         ArchiveFile {

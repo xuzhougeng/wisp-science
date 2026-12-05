@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod archive;
+pub mod builtin_workflows;
 pub mod context;
 pub mod delegation;
 pub mod delegation_policy;
@@ -14,6 +15,7 @@ pub mod orchestration;
 pub mod output;
 mod plan_progress;
 pub mod provenance;
+pub mod research_connectors;
 pub mod session_experience;
 pub mod session_locks;
 pub mod subagent;

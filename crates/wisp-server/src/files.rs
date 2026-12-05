@@ -500,8 +500,48 @@ pub async fn read(
     let metadata = file.metadata().await?;
     ensure!(metadata.is_file(), "Select a regular file");
     let mut bytes = Vec::new();
-    file.take(1024 * 1024).read_to_end(&mut bytes).await?;
-    let text = (!bytes.contains(&0)).then(|| String::from_utf8_lossy(&bytes).into_owned());
+    let notebook = Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"));
+    let html = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml"));
+    let cap = if notebook {
+        wisp_dto::notebook_preview::MAX_SOURCE_BYTES
+    } else if html {
+        dto::HTML_PREVIEW_MAX_BYTES
+    } else {
+        1024 * 1024
+    };
+    if notebook {
+        ensure!(
+            metadata.len() <= cap,
+            "Notebook exceeds the 32 MiB preview limit; open a smaller notebook."
+        );
+    } else if html {
+        ensure!(
+            metadata.len() <= cap,
+            "HTML page exceeds the 32 MiB preview limit; open a smaller page."
+        );
+    }
+    let whole = notebook || html;
+    file.take(cap + u64::from(whole))
+        .read_to_end(&mut bytes)
+        .await?;
+    ensure!(
+        !whole || bytes.len() as u64 <= cap,
+        "Document grew beyond the 32 MiB preview limit; reopen a smaller file."
+    );
+    let text = if html {
+        Some(
+            std::str::from_utf8(&bytes)
+                .map_err(|_| anyhow::anyhow!("HTML page is not UTF-8 text"))?
+                .to_owned(),
+        )
+    } else {
+        (!bytes.contains(&0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    };
     Ok(serde_json::to_value(dto::Preview {
         schema: dto::SCHEMA.into(),
         project_id: project.into(),
@@ -513,8 +553,12 @@ pub async fn read(
             mime: "text/plain".into(),
             text,
             base64: None,
-            truncated: metadata.len() > bytes.len() as u64,
-            total_bytes: Some(metadata.len()),
+            truncated: !whole && metadata.len() > bytes.len() as u64,
+            total_bytes: Some(if whole {
+                bytes.len() as u64
+            } else {
+                metadata.len()
+            }),
         },
     })?)
 }
@@ -522,6 +566,89 @@ pub async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn html_document_preview_reads_the_complete_page_and_refuses_invalid_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = format!("<p>{}</p>", "x".repeat(1024 * 1024 + 1));
+        for path in ["report.HTML", "report.htm", "report.xhtml"] {
+            std::fs::write(tmp.path().join(path), &source).unwrap();
+            let args = serde_json::from_value(serde_json::json!({"path":path})).unwrap();
+            let preview: dto::Preview = serde_json::from_value(
+                read(
+                    "lab",
+                    &tmp.path().to_string_lossy(),
+                    "native_project_file",
+                    args,
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(preview.content.text.as_deref(), Some(source.as_str()));
+            assert!(!preview.content.truncated);
+            assert_eq!(preview.content.total_bytes, Some(source.len() as u64));
+        }
+        let big = std::fs::File::create(tmp.path().join("large.html")).unwrap();
+        big.set_len(dto::HTML_PREVIEW_MAX_BYTES + 1).unwrap();
+        std::fs::write(tmp.path().join("invalid.html"), [0xff]).unwrap();
+        for (path, reason) in [("large.html", "32 MiB"), ("invalid.html", "UTF-8")] {
+            let args = serde_json::from_value(serde_json::json!({"path":path})).unwrap();
+            assert!(read(
+                "lab",
+                &tmp.path().to_string_lossy(),
+                "native_project_file",
+                args
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains(reason));
+        }
+    }
+
+    #[tokio::test]
+    async fn notebook_preview_reads_beyond_the_log_head_but_refuses_oversized_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let content=serde_json::json!({"cells":[{"cell_type":"markdown","source":"x".repeat(1024*1024+8)}]}).to_string();
+        for path in ["qc.IPYNB", "log.txt"] {
+            std::fs::write(tmp.path().join(path), &content).unwrap();
+            let request = serde_json::from_value(serde_json::json!({"path":path})).unwrap();
+            let preview: dto::Preview = serde_json::from_value(
+                read(
+                    "lab",
+                    &tmp.path().to_string_lossy(),
+                    "native_project_file",
+                    request,
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap();
+            if path.ends_with("IPYNB") {
+                assert_eq!(preview.content.text.as_deref(), Some(content.as_str()));
+                assert!(!preview.content.truncated);
+            } else {
+                assert_eq!(preview.content.text.unwrap().len(), 1024 * 1024);
+                assert!(preview.content.truncated);
+            }
+        }
+        let large = std::fs::File::create(tmp.path().join("huge.ipynb")).unwrap();
+        large
+            .set_len(wisp_dto::notebook_preview::MAX_SOURCE_BYTES + 1)
+            .unwrap();
+        let request = serde_json::from_value(serde_json::json!({"path":"huge.ipynb"})).unwrap();
+        assert!(read(
+            "lab",
+            &tmp.path().to_string_lossy(),
+            "native_project_file",
+            request
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("32 MiB"));
+    }
 
     #[test]
     fn uploads_go_into_the_folder_shown_and_never_over_a_file() {

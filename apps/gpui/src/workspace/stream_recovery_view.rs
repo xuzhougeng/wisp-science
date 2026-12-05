@@ -11,7 +11,19 @@ use crate::{assets::icon, stream_recovery};
 
 impl Workspace {
     pub(super) fn render_stream_recovery(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let snapshot = self.state.snapshot.as_ref().filter(|s| s.running)?;
+        let snapshot = self.state.snapshot.as_ref()?;
+        if let Some(message) = stream_recovery::recovered(snapshot) {
+            return Some(
+                surfaces::bar("stream-recovered", cx)
+                    .h_flex()
+                    .gap_2()
+                    .child(icon("check").text_color(cx.theme().success))
+                    .child(div().text_xs().child(message)),
+            );
+        }
+        if !snapshot.running {
+            return None;
+        }
         let (title, note, error) = stream_recovery::lines(snapshot.stream_recovery.as_ref()?);
         let muted = cx.theme().muted_foreground;
         Some(
