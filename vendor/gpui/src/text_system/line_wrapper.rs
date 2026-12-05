@@ -65,7 +65,12 @@ impl LineWrapper {
                             }
                         } else {
                             // CJK may not be space separated, e.g.: `Hello world你好世界`
-                            if c != ' ' && first_non_whitespace_ix.is_some() {
+                            // Wisp: but not before closing punctuation or
+                            // after opening punctuation (see WISP-PATCH.md).
+                            if c != ' '
+                                && first_non_whitespace_ix.is_some()
+                                && Self::may_break_between(prev_c, c)
+                            {
                                 last_candidate_ix = ix;
                                 last_candidate_width = width;
                             }
@@ -187,6 +192,42 @@ impl LineWrapper {
         matches!(c, '-' | '_' | '.' | '\'' | '$' | '%' | '@' | '#' | '^' | '~' | ',' | '=' | ':') ||
         // `⋯` character is special used in Zed, to keep this at the end of the line.
         matches!(c, '⋯')
+    }
+
+    /// Wisp: whether a line may break before `c`, a character that is not
+    /// a word character, when `prev` comes before it. East Asian
+    /// line-breaking rules (kinsoku): a line does not start with closing
+    /// punctuation such as `，` or `。`, and does not end with opening
+    /// punctuation such as `（` or `“`; the character next to it moves to
+    /// the next line with it.
+    pub fn may_break_between(prev: char, c: char) -> bool {
+        !Self::may_not_start_line(c) && !Self::may_not_end_line(prev)
+    }
+
+    /// Wisp: punctuation a line may not start with.
+    pub fn may_not_start_line(c: char) -> bool {
+        matches!(
+            c,
+            // Chinese and Japanese closing and pausing punctuation.
+            '、' | '。' | '，' | '．' | '：' | '；' | '？' | '！' | '）' | '］' | '｝'
+                | '」' | '』' | '】' | '〕' | '〉' | '》' | '〗' | '〙' | '〛' | '〞'
+                | '’' | '”' | '…' | '‥' | '・' | '·' | '〜' | '～' | '％' | '‰' | '℃'
+                // Japanese small kana, prolonged sound and iteration marks.
+                | 'ー' | '々' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ'
+                | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ'
+                | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+                // Half-width closing punctuation that is not a word character.
+                | '!' | '?' | ';' | ')' | ']' | '}'
+        )
+    }
+
+    /// Wisp: punctuation a line may not end with.
+    pub fn may_not_end_line(c: char) -> bool {
+        matches!(
+            c,
+            '（' | '［' | '｛' | '「' | '『' | '【' | '〔' | '〈' | '《' | '〖' | '〘' | '〚'
+                | '〝' | '‘' | '“' | '(' | '[' | '{'
+        )
     }
 
     #[inline(always)]
@@ -484,6 +525,44 @@ mod tests {
                 Boundary::new(18, 0)
             ],
         );
+    }
+
+    /// Wisp: East Asian punctuation stays with the text beside it.
+    #[test]
+    fn test_wrap_line_keeps_cjk_punctuation_with_its_text() {
+        let mut wrapper = build_wrapper();
+        // Every character 10px wide, five to a 50px line.
+        for c in "一二三四五六七八，。：（）“”".chars() {
+            wrapper.cached_other_char_widths.insert(c, px(10.));
+        }
+        let wrap = |wrapper: &mut LineWrapper, text: &str| {
+            wrapper
+                .wrap_line(&[LineFragment::text(text)], px(50.))
+                .map(|boundary| boundary.ix)
+                .collect::<Vec<_>>()
+        };
+        // `，` would start the second line: `五` goes down with it.
+        assert_eq!(wrap(&mut wrapper, "一二三四五，六七"), [12]);
+        // A lone `。` does not sit on a line of its own.
+        assert_eq!(wrap(&mut wrapper, "一二三四五。"), [12]);
+        // `（` would end the first line: it goes down with `五`.
+        assert_eq!(wrap(&mut wrapper, "一二三四（五）"), [12]);
+        // Two closing marks in a row both stay with the text.
+        assert_eq!(wrap(&mut wrapper, "一二三四五”。六"), [12]);
+        // Text with no such punctuation breaks where it fills the line.
+        assert_eq!(wrap(&mut wrapper, "一二三四五六七八"), [15]);
+    }
+
+    #[test]
+    fn test_may_break_between() {
+        assert!(LineWrapper::may_break_between('一', '二'));
+        assert!(!LineWrapper::may_break_between('五', '，'));
+        assert!(!LineWrapper::may_break_between('五', '。'));
+        assert!(!LineWrapper::may_break_between('（', '五'));
+        assert!(!LineWrapper::may_break_between('“', '五'));
+        assert!(LineWrapper::may_break_between('。', '五'));
+        assert!(LineWrapper::may_break_between('）', '（'));
+        assert!(!LineWrapper::may_break_between('a', ')'));
     }
 
     #[test]

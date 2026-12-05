@@ -344,8 +344,11 @@ names and never a colour of their own.
   (`PARAGRAPH_GAP`), before and after lists, code and tables too, and fenced
   code blocks carry a quiet language label and one-click copy button. The
   component library drew no gap at all; the vendored copy fixes it
-  (`vendor/gpui-component/WISP-PATCH.md`). Closing CJK punctuation can
-  still start a line: GPUI 0.2.2's wrapper has no line-breaking rules.
+  (`vendor/gpui-component/WISP-PATCH.md`). Text keeps East Asian
+  line-breaking rules: no line starts with closing punctuation such as `，`
+  or `。`, and none ends with an opening bracket or quote; the character
+  beside it moves with it. Published GPUI 0.2.2 has no such rules, so the
+  vendored copy adds them (`vendor/gpui/WISP-PATCH.md`).
 - Whether a model is there is one answer (`settings::has_model`: a usable
   saved or `WISP_*` model, or Magpie), for the start-up jump to Settings,
   the home page's bar, the composer's line and the guide's model step.

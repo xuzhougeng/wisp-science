@@ -4869,4 +4869,24 @@ mod tests {
         assert!(error.contains("cx.theme().popover"));
         assert!(!error.contains("danger.opacity("));
     }
+
+    /// Text is wrapped by the vendored GPUI (vendor/gpui/WISP-PATCH.md),
+    /// which keeps Chinese punctuation with the text beside it; against the
+    /// published crate this does not build.
+    #[test]
+    fn cjk_lines_do_not_start_with_closing_punctuation() {
+        use gpui::LineWrapper;
+        for closing in [
+            '，', '。', '：', '；', '、', '！', '？', '）', '」', '”', '》',
+        ] {
+            assert!(LineWrapper::may_not_start_line(closing), "{closing}");
+            assert!(!LineWrapper::may_break_between('字', closing), "{closing}");
+        }
+        for opening in ['（', '「', '“', '《', '【'] {
+            assert!(LineWrapper::may_not_end_line(opening), "{opening}");
+            assert!(!LineWrapper::may_break_between(opening, '字'), "{opening}");
+        }
+        assert!(LineWrapper::may_break_between('字', '字'));
+        assert!(LineWrapper::may_break_between('。', '字'));
+    }
 }

@@ -170,7 +170,13 @@ impl LineLayout {
                     last_candidate_x = x;
                 }
             } else {
-                if ch != ' ' && first_non_whitespace_ix.is_some() {
+                // Wisp: not before closing punctuation or after opening
+                // punctuation, as in `LineWrapper::wrap_line` (see
+                // WISP-PATCH.md).
+                if ch != ' '
+                    && first_non_whitespace_ix.is_some()
+                    && LineWrapper::may_break_between(prev_ch, ch)
+                {
                     last_candidate_ix = Some(boundary);
                     last_candidate_x = x;
                 }
@@ -668,5 +674,58 @@ impl<'a> Borrow<dyn AsCacheKeyRef + 'a> for Arc<CacheKey> {
 impl AsCacheKeyRef for CacheKeyRef<'_> {
     fn as_cache_key_ref(&self) -> CacheKeyRef<'_> {
         *self
+    }
+}
+
+/// Wisp: East Asian punctuation stays with the text beside it in shaped
+/// lines too.
+#[cfg(test)]
+mod wisp_tests {
+    use super::*;
+
+    /// `text` laid out as one run, every character 10px wide.
+    fn layout(text: &str) -> LineLayout {
+        let glyphs: Vec<ShapedGlyph> = text
+            .char_indices()
+            .enumerate()
+            .map(|(at, (index, _))| ShapedGlyph {
+                id: crate::GlyphId(0),
+                position: point(px(10. * at as f32), px(0.)),
+                index,
+                is_emoji: false,
+            })
+            .collect();
+        LineLayout {
+            font_size: px(10.),
+            width: px(10. * glyphs.len() as f32),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs,
+            }],
+            len: text.len(),
+            ..Default::default()
+        }
+    }
+
+    /// The glyphs each line after the first starts after, at five
+    /// characters a line.
+    fn wraps(text: &str) -> Vec<usize> {
+        layout(text)
+            .compute_wrap_boundaries(text, px(50.), None)
+            .iter()
+            .map(|boundary| boundary.glyph_ix)
+            .collect()
+    }
+
+    #[test]
+    fn shaped_lines_keep_cjk_punctuation_with_its_text() {
+        // `，` would start the second line: `五` goes down with it.
+        assert_eq!(wraps("一二三四五，六七"), [4]);
+        // A lone `。` does not sit on a line of its own.
+        assert_eq!(wraps("一二三四五。"), [4]);
+        // `（` would end the first line: it goes down with `五`.
+        assert_eq!(wraps("一二三四（五）"), [4]);
+        // Text with no such punctuation breaks where it fills the line.
+        assert_eq!(wraps("一二三四五六七八"), [5]);
     }
 }

@@ -68,10 +68,12 @@ windows = { version = "0.61", features = ["Data_Xml_Dom", "UI_Notifications", "W
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 # Published gpui-component 0.5.1 gives no gap between a text view's
-# paragraphs. Provenance and removal criteria:
-# vendor/gpui-component/WISP-PATCH.md.
+# paragraphs, and published gpui 0.2.2 starts lines with Chinese closing
+# punctuation. Provenance and removal criteria:
+# vendor/gpui-component/WISP-PATCH.md and vendor/gpui/WISP-PATCH.md.
 [patch.crates-io]
 gpui-component = { path = "../../vendor/gpui-component" }
+gpui = { path = "../../vendor/gpui" }
 
 [profile.dev]
 debug = 1
