@@ -31,9 +31,8 @@ fn referenced(item: &Item) -> Vec<Picture> {
             .map(Picture::File)
             .collect();
     }
-    item.resources
-        .iter()
-        .filter(|link| link.status == "ready" && link.mime_type.starts_with("image/"))
+    inline::bound(&item.resources)
+        .into_iter()
         .filter_map(|link| {
             Some(Picture::Bound(Snapshot {
                 name: link.display_name.clone(),

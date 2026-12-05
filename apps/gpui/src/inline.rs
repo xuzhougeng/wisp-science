@@ -3,7 +3,7 @@
 //! the answer; this finds those targets, and the pictures the turn's tools
 //! wrote that the answer does not show itself.
 
-use wisp_dto::native_conversations::Item;
+use wisp_dto::{MessageResource, native_conversations::Item};
 
 /// How many pictures one answer may show.
 pub const PER_MESSAGE: usize = 4;
@@ -41,6 +41,27 @@ pub fn pictures(text: &str) -> Vec<String> {
                 }
             }
             rest = &after[end + 1..];
+        }
+    }
+    found
+}
+
+/// The ready pictures an answer is bound to, in order, each file version
+/// once: an answer that links a figure and also shows it with Markdown
+/// image syntax is bound to the same version twice, and drawing both put
+/// the figure on the page twice.
+pub fn bound(resources: &[MessageResource]) -> Vec<&MessageResource> {
+    let mut found: Vec<&MessageResource> = Vec::new();
+    for link in resources {
+        let picture = link.status == "ready" && link.mime_type.starts_with("image/");
+        let Some(version) = link.artifact_version_id.as_deref() else {
+            continue;
+        };
+        let again = found
+            .iter()
+            .any(|kept| kept.artifact_version_id.as_deref() == Some(version));
+        if picture && !again {
+            found.push(link);
         }
     }
     found
@@ -215,6 +236,38 @@ mod tests {
         // Never more than a message may show, with those it shows itself.
         let many: Vec<String> = (0..9).map(|n| format!("figs/{n}.png")).collect();
         assert_eq!(written(&rows, 8, &many).len(), PER_MESSAGE - 1);
+    }
+
+    fn link(id: &str, version: Option<&str>, mime: &str, status: &str) -> MessageResource {
+        MessageResource {
+            id: id.into(),
+            ordinal: 0,
+            original_reference: "figures/plot.png".into(),
+            artifact_id: Some("resource-plot".into()),
+            artifact_version_id: version.map(str::to_owned),
+            display_name: "plot.png".into(),
+            kind: "image".into(),
+            mime_type: mime.into(),
+            status: status.into(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_figure_linked_and_shown_in_one_answer_is_drawn_once() {
+        // `[figures/plot.png](figures/plot.png)` and `![plot](figures/plot.png)`
+        // in one answer bind the same version twice.
+        let links = [
+            link("link", Some("v1"), "image/png", "ready"),
+            link("shown", Some("v1"), "image/png", "ready"),
+            link("script", Some("v2"), "text/x-python", "ready"),
+            link("other", Some("v3"), "image/svg+xml", "ready"),
+            link("missing", Some("v4"), "image/png", "missing"),
+            link("unbound", None, "image/png", "ready"),
+            link("other-again", Some("v3"), "image/svg+xml", "ready"),
+        ];
+        let ids: Vec<&str> = bound(&links).iter().map(|link| link.id.as_str()).collect();
+        assert_eq!(ids, ["link", "other"]);
     }
 
     #[test]

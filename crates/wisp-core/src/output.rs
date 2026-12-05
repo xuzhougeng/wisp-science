@@ -305,6 +305,10 @@ pub struct ToolEnvAdapter<'a> {
     environment: std::sync::Mutex<Option<wisp_dto::ProvEnv>>,
     /// A PreToolUse hook asked for approval of the in-flight call.
     hook_ask: std::sync::atomic::AtomicBool,
+    /// How long the in-flight call has waited for the user to answer an
+    /// approval, in milliseconds: a call's duration is the time it ran, not
+    /// the time the card stood unanswered.
+    waiting_ms: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> ToolEnvAdapter<'a> {
@@ -326,6 +330,7 @@ impl<'a> ToolEnvAdapter<'a> {
             reported_writes: std::sync::Mutex::new(Vec::new()),
             environment: Default::default(),
             hook_ask: Default::default(),
+            waiting_ms: Default::default(),
         }
     }
     /// Like `new`, but tools can poll `is_cancelled()` to stop mid-execution.
@@ -342,6 +347,7 @@ impl<'a> ToolEnvAdapter<'a> {
             reported_writes: std::sync::Mutex::new(Vec::new()),
             environment: Default::default(),
             hook_ask: Default::default(),
+            waiting_ms: Default::default(),
         }
     }
     /// A PreToolUse hook answered `ask` for the next call; the agent loop
@@ -349,6 +355,23 @@ impl<'a> ToolEnvAdapter<'a> {
     pub(crate) fn set_hook_ask(&self, ask: bool) {
         self.hook_ask
             .store(ask, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Drain the time the current tool call waited for approvals. Drained
+    /// after every call, so one call's wait never counts against the next.
+    pub(crate) fn take_waiting(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.waiting_ms
+                .swap(0, std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+    /// Awaits an approval, adding the wait to the call's waiting time.
+    async fn waited<T>(&self, answer: impl std::future::Future<Output = T>) -> T {
+        let asked = tokio::time::Instant::now();
+        let answer = answer.await;
+        let waited = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.waiting_ms
+            .fetch_add(waited, std::sync::atomic::Ordering::Relaxed);
+        answer
     }
     /// Drain kernel-reported writes accumulated during the current tool call.
     pub(crate) fn take_reported_writes(&self) -> Vec<String> {
@@ -389,27 +412,36 @@ impl<'a> wisp_tools::ToolEnv for ToolEnvAdapter<'a> {
         self.out.project_id()
     }
     async fn confirm(&self, message: &str) -> bool {
-        tokio::select! {
-            biased;
-            () = self.cancelled() => false,
-            approved = self.out.confirm_async(message) => approved,
-        }
+        self.waited(async {
+            tokio::select! {
+                biased;
+                () = self.cancelled() => false,
+                approved = self.out.confirm_async(message) => approved,
+            }
+        })
+        .await
     }
     async fn confirm_explicit(&self, message: &str) -> bool {
-        tokio::select! {
-            biased;
-            () = self.cancelled() => false,
-            approved = self.out.confirm_explicit_async(message) => approved,
-        }
+        self.waited(async {
+            tokio::select! {
+                biased;
+                () = self.cancelled() => false,
+                approved = self.out.confirm_explicit_async(message) => approved,
+            }
+        })
+        .await
     }
     async fn confirm_decision(&self, message: &str) -> wisp_tools::ConfirmDecision {
-        tokio::select! {
-            biased;
-            () = self.cancelled() => wisp_tools::ConfirmDecision::Denied {
-                feedback: Some("Turn stopped".into()),
-            },
-            decision = self.out.confirm_decision_async(message) => decision,
-        }
+        self.waited(async {
+            tokio::select! {
+                biased;
+                () = self.cancelled() => wisp_tools::ConfirmDecision::Denied {
+                    feedback: Some("Turn stopped".into()),
+                },
+                decision = self.out.confirm_decision_async(message) => decision,
+            }
+        })
+        .await
     }
     async fn approval_mode(&self, tool: &str) -> wisp_tools::Approval {
         let mode = self.out.approval_mode(tool);
@@ -626,6 +658,46 @@ mod tests {
         // A count that drifted into a character keeps the whole character.
         let wide = "读数é";
         assert_eq!(&wide[..kept_draft_len(wide, 1)], "读数");
+    }
+
+    /// Answers every approval after a while, as a person reading the card.
+    struct SlowApprover;
+
+    impl Output for SlowApprover {
+        fn confirm_async<'a>(&'a self, _message: &'a str) -> OutputFuture<'a, bool> {
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_secs(88)).await;
+                true
+            })
+        }
+        fn confirm_decision_async<'a>(
+            &'a self,
+            _message: &'a str,
+        ) -> OutputFuture<'a, wisp_tools::ConfirmDecision> {
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                wisp_tools::ConfirmDecision::Approved
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_for_an_approval_is_kept_apart_from_the_call() {
+        use wisp_tools::ToolEnv as _;
+        let out = SlowApprover;
+        let env = ToolEnvAdapter::new(std::env::temp_dir(), &out);
+        assert!(env.confirm("Write figures/plot.py?").await);
+        assert!(env.confirm_explicit("Run it?").await);
+        assert!(matches!(
+            env.confirm_decision("And this?").await,
+            wisp_tools::ConfirmDecision::Approved
+        ));
+        assert_eq!(
+            env.take_waiting(),
+            std::time::Duration::from_secs(88 + 88 + 2)
+        );
+        // Drained: the next call starts with no wait of its own.
+        assert_eq!(env.take_waiting(), std::time::Duration::ZERO);
     }
 
     struct AsyncConfirmOutput {
