@@ -12,7 +12,7 @@ use wisp_server::desktop::{McpServerInput, McpServerRow, McpTransport};
 
 use super::{
     Workspace,
-    settings_sections::setting,
+    settings_sections::{explained_setting, setting},
     shell::glyph,
     surfaces::{self, RecordRow, switch},
 };
@@ -330,7 +330,7 @@ impl Workspace {
                     cx,
                 ))
                 .child(setting(
-                    tr("OAuth sign-in"), tr("Use your system browser; credentials stay in the system keychain."),
+                    tr("OAuth sign-in"), tr("Signs in with your browser; credentials stay in the keychain."),
                     switch("mcp-oauth-mode", self.mcp_oauth, tr("OAuth sign-in"))
                         .on_change(cx.listener(|this, _, _, cx| { this.mcp_oauth = !this.mcp_oauth; cx.notify(); })), cx,
                 ))
@@ -370,8 +370,9 @@ impl Workspace {
                     field("mcp-target-field", &self.mcp_target, "", false),
                     cx,
                 ))
-                .child(setting(
+                .child(explained_setting(
                     tr("Working folder"),
+                    tr("Optional. Empty uses the app's working folder."),
                     tr("Optional folder for this program. Spaces need no quotes; leave empty to use the app's working folder."),
                     field("mcp-cwd-field", &self.mcp_cwd, "", false),
                     cx,

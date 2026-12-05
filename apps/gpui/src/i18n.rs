@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn workflow_description_notices_have_chinese_translations() {
         for text in [
-            "Optional: describe this workflow for browsing and search, up to 4000 characters.",
+            "Optional, for browsing and search; up to 4000 characters.",
             "A workflow description is at most 4000 characters",
             "Description, goal, context, approval and each task with what it needs, may do, its expert, model or ACP agent, worktree, token budget and time limit.",
         ] {

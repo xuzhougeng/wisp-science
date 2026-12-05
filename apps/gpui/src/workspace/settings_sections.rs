@@ -117,7 +117,33 @@ pub(super) fn stacked_setting(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
-    let note: SharedString = note.into();
+    stacked_row(div().text_sm().child(title), note.into(), control, cx)
+}
+
+/// `stacked_setting` whose note is one short line, with a `help` icon after
+/// the name carrying the whole explanation (as `explained_setting` does).
+pub(super) fn explained_stacked_setting(
+    title: &'static str,
+    note: impl Into<SharedString>,
+    explained: impl Into<SharedString>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let name = div()
+        .h_flex()
+        .items_center()
+        .gap_1()
+        .text_sm()
+        .child(title)
+        .child(surfaces::help(
+            SharedString::from(format!("help-{title}")),
+            explained,
+            cx,
+        ));
+    stacked_row(name, note.into(), control, cx)
+}
+
+fn stacked_row(name: Div, note: SharedString, control: impl IntoElement, cx: &App) -> Div {
     div()
         .v_flex()
         .gap_2()
@@ -128,7 +154,7 @@ pub(super) fn stacked_setting(
             div()
                 .v_flex()
                 .gap_0p5()
-                .child(div().text_sm().child(title))
+                .child(name)
                 .when(!note.trim().is_empty(), |text| {
                     text.child(
                         div()
@@ -2516,8 +2542,9 @@ impl Workspace {
                     cx,
                 )
             })
-            .child(setting(
+            .child(explained_setting(
                 tr("Resume the last conversation when opening a project"),
+                tr("Reopens the latest conversation with a user message."),
                 tr("Reopen the most recently active conversation with a user message. Unused drafts and archived conversations stay closed."),
                 switch(
                     "resume-project",
@@ -3087,8 +3114,9 @@ impl Workspace {
             self.helper_model_choices(HelperModel::Reader, cx),
             cx,
         ))
-        .child(setting(
+        .child(explained_setting(
             tr("Archivist model"),
+            tr("Drafts research archives."),
             tr("Drafts research archives. Following the conversation also follows its expert's model."),
             self.helper_model_choices(HelperModel::Archivist, cx),
             cx,

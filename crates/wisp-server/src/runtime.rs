@@ -1499,11 +1499,13 @@ pub async fn run(
     if let Ok(outcome) = &result {
         session.live.lock().unwrap().stop_reason = outcome.stop_reason().map(str::to_owned);
     }
-    result?;
+    // A Stop ends the turn in its own words, whatever the loop was doing
+    // when it noticed (a model stream reports it as its own error).
     anyhow::ensure!(
         !session.cancel.load(Ordering::Relaxed),
         "Turn stopped by user"
     );
+    result?;
     Ok(())
 }
 

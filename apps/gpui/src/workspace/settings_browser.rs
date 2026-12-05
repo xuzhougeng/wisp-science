@@ -175,12 +175,10 @@ impl Workspace {
                 ),
                 cx,
             ))
-            .child(surfaces::settings_note(
-                tr("Questions from the browser side panel start a saved conversation in the last focused project window. Follow-ups stay in their original project; New chat uses the current project. Asking about a page shares that tab with the conversation."),
+            .child(surfaces::settings_note_help(tr("Side panel questions start a saved conversation."), tr("Questions from the browser side panel start a saved conversation in the last focused project window. Follow-ups stay in their original project; New chat uses the current project. Asking about a page shares that tab with the conversation."),
                 cx,
             ))
-            .child(surfaces::settings_note(
-                tr("For an isolated browser, ask Wisp to start this project's browser workspace. It uses a separate external Chromium profile, kept after stopping. Up to three project browsers can run at once."),
+            .child(surfaces::settings_note_help(tr("Wisp can start a separate browser for this project."), tr("For an isolated browser, ask Wisp to start this project's browser workspace. It uses a separate external Chromium profile, kept after stopping. Up to three project browsers can run at once."),
                 cx,
             ))
             .child(

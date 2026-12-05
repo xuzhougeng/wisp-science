@@ -761,12 +761,7 @@ impl Workspace {
             DialogWidth::Narrow,
             tr("Clear this project's notes?"),
         )
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(self.memory_project_name()),
-        )
+        .child(div().text_sm().child(self.memory_project_name()))
         .child(div().text_sm().child(memory::clear_question(notes.len())))
         .child(names)
         .action(

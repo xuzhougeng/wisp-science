@@ -428,7 +428,10 @@ pub fn html_page(content: &FileContent) -> bool {
 
 pub fn preview_mode(content: &FileContent) -> PreviewMode {
     // RTF may arrive as a UTF-8 head; its rich preview still owns the display.
-    if wisp_app::document_preview::is_supported(&content.path) {
+    // An uncompressed PDF is plain ASCII too, yet it is drawn as pages.
+    if wisp_app::document_preview::is_supported(&content.path)
+        || crate::pdf_pages::is_pdf(&content.path)
+    {
         return PreviewMode::Binary;
     }
     match &content.text {
@@ -1824,6 +1827,10 @@ mod tests {
         content.total_bytes = None;
         assert_eq!(preview_mode(&content), PreviewMode::Binary);
         assert_eq!(preview_note(&content), "");
+        // An uncompressed PDF reads as ASCII text but is still drawn as pages.
+        content.path = "docs/paper.pdf".into();
+        content.text = Some("%PDF-1.4\n1 0 obj\n".into());
+        assert_eq!(preview_mode(&content), PreviewMode::Binary);
     }
 
     #[test]
