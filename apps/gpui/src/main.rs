@@ -89,7 +89,22 @@ use gpui::{prelude::*, *};
 use gpui_component::Root;
 use std::sync::Arc;
 
-actions!(wisp, [Quit, NewWindow]);
+actions!(
+    wisp,
+    [
+        Quit,
+        NewWindow,
+        About,
+        OpenSettings,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Minimize,
+        Zoom,
+        Documentation,
+        KnownProblems,
+    ]
+);
 
 impl Global for i18n::Preference {}
 
@@ -111,15 +126,151 @@ pub(crate) fn language_error(cx: &App) -> Option<String> {
         .and_then(|state| state.error.clone())
 }
 
+/// The menu bar: the app menu, File, Edit, Window and Help, as a Mac app
+/// has them. Edit's items are the text fields' own actions, so they work
+/// on the field that has focus and are greyed out elsewhere; macOS also
+/// knows them as its standard editing commands.
 fn native_menus(locale: i18n::Locale) -> Vec<Menu> {
-    vec![Menu {
-        name: "Wisp Science".into(),
-        items: vec![
-            MenuItem::action(i18n::in_locale(locale, "New Window"), NewWindow),
+    let tr = |text: &'static str| i18n::in_locale(locale, text);
+    let mut app = vec![
+        MenuItem::action(tr("About Wisp Science"), About),
+        MenuItem::separator(),
+        MenuItem::action(tr("Settings…"), OpenSettings),
+        MenuItem::separator(),
+    ];
+    if cfg!(target_os = "macos") {
+        app.extend([
+            MenuItem::os_submenu(tr("Services"), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action(i18n::in_locale(locale, "Quit"), Quit),
-        ],
-    }]
+            MenuItem::action(tr("Hide Wisp Science"), Hide),
+            MenuItem::action(tr("Hide Others"), HideOthers),
+            MenuItem::action(tr("Show All"), ShowAll),
+            MenuItem::separator(),
+        ]);
+    }
+    app.push(MenuItem::action(tr("Quit"), Quit));
+    use gpui_component::input;
+    vec![
+        Menu {
+            name: "Wisp Science".into(),
+            items: app,
+        },
+        Menu {
+            name: tr("File").into(),
+            items: vec![MenuItem::action(tr("New Window"), NewWindow)],
+        },
+        Menu {
+            name: tr("Edit").into(),
+            items: vec![
+                MenuItem::os_action(tr("Undo"), input::Undo, OsAction::Undo),
+                MenuItem::os_action(tr("Redo"), input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action(tr("Cut"), input::Cut, OsAction::Cut),
+                MenuItem::os_action(tr("Copy"), input::Copy, OsAction::Copy),
+                MenuItem::os_action(tr("Paste"), input::Paste, OsAction::Paste),
+                MenuItem::os_action(tr("Select All"), input::SelectAll, OsAction::SelectAll),
+            ],
+        },
+        Menu {
+            name: tr("Window").into(),
+            items: vec![
+                MenuItem::action(tr("Minimize"), Minimize),
+                MenuItem::action(tr("Zoom"), Zoom),
+            ],
+        },
+        Menu {
+            name: tr("Help").into(),
+            items: vec![
+                MenuItem::action(tr("Documentation"), Documentation),
+                MenuItem::action(tr("Known problems"), KnownProblems),
+            ],
+        },
+    ]
+}
+
+/// The window in front and the workspace it shows, for a menu command
+/// that acts on it. Nothing when no Wisp window is in front. Run once the
+/// command has been dispatched: a menu item or key is handled while GPUI
+/// has the window in front taken out to update it, and reading that window
+/// then aborts the app.
+fn in_front_window(
+    cx: &mut App,
+    act: impl FnOnce(&mut workspace::Workspace, &mut Window, &mut Context<workspace::Workspace>)
+    + 'static,
+) {
+    cx.defer(move |cx| {
+        // The key window; else the frontmost Wisp window, as when the app
+        // is not active (its menu reached from outside, or a pet window
+        // has the key).
+        let front = cx
+            .active_window()
+            .and_then(|handle| handle.downcast::<Root>());
+        let Some(root) = front.or_else(|| {
+            cx.window_stack()
+                .unwrap_or_else(|| cx.windows())
+                .into_iter()
+                .find_map(|handle| handle.downcast::<Root>())
+        }) else {
+            return;
+        };
+        let handle: AnyWindowHandle = root.into();
+        let Ok(view) = root.read_with(cx, |root, _| root.view().clone()) else {
+            return;
+        };
+        let Ok(workspace) = view.downcast::<workspace::Workspace>() else {
+            return;
+        };
+        let _ = handle.update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| act(workspace, window, cx))
+        });
+    });
+}
+
+/// What the menu bar's own commands do; Quit and New Window are set up
+/// with the host they need.
+fn handle_menu_commands(cx: &mut App) {
+    cx.on_action(|_: &About, cx| {
+        in_front_window(cx, |_, window, cx| {
+            let version = i18n::fill(i18n::tr("Version {}"), &[&wisp_server::desktop::VERSION]);
+            let _ = window.prompt(
+                PromptLevel::Info,
+                "Wisp Science",
+                Some(&version),
+                &[PromptButton::ok(i18n::tr("Close"))],
+                cx,
+            );
+        })
+    });
+    cx.on_action(|_: &OpenSettings, cx| {
+        in_front_window(cx, |workspace, window, cx| {
+            workspace.open_settings(window, cx)
+        })
+    });
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Minimize, cx| in_front_window(cx, |_, window, _| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| in_front_window(cx, |_, window, _| window.zoom_window()));
+    cx.on_action(|_: &Documentation, cx| cx.open_url(links::DOCS));
+    cx.on_action(|_: &KnownProblems, cx| cx.open_url(links::ISSUES));
+}
+
+/// The keys of the menu bar's commands, with the platform's primary
+/// modifier. Hiding and minimizing keys are the Mac's own.
+fn menu_bindings(primary: &str) -> Vec<KeyBinding> {
+    let mut keys = vec![
+        KeyBinding::new(&format!("{primary}-q"), Quit, None),
+        KeyBinding::new(&format!("{primary}-shift-n"), NewWindow, None),
+        KeyBinding::new(&format!("{primary}-,"), OpenSettings, None),
+    ];
+    if cfg!(target_os = "macos") {
+        keys.extend([
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+        ]);
+    }
+    keys
 }
 
 /// Changes the application menu immediately, then refreshes the choices and
@@ -359,10 +510,8 @@ fn main() -> anyhow::Result<()> {
             } else {
                 "ctrl"
             };
-            cx.bind_keys([
-                KeyBinding::new(&format!("{primary}-q"), Quit, None),
-                KeyBinding::new(&format!("{primary}-shift-n"), NewWindow, None),
-            ]);
+            cx.bind_keys(menu_bindings(primary));
+            handle_menu_commands(cx);
             // After the input component's own keys, so the composer's win.
             cx.bind_keys(workspace::composer_bindings());
             cx.bind_keys(workspace::file_editor_bindings());
@@ -390,27 +539,142 @@ fn main() -> anyhow::Result<()> {
 mod tests {
     use super::cascade;
 
+    use gpui::{Action, Menu, MenuItem};
+
+    /// The menu items by name, each with its action when it has one.
+    fn items(menu: &Menu) -> Vec<(String, Option<&dyn Action>)> {
+        menu.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, action, .. } => {
+                    Some((name.to_string(), Some(action.as_ref())))
+                }
+                MenuItem::SystemMenu(menu) => Some((menu.name.to_string(), None)),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn native_language_menus_translate_without_changing_the_actions() {
         use super::*;
-        for (locale, expected) in [
-            (i18n::Locale::En, ["New Window", "Quit"]),
-            (i18n::Locale::Zh, ["新建窗口", "退出"]),
+        for (locale, names) in [
+            (
+                i18n::Locale::En,
+                ["Wisp Science", "File", "Edit", "Window", "Help"],
+            ),
+            (
+                i18n::Locale::Zh,
+                ["Wisp Science", "文件", "编辑", "窗口", "帮助"],
+            ),
         ] {
-            let menu = native_menus(locale).remove(0);
-            assert_eq!(menu.name.as_ref(), "Wisp Science");
-            assert_eq!(menu.items.len(), 3);
-            assert!(matches!(menu.items[1], MenuItem::Separator));
-            let MenuItem::Action { name, action, .. } = &menu.items[0] else {
-                panic!("new-window action missing")
-            };
-            assert_eq!(name.as_ref(), expected[0]);
-            assert!(action.as_any().is::<NewWindow>());
-            let MenuItem::Action { name, action, .. } = &menu.items[2] else {
-                panic!("quit action missing")
-            };
-            assert_eq!(name.as_ref(), expected[1]);
-            assert!(action.as_any().is::<Quit>());
+            let menus = native_menus(locale);
+            let menu_names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
+            assert_eq!(menu_names, names);
+            for menu in &menus {
+                for (name, _) in items(menu) {
+                    // Every item is in the language in use.
+                    if locale == i18n::Locale::Zh {
+                        assert!(
+                            !name.chars().all(|c| c.is_ascii()) || name == "Wisp Science",
+                            "{name}"
+                        );
+                    }
+                }
+            }
+            let app = items(&menus[0]);
+            assert!(app[0].1.unwrap().as_any().is::<About>());
+            assert!(app[1].1.unwrap().as_any().is::<OpenSettings>());
+            assert!(app.last().unwrap().1.unwrap().as_any().is::<Quit>());
+            let file = items(&menus[1]);
+            assert!(file[0].1.unwrap().as_any().is::<NewWindow>());
+        }
+        let en = native_menus(i18n::Locale::En);
+        let zh = native_menus(i18n::Locale::Zh);
+        assert_eq!(items(&en[1])[0].0, "New Window");
+        assert_eq!(items(&zh[1])[0].0, "新建窗口");
+        assert_eq!(items(&en[0]).last().unwrap().0, "Quit");
+        assert_eq!(items(&zh[0]).last().unwrap().0, "退出");
+        // macOS lists Services and the hiding commands in the app menu.
+        let app: Vec<String> = items(&en[0]).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            app.contains(&"Hide Wisp Science".to_owned()),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            app.contains(&"Services".to_owned()),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[test]
+    fn the_edit_menu_works_on_the_text_field_in_focus() {
+        use super::*;
+        use gpui_component::input;
+        let menus = native_menus(i18n::Locale::En);
+        let edit: Vec<(String, bool)> = menus[2]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action {
+                    name, os_action, ..
+                } => Some((name.to_string(), os_action.is_some())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            edit,
+            [
+                ("Undo".to_owned(), true),
+                ("Redo".to_owned(), true),
+                ("Cut".to_owned(), true),
+                ("Copy".to_owned(), true),
+                ("Paste".to_owned(), true),
+                ("Select All".to_owned(), true),
+            ]
+        );
+        let actions = items(&menus[2]);
+        assert!(actions[0].1.unwrap().as_any().is::<input::Undo>());
+        assert!(actions[3].1.unwrap().as_any().is::<input::Copy>());
+        assert!(actions[5].1.unwrap().as_any().is::<input::SelectAll>());
+    }
+
+    #[test]
+    fn menu_commands_wait_until_the_window_in_front_is_free() {
+        // A menu item is handled while GPUI has the window in front out to
+        // update it; reading that window then aborted the app (seen with
+        // Settings… on 2026-12-05).
+        let source = include_str!("main.rs");
+        let body = &source[source.find("fn in_front_window(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let deferred = body.find("cx.defer(").unwrap();
+        assert!(deferred < body.find(".active_window()").unwrap());
+        // Not only the key window: the menu can be used while none is.
+        assert!(body.contains(".window_stack()"));
+    }
+
+    #[test]
+    fn the_menu_commands_have_their_usual_keys() {
+        use super::*;
+        let keys = menu_bindings("cmd");
+        let named = |action: &dyn Action| {
+            keys.iter()
+                .filter(|key| key.action().partial_eq(action))
+                .map(|key| {
+                    key.keystrokes()
+                        .iter()
+                        .map(|stroke| stroke.unparse())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(&Quit), ["cmd-q"]);
+        assert_eq!(named(&NewWindow), ["cmd-shift-n"]);
+        assert_eq!(named(&OpenSettings), ["cmd-,"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(named(&Hide), ["cmd-h"]);
+            assert_eq!(named(&Minimize), ["cmd-m"]);
         }
     }
 

@@ -1,5 +1,6 @@
 //! The first-run guide: a dialog over the first screen that says what Wisp
-//! is, sets up a DeepSeek model with one key, and offers to install Python.
+//! is, sets up a model with one key (DeepSeek, Kimi or GLM), and offers to
+//! install Python.
 //! Finishing it or putting it away (Escape) marks it done for good, in this
 //! desktop and the WebView one.
 use crate::i18n::tr;
@@ -18,12 +19,16 @@ use super::{
 use crate::{backend::receive, layers::Layer, onboarding, settings, toolchain};
 
 impl Workspace {
-    /// Shows the guide on a first run.
+    /// Loads the models, and shows the guide on a first run. Settings,
+    /// Models opens by itself when no model is set only when the guide
+    /// does not show: the guide has its own model step, and the page
+    /// behind it had its fields covered by the guide.
     pub(super) fn check_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.onboarding_done();
         cx.spawn_in(window, async move |this, cx| {
             let done = receive(reply).await.unwrap_or(true);
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.load_model_settings(done, window, cx);
                 if !done {
                     this.onboarding_step = 0;
                     this.onboarding_error = None;
@@ -85,9 +90,22 @@ impl Workspace {
             }
             self.onboarding_saving = true;
             self.onboarding_error = None;
-            let reply = self.backend.set_up_deepseek(key);
+            let provider = self.onboarding_provider;
+            let backend = self.backend.clone();
+            let reply = match onboarding::model_input(provider, &key) {
+                None => backend.set_up_deepseek(key),
+                Some(input) => backend.save_model_profile(input),
+            };
             cx.spawn_in(window, async move |this, cx| {
-                let result = receive(reply).await;
+                let mut result = receive(reply).await;
+                // The model the key set up becomes the default, as
+                // DeepSeek's does, even when other models were saved before.
+                if let Ok(saved) = &result
+                    && !onboarding::is_deepseek(provider)
+                    && let Some(id) = onboarding::saved_model(saved, provider)
+                {
+                    result = receive(backend.set_default_model(id)).await;
+                }
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.onboarding_saving = false;
                     match result {
@@ -151,40 +169,76 @@ impl Workspace {
                      to do here.",
                 )))
             }
-            onboarding::MODEL => div()
-                .v_flex()
-                .gap_2()
-                .child(text(tr(
-                    "Open the DeepSeek console, sign in, create a key and copy it. Paste it \
-                     here: deepseek-v4-flash becomes the default, with deepseek-v4-pro for \
-                     heavier work. The key is kept in the system keychain, not in the project.",
-                )))
-                .child(
-                    div().h_flex().gap_2().child(
-                        Button::new("onboarding-get-key")
-                            .icon(glyph("external-link"))
-                            .label(tr("Open the DeepSeek console"))
-                            .small()
-                            .ghost()
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.open_url(onboarding::DEEPSEEK_KEYS)),
-                            ),
-                    ),
-                )
-                .child(super::surfaces::input(&self.onboarding_key, cx).small())
-                .child(
-                    div().h_flex().child(
-                        Button::new("onboarding-other-models")
-                            .label(tr("Another provider: Settings, Models"))
-                            .xsmall()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.finish_onboarding(cx);
-                                this.open_settings(window, cx);
-                                this.show_settings_section(settings::Section::Models, window, cx);
-                            })),
-                    ),
-                ),
+            onboarding::MODEL => {
+                let chosen = self.onboarding_provider;
+                let providers = surfaces::segmented(
+                    onboarding::PROVIDERS
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (name, _))| {
+                            surfaces::plain_segment(
+                                SharedString::from(format!("onboarding-provider-{index}")),
+                                *name,
+                                index == chosen,
+                                cx,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.onboarding_provider = index;
+                                this.onboarding_error = None;
+                                this.onboarding_key
+                                    .update(cx, |input, cx| input.focus(window, cx));
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                        })
+                        .collect::<Vec<_>>(),
+                    cx,
+                );
+                let keys = onboarding::PROVIDERS
+                    .get(chosen)
+                    .map_or(onboarding::DEEPSEEK_KEYS, |(_, keys)| keys);
+                let name = onboarding::PROVIDERS
+                    .get(chosen)
+                    .map_or("", |(name, _)| name);
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(div().h_flex().child(providers))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(onboarding::provider_note(chosen)),
+                    )
+                    .child(
+                        div().h_flex().gap_2().child(
+                            Button::new("onboarding-get-key")
+                                .icon(glyph("external-link"))
+                                .label(crate::i18n::fill(tr("Open the {} console"), &[&name]))
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(keys))),
+                        ),
+                    )
+                    .child(super::surfaces::input(&self.onboarding_key, cx).small())
+                    .child(
+                        div().h_flex().child(
+                            Button::new("onboarding-other-models")
+                                .label(tr("Another provider: Settings, Models"))
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.finish_onboarding(cx);
+                                    this.open_settings(window, cx);
+                                    this.show_settings_section(
+                                        settings::Section::Models,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                    )
+            }
             _ => {
                 let mut tools = div()
                     .v_flex()

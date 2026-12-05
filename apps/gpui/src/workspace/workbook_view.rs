@@ -719,13 +719,13 @@ impl Render for Reader {
         let Some(sheet) = self.selection.sheet(book) else {
             return root;
         };
-        root = root.child(div().px_3().text_xs().text_color(muted).child(tr(
-            if self.kind == GridKind::Table {
-                "Source cell values, including whitespace; formula-like text remains literal."
-            } else {
-                "Saved cell values; formulas are shown without recalculation."
-            },
-        )));
+        // A table's cells are its text, as written; only a workbook's need
+        // saying that its formulas are not worked out again.
+        if self.kind != GridKind::Table {
+            root = root.child(div().px_3().text_xs().text_color(muted).child(tr(
+                "Saved cell values; formulas are shown without recalculation.",
+            )));
+        }
         if let Some(notice) = &self.notice {
             root = root.child(
                 div()
@@ -760,7 +760,6 @@ impl Render for Reader {
         if let Some(error) = &sheet.error {
             return root.child(div().p_3().text_sm().child(crate::i18n::host(error)));
         }
-        root = root.child(div().px_3().text_xs().text_color(muted).child(tr("Drag or Shift-click to select cells; Shift+arrows extends, Ctrl/Cmd+A selects the preview.")));
         if let Some(range) = self.selection.region(book, &self.merges) {
             let copied = self
                 .selected_text
@@ -898,9 +897,9 @@ impl Render for Reader {
         } else {
             root = root.child(div().px_3().py_1().text_xs().text_color(muted).child(tr(
                 if self.kind == GridKind::Table {
-                    "Select a cell to inspect its full value."
+                    "Select a cell to see its full value; drag or Shift-click to select a range."
                 } else {
-                    "Select a cell to inspect its value or formula."
+                    "Select a cell to see its value or formula; drag or Shift-click to select a range."
                 },
             )));
         }

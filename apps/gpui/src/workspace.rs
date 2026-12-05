@@ -629,6 +629,8 @@ pub struct Workspace {
     /// The first-run guide: its step, the key typed on the model step,
     /// whether the key is being saved, and why it was refused.
     onboarding_step: usize,
+    /// Which of `onboarding::PROVIDERS` the guide's key is for.
+    onboarding_provider: usize,
     onboarding_key: Entity<InputState>,
     onboarding_saving: bool,
     onboarding_error: Option<String>,
@@ -1520,7 +1522,7 @@ impl Workspace {
         let onboarding_key = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(tr("Paste the DeepSeek API key"))
+                .placeholder(tr("Paste the key"))
         });
         let skills_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a skill…")));
@@ -2197,6 +2199,7 @@ impl Workspace {
             tool_discovery: Default::default(),
             toolchain_watch: Default::default(),
             onboarding_step: 0,
+            onboarding_provider: 0,
             onboarding_key,
             onboarding_saving: false,
             onboarding_error: None,
@@ -2980,7 +2983,7 @@ impl Workspace {
             (&self.run_review_filter, tr("Names containing…")),
             (&self.plugin_address[1], tr("Its SHA-256, as published")),
             (&self.mcp_route, tr("Follows the Network page")),
-            (&self.onboarding_key, tr("Paste the DeepSeek API key")),
+            (&self.onboarding_key, tr("Paste the key")),
             (&self.skill_tags_input, tr("Tags, separated by commas")),
             (&self.palette_input, self.palette.mode.placeholder()),
             (&self.composer, composer),
@@ -3290,7 +3293,8 @@ impl Workspace {
                         this.load_projects(window, cx);
                         this.load_recent(window, cx);
                         this.load_inbox(window, cx);
-                        this.load_model_settings(true, window, cx);
+                        // Settings, Models opens by itself when no model is
+                        // set, unless the first-run guide shows instead.
                         this.check_onboarding(window, cx);
                         this.load_arrangement(window, cx);
                         this.load_general(window, cx);

@@ -500,10 +500,9 @@ mod tests {
     fn delimited_selection_notices_have_chinese_translations() {
         for text in [
             "Copy cell value",
-            "Select a cell to inspect its full value.",
+            "Select a cell to see its full value; drag or Shift-click to select a range.",
             "Read {} rows × {} columns",
             "Large table: only a bounded preview is shown.",
-            "Source cell values, including whitespace; formula-like text remains literal.",
             "The source was cut at the preview limit; only complete records are shown.",
         ] {
             assert_ne!(host_in(Locale::Zh, text), text, "{text}");
@@ -538,7 +537,6 @@ mod tests {
     fn workbook_preview_notices_have_chinese_translations() {
         for text in [
             "Copy selected cells",
-            "Drag or Shift-click to select cells; Shift+arrows extends, Ctrl/Cmd+A selects the preview.",
             "The selected cells are too large; select a smaller range.",
             "Loading workbook…",
             "Saved cell values; formulas are shown without recalculation.",
@@ -548,7 +546,7 @@ mod tests {
             "Merged range: {}",
             "Invalid or overlapping merged ranges were adjusted for this preview.",
             "Open link",
-            "Select a cell to inspect its value or formula.",
+            "Select a cell to see its value or formula; drag or Shift-click to select a range.",
             "Workbook exceeds the 32 MiB preview limit.",
             "Workbook archive exceeds the preview limits.",
             "Workbook archive is incomplete.",

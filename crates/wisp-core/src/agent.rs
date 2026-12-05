@@ -851,7 +851,8 @@ impl<'a> AgentLoop<'a> {
         let environment = env.take_environment();
         let control = result.control;
         hash_tool_result(observation, &result);
-        let duration_ms = t0.elapsed().as_millis() as u64;
+        // The time the call ran: the wait for its approval is not part of it.
+        let duration_ms = t0.elapsed().saturating_sub(env.take_waiting()).as_millis() as u64;
         if let Some(capture) = capture {
             if let Some(mut record) = capture
                 .finish(name, &result.content, result.success, &reported)
