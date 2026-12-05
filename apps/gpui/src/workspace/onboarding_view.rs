@@ -227,18 +227,32 @@ impl Workspace {
                         if let Some((said, _)) = toolchain::outcome(status) {
                             tools = tools.child(div().text_xs().text_color(muted).child(said));
                         }
-                        if self.tool_discovery.missing("python") {
+                        let offer =
+                            toolchain::python_offer(&self.tool_discovery, self.toolchain.as_ref());
+                        if offer == Some(toolchain::PythonOffer::SystemOnly) {
+                            // A Python is found, but it is not one an analysis
+                            // can count on; say so rather than "ready".
+                            tools = tools.child(div().text_sm().child(tr(
+                                "The Python found on this computer may lack the analysis \
+                                 packages, and adding them can need administrator rights. \
+                                 Wisp's own Python 3.12 comes with pandas, SciPy and \
+                                 matplotlib, in its own folder.",
+                            )));
+                        }
+                        if let Some(offer) = offer {
+                            let label = match offer {
+                                toolchain::PythonOffer::Missing => tr("Install Python (with uv)"),
+                                toolchain::PythonOffer::SystemOnly => tr("Install Wisp's Python"),
+                            };
                             tools = tools.child(
                                 div().h_flex().child(
                                     Button::new("onboarding-install-python")
                                         .icon(glyph("download"))
-                                        .label(tr("Install Python (with uv)"))
+                                        .label(label)
                                         .small()
                                         .disabled(self.toolchain_watch.starting)
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toolchain_choice = vec!["python"];
-                                            this.toolchain_choice_touched = true;
-                                            this.install_toolchain(window, cx);
+                                            this.install_tools(vec!["python".into()], window, cx);
                                         })),
                                 ),
                             );

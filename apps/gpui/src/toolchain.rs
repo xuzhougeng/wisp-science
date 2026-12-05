@@ -153,6 +153,34 @@ pub fn tool_name(id: &str) -> &'static str {
     }
 }
 
+/// Why the first-run guide offers Wisp's own Python, if it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PythonOffer {
+    /// No Python was found on this computer.
+    Missing,
+    /// Only a Python Wisp did not install was found, such as the one that
+    /// comes with Apple's developer tools: it often lacks the analysis
+    /// packages, and installing into it can need administrator rights.
+    SystemOnly,
+}
+
+/// What the guide offers for Python: nothing while either answer is still
+/// coming, while an install runs, or once Wisp's own Python is there.
+pub fn python_offer(
+    discovery: &Discovery,
+    status: Option<&ToolchainStatus>,
+) -> Option<PythonOffer> {
+    let status = status.filter(|status| !running(status))?;
+    if !discovery.ready() || status.installed.iter().any(|tool| tool == "python") {
+        return None;
+    }
+    Some(if discovery.missing("python") {
+        PythonOffer::Missing
+    } else {
+        PythonOffer::SystemOnly
+    })
+}
+
 pub fn running(status: &ToolchainStatus) -> bool {
     status.state == "running"
 }
@@ -160,7 +188,7 @@ pub fn running(status: &ToolchainStatus) -> bool {
 /// What is installed, in a line.
 pub fn installed_line(status: &ToolchainStatus) -> String {
     if status.installed.is_empty() {
-        return tr("Nothing installed here yet.").to_owned();
+        return tr("Wisp has not installed tools of its own yet.").to_owned();
     }
     let names: Vec<&str> = status
         .installed
@@ -290,6 +318,45 @@ mod tests {
         assert!(discovery.line().starts_with("No local tools detected."));
     }
 
+    #[test]
+    fn the_guide_offers_wisps_own_python_beside_one_it_did_not_install() {
+        let found = |paths: &[&str]| {
+            let mut discovery = Discovery::default();
+            let ticket = discovery.begin();
+            let report = wisp_dto::LocalEnvironmentStatus {
+                paths: paths
+                    .iter()
+                    .map(|key| ((*key).to_owned(), format!("/{key}")))
+                    .collect(),
+                warning: None,
+            };
+            discovery.finish(ticket, Ok(report));
+            discovery
+        };
+        let idle = status("idle");
+        let system = found(&["python_executable", "uv_executable"]);
+        assert_eq!(
+            python_offer(&system, Some(&idle)),
+            Some(PythonOffer::SystemOnly)
+        );
+        assert_eq!(
+            python_offer(&found(&[]), Some(&idle)),
+            Some(PythonOffer::Missing)
+        );
+        // Not before both answers, not during an install, not twice.
+        assert_eq!(python_offer(&Discovery::default(), Some(&idle)), None);
+        assert_eq!(python_offer(&system, None), None);
+        assert_eq!(python_offer(&system, Some(&status("running"))), None);
+        let mut done = status("done");
+        done.installed = vec!["uv".into(), "python".into()];
+        assert_eq!(python_offer(&system, Some(&done)), None);
+        // Detected tools do not read as installed by Wisp.
+        assert_eq!(
+            installed_line(&idle),
+            "Wisp has not installed tools of its own yet."
+        );
+    }
+
     fn status(state: &str) -> ToolchainStatus {
         ToolchainStatus {
             state: state.into(),
@@ -318,7 +385,10 @@ mod tests {
     #[test]
     fn what_is_installed_and_how_it_ended_read_plainly() {
         let mut idle = status("idle");
-        assert_eq!(installed_line(&idle), "Nothing installed here yet.");
+        assert_eq!(
+            installed_line(&idle),
+            "Wisp has not installed tools of its own yet."
+        );
         assert!(outcome(&idle).is_none());
         idle.installed = vec!["uv".into(), "python".into(), "r".into()];
         assert_eq!(installed_line(&idle), "Installed here: uv, Python, R");

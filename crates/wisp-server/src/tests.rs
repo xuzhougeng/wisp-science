@@ -852,6 +852,7 @@ pub(crate) fn config(root: &Path) -> Config {
         max_iterations: 5,
         skills: vec![],
         personal_skills: None,
+        built_in_project: crate::config::HEADLESS_PROJECT_NAME.into(),
     }
 }
 
@@ -3638,6 +3639,7 @@ async fn desktop_model_profiles_are_validated_saved_and_chosen_per_conversation(
         max_tokens: "4000".into(),
         reasoning_effort: String::new(),
         proxy: String::new(),
+        sees: None,
     };
     let input = |id: Option<&str>, name: &str, fields: ModelFields, key: Option<&str>| ModelInput {
         id: id.map(Into::into),
@@ -4031,6 +4033,7 @@ async fn the_single_model_saved_by_an_earlier_build_is_kept_as_a_profile() {
         max_tokens: "4000".into(),
         reasoning_effort: String::new(),
         proxy: String::new(),
+        sees: None,
     };
     // What the earlier build left behind: one settings row and one key.
     {
@@ -7334,6 +7337,7 @@ async fn a_model_that_cannot_see_is_told_what_a_saved_one_saw() {
             max_tokens: "4000".into(),
             reasoning_effort: String::new(),
             proxy: String::new(),
+            sees: None,
         },
         api_key: Some("made-up-key".into()),
     };
@@ -8612,6 +8616,7 @@ async fn a_model_with_a_route_of_its_own_takes_it_over_the_network_page() {
             max_tokens: "4000".into(),
             reasoning_effort: String::new(),
             proxy: proxy.into(),
+            sees: None,
         },
         api_key: Some("made-up-key".into()),
     };
@@ -9197,6 +9202,48 @@ async fn a_conversation_chooses_where_its_work_runs() {
     assert_eq!(runs_on(other.clone()).await, "");
     assert_eq!(told(other, "after").await, ["run-a"]);
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_desktop_names_its_built_in_project_and_takes_back_the_headless_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let desktop = || {
+        let mut cfg = config(temp.path());
+        cfg.built_in_project = "Workspace".into();
+        cfg
+    };
+    let name = |server: &Server| {
+        let server = server.clone();
+        async move { server.project_settings(PROJECT).await.unwrap().name }
+    };
+    // A headless host left its name; a desktop opening the data renames it.
+    let server = Server::open_with_models(config(temp.path()), models(Arc::default(), false))
+        .await
+        .unwrap();
+    assert_eq!(name(&server).await, "Server");
+    server.shutdown().await;
+    drop(server);
+    let server = Server::open_with_models(desktop(), models(Arc::default(), false))
+        .await
+        .unwrap();
+    assert_eq!(name(&server).await, "Workspace");
+    // A name the person gave stays, on the desktop and on a headless host.
+    let mut settings = server.project_settings(PROJECT).await.unwrap();
+    settings.name = "Lab notes".into();
+    server
+        .set_project_settings(PROJECT, settings)
+        .await
+        .unwrap();
+    server.shutdown().await;
+    drop(server);
+    for cfg in [desktop(), config(temp.path())] {
+        let server = Server::open_with_models(cfg, models(Arc::default(), false))
+            .await
+            .unwrap();
+        assert_eq!(name(&server).await, "Lab notes");
+        server.shutdown().await;
+        drop(server);
+    }
 }
 
 #[tokio::test]
@@ -23021,7 +23068,7 @@ async fn the_webview_desktops_saved_models_come_with_their_keys() {
             {"id": "wv-local", "label": "", "provider": "openai",
              "api_url": "http://127.0.0.1:9/", "endpoint_suffix": "/v1/",
              "model": "local-model", "max_tokens": 4000, "context_window": 32000,
-             "proxy_url": "none", "has_api_key": true},
+             "proxy_url": "none", "has_api_key": true, "supports_vision": true},
             // One it cannot read does not hide the rest.
             {"id": 5},
         ]);
@@ -23093,9 +23140,15 @@ async fn the_webview_desktops_saved_models_come_with_their_keys() {
     // The WebView's everyday model is the default, usable with its key.
     assert!(local.has_api_key && local.is_default, "{local:?}");
     assert_eq!(local.problem, None);
+    // Marked as reading pictures there, it reads them here, though the
+    // catalog does not know it.
+    assert_eq!(local.fields.sees, Some(true));
+    assert!(local.sees);
     let flash = profile("wv-flash");
     assert_eq!(flash.name, "Flash");
     assert!(!flash.has_api_key && flash.fields.max_context.is_empty());
+    // Not marked: the catalog decides.
+    assert_eq!(flash.fields.sees, None);
     // The WebView's own key is left where it was.
     assert_eq!(
         secrets.get("model_key:wv-local").as_deref(),

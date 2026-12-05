@@ -223,6 +223,7 @@ struct WebViewProfile {
     context_window: u64,
     reasoning_effort: String,
     proxy_url: Option<String>,
+    supports_vision: bool,
 }
 
 impl WebViewProfile {
@@ -255,6 +256,10 @@ impl WebViewProfile {
                 .unwrap_or_default()
                 .trim()
                 .to_owned(),
+            // The WebView saved `false` for every model nobody marked, so
+            // only a model marked as seeing carries over; the rest follow
+            // the catalog.
+            sees: self.supports_vision.then_some(true),
         }
     }
 }

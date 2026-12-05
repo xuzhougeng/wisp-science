@@ -442,7 +442,10 @@ detection did not find; detected tools are used as they are. It installs uv, Pyt
 `PIXI_HOME` with one global environment per tool, using a pinned pixi release
 whose archive SHA-256 is checked before it is unpacked. Python also brings uv,
 which creates Wisp's default environment at `<app data>/python/.venv` and
-installs `python/requirements-kernel.txt` there. Pixi's config in `PIXI_HOME`
+installs `python/requirements-kernel.txt` there (pandas, NumPy, SciPy and
+matplotlib among it, so a first analysis with a figure needs no further
+install). The GPUI first-run guide also offers Wisp's Python when only a
+Python Wisp did not install was detected. Pixi's config in `PIXI_HOME`
 maps conda-forge to the Network page's Conda mirror; downloads and child
 processes follow the Code requests proxy, Python package index, and CA bundle.
 Progress is the `toolchain-install` event (`wisp_dto::ToolchainStatus`); on
