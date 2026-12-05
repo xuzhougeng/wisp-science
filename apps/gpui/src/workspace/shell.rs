@@ -1626,14 +1626,14 @@ impl Workspace {
                     .child(
                         div()
                             .id(SharedString::from(format!("approval-preview-{id}")))
-                            .max_h(px(110.))
+                            .max_h(px(160.))
                             .overflow_y_scroll()
                             .p_2()
                             .rounded(cx.theme().radius)
                             .bg(cx.theme().muted)
                             .text_xs()
                             .font_family(cx.theme().mono_font_family.clone())
-                            .child(approval.preview.clone()),
+                            .child(crate::present::approval_arguments(&approval.preview)),
                     )
                     .child(buttons),
             );

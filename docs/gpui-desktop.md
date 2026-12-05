@@ -429,7 +429,7 @@ desktop can hold them as they are.
 | Surface | Behavior |
 | --- | --- |
 | Home | Opens first: every project and the newest conversations across them, with status |
-| Projects | Persisted list, New project (a name, a description and the standard research layout, then where its folder goes: a folder named after it is made there), native folder picker, reopen registered roots, running and waiting counts, star to keep first, remove from Wisp (files stay); Project settings for the name, a description, and the rules the model follows in the project |
+| Projects | The built-in project is called Workspace (工作区 in Chinese), as in the WebView, until renamed; a desktop that opened before this took back the headless host's automatic "Server" name, never a name the person gave. Persisted list, New project (a name, a description and the standard research layout, then where its folder goes: a folder named after it is made there), native folder picker, reopen registered roots, running and waiting counts, star to keep first, remove from Wisp (files stay); Project settings for the name, a description, and the rules the model follows in the project |
 | Look | Wisp's light and dark palettes, following the system or fixed to one in Settings; the shared icon set |
 | Conversations | Create, select, restore messages, running / needs-you status |
 | Conversation management | Rename, copy the title, pin (shown first), archive and restore, delete with confirmation, and save what it sends the model as a JSON debug request |
@@ -534,7 +534,7 @@ desktop can hold them as they are.
 | Attachments | Attach files with the system dialog or by dropping them onto the conversation, or add a project file, an artifact, an environment (this computer or a saved SSH host), a runtime, another conversation, a skill or a workflow from the add-context box; shown as chips until sent. A memo picked there is put into the message as text |
 | Drafts | Survive navigation; preserved on send failure, cleared on durable acceptance |
 | Execution | Shared agent/tools, streamed snapshots while running, stop and errors; while a cut or refused model request is retried inside the turn, a bar above the composer says so in the WebView's words (which attempt of how many, the wait before the next try or Reconnecting, the last error), and what the cut attempt had streamed is taken off the answer |
-| Approvals | Exact pending request; allow once, allow that tool for the rest of the conversation, always allow it in this project, or deny |
+| Approvals | Exact pending request, its input as a person reads it (a lone code or command argument as it is, other arguments a line each, multi-line ones such as a file's text under their name); allow once, allow that tool for the rest of the conversation, always allow it in this project, or deny |
 | Escape | One window-level stack: Escape closes only the topmost of command palette, file preview, Files panel, Settings, title editor, delete confirmation, remove-project confirmation, the Full access question, the model and effort menus, the remove-model question, the sort menu, select mode and its group menu and delete question, a group's name field, actions and delete question, the conversation's group and move menus, the go-back question, the memo editor and its delete question, the memory project picker, the memory editor and its delete question, the question before Clear all of the memory, the share dialog, the Favorites page, its remove question and an edit of saved code there, the journey's relation details and run record, the menu of a document's tab in the centre (a document itself is never closed by Escape), the question about a script changed on disk and the one before closing over unsaved edits, and, after all of them, the newest card for another project's conversation |
 | Shortcuts | Cmd/Ctrl+K opens the command palette; Cmd/Ctrl+P opens it with only its commands, as the WebView's action palette; Cmd/Ctrl+N starts a conversation in the open project; Cmd/Ctrl+, opens Settings |
 | Lifecycle | Background IO, stale-result rejection, cancel/clean workers on exit |
@@ -967,7 +967,12 @@ Limits of this slice:
   DeepSeek only (the key goes to the system keychain through the same
   path as Settings, Models) and is skipped when models come from `WISP_*`
   variables, and Open the DeepSeek console opens the system browser. Its
-  tools step starts the same install as Settings, Environments. With no
+  tools step starts the same install as Settings, Environments. Unlike
+  Settings, it offers Wisp's own Python also when only a Python Wisp did
+  not install was found (such as the one from Apple's developer tools):
+  that one often lacks the analysis packages and installing into it can
+  need administrator rights, so the step says so and offers Install
+  Wisp's Python; once Wisp's Python is installed the offer goes. With no
   model at all Settings also opens, underneath the guide. The WebView's
   local environment panel (tools detected on the system) is not ported.
 - Tools on this computer is the WebView's managed toolchain, ported into
@@ -2826,7 +2831,11 @@ Limits of this slice:
   first saved model that can see, looks at each picture with the message,
   and what it says is added after the message. With no saved model that
   can see, the paths are all it gets. Whether a model can see is the model
-  catalog's word for its ID. A referenced conversation is
+  catalog's word for its ID until Reads images on its form in Settings,
+  Models is switched; the choice is saved with the model (`sees` in its
+  fields, the WebView's `supports_vision`, carried over by WebView import
+  when it was on), so a gateway model the catalog does not know can read
+  pictures. A referenced conversation is
   passed as its most recent exchange (about 12,000 bytes), and a skill as its
   instructions. The add-context box also lists, each under its own heading
   and filtered by what is typed, the project's artifacts (this
@@ -4151,7 +4160,8 @@ switch on while one you switched off stays off; choose a Reviewer model
 and confirm the Review dialog names it. With a model that cannot see as
 the conversation's and one that can saved beside it, attach a picture and
 ask what it shows: the answer describes it. Picture model lists only the
-models that can see.
+models that can see. Save a model whose ID the catalog does not know:
+Reads images is off; switch it on, save, and Picture model lists it.
 Under an earlier answer press its review button: the dialog is titled
 Review of one turn and what it reports does not draw on later turns.
 In a conversation where a tool ran, press Review: the dialog says it is

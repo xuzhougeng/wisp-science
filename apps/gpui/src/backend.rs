@@ -93,6 +93,10 @@ impl Backend {
             );
             host.get_or_try_init(|| async {
                 let mut config = Config::local(data, workspace).map_err(|e| format!("{e:#}"))?;
+                // The built-in project's first name, as the WebView's, in the
+                // language the app opens in (the system's until a saved
+                // choice loads).
+                config.built_in_project = crate::i18n::tr("Workspace").into();
                 // `~/.config/wisp-science/magpie.json`, read once at startup
                 // as the WebView desktop does: while it names a connection,
                 // built-in turns and side calls run on it.
@@ -3739,6 +3743,20 @@ fn snapshot_args(session: Option<&str>, before: Option<i64>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_built_in_project_is_named_as_the_webview_names_it() {
+        // Not the headless host's "Server", in the app's language.
+        let source = include_str!("backend.rs");
+        let start = &source[source.find("Config::local(data, workspace)").unwrap()..];
+        assert!(
+            start[..start.find("startup_magpie").unwrap()]
+                .contains(r#"config.built_in_project = crate::i18n::tr("Workspace").into();"#)
+        );
+        use crate::i18n::{Locale, in_locale};
+        assert_eq!(in_locale(Locale::Zh, "Workspace"), "工作区");
+        assert_eq!(in_locale(Locale::En, "Workspace"), "Workspace");
+    }
+
     #[test]
     fn preference_writes_keep_call_order_across_windows_even_when_the_first_is_slow() {
         use std::sync::{Arc, Mutex};

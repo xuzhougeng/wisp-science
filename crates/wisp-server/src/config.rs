@@ -42,7 +42,14 @@ pub struct Config {
     /// read, and where skills from the community directory or GitHub are
     /// installed. A headless host has none.
     pub personal_skills: Option<PathBuf>,
+    /// The built-in project's name until the person renames it:
+    /// [`HEADLESS_PROJECT_NAME`] on a headless host, the WebView's
+    /// "Workspace" (in the app's language) on a desktop.
+    pub built_in_project: String,
 }
+
+/// What a headless host calls its built-in project.
+pub const HEADLESS_PROJECT_NAME: &str = "Server";
 
 fn positive(get: &impl Fn(&str) -> Option<String>, key: &str) -> Result<Option<u64>> {
     get(key)
@@ -228,6 +235,7 @@ impl Config {
             }
         }
         config.personal_skills = std::env::home_dir().map(|home| home.join(".wisp").join("skills"));
+        config.built_in_project = "Workspace".into();
         Ok(config)
     }
 
@@ -306,6 +314,7 @@ impl Config {
                 .map(|v| std::env::split_paths(&v).collect())
                 .unwrap_or_default(),
             personal_skills: None,
+            built_in_project: HEADLESS_PROJECT_NAME.into(),
         })
     }
 }

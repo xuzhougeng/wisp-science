@@ -244,6 +244,21 @@ impl Workspace {
             .filter(|id| self.tool_discovery.missing(id))
             .map(|id| (*id).to_owned())
             .collect::<Vec<_>>();
+        self.install_tools(tools, window, cx);
+    }
+
+    /// Installs `tools` as they are given, whether or not detection found
+    /// them: the first-run guide offers Wisp's own Python beside one it
+    /// did not install (`toolchain::python_offer`).
+    pub(super) fn install_tools(
+        &mut self,
+        tools: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tool_discovery.ready() || self.toolchain.as_ref().is_some_and(toolchain::running) {
+            return;
+        }
         if tools.is_empty() || !self.toolchain_watch.start_install() {
             return;
         }

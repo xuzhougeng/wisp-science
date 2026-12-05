@@ -1340,6 +1340,13 @@ pub fn summary(settings: &ModelSettings) -> String {
     }
 }
 
+/// Whether the model form shows a model as reading pictures: the person's
+/// choice once made, else what the host found for the saved model (the
+/// catalog's answer), and no for a model not saved yet.
+pub fn model_sees(choice: Option<bool>, saved: Option<&ModelProfile>) -> bool {
+    choice.unwrap_or_else(|| saved.is_some_and(|profile| profile.sees))
+}
+
 pub fn key_placeholder(has_api_key: bool) -> &'static str {
     if has_api_key {
         tr("Saved in the system keychain; leave blank to keep it")
@@ -1947,6 +1954,26 @@ mod tests {
             problem: problem.map(str::to_owned),
             sees: false,
         }
+    }
+
+    #[test]
+    fn the_model_form_reads_images_as_said_or_as_the_catalog_has_it() {
+        let mut seeing = profile("a", true, None);
+        seeing.sees = true;
+        let blind = profile("b", false, None);
+        assert!(model_sees(None, Some(&seeing)));
+        assert!(!model_sees(None, Some(&blind)));
+        assert!(!model_sees(None, None));
+        assert!(model_sees(Some(true), Some(&blind)));
+        assert!(!model_sees(Some(false), Some(&seeing)));
+        // The form saves the choice with the model, and only once made.
+        let form = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/workspace/settings_view.rs"
+        ))
+        .unwrap();
+        assert!(form.contains("sees: form.sees,"));
+        assert!(form.contains("form.sees = fields.sees;"));
     }
 
     #[test]

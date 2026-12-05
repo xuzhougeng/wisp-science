@@ -37,6 +37,9 @@ pub(super) struct SettingsForm {
     effort: Entity<InputState>,
     /// The model's own route; empty follows the Network page.
     route: Entity<InputState>,
+    /// Whether the model reads pictures, once the person has said;
+    /// `None` follows the model catalog.
+    sees: Option<bool>,
     /// Last state reported by the host; `None` until it has answered.
     current: Option<ModelSettings>,
     /// Profile the form is editing; `None` is a model not saved yet.
@@ -74,6 +77,7 @@ impl SettingsForm {
             output,
             effort,
             route,
+            sees: None,
             current: None,
             editing: None,
             busy: false,
@@ -203,6 +207,7 @@ impl Workspace {
             ),
         };
         let form = &mut self.settings;
+        form.sees = fields.sees;
         form.provider = if fields.provider.is_empty() {
             "openai".into()
         } else {
@@ -315,6 +320,7 @@ impl Workspace {
                 max_tokens: text(&form.output),
                 reasoning_effort: text(&form.effort),
                 proxy: text(&form.route),
+                sees: form.sees,
             },
             // The host keeps the stored key when none is typed.
             api_key: (!key.trim().is_empty()).then_some(key),
@@ -588,6 +594,37 @@ impl Workspace {
         .child(div().pt_2().child(presets))
     }
 
+    /// Whether the model reads pictures: the catalog's answer until the
+    /// person flips it, which the form then saves with the model.
+    fn render_model_sees(
+        &self,
+        saved: Option<&ModelProfile>,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let on = settings::model_sees(self.settings.sees, saved);
+        let note = tr(
+            "Lets the agent look at pictures and figures itself. The model catalog decides until \
+             you choose; turn it on for a model the catalog does not know.",
+        );
+        if !editable {
+            let said = if on { tr("Yes") } else { tr("No") };
+            return setting(tr("Reads images"), "", surfaces::fact(said, cx), cx);
+        }
+        setting(
+            tr("Reads images"),
+            note,
+            surfaces::switch("model-sees", on, tr("Reads images")).on_change(cx.listener(
+                |this, value: &bool, _, cx| {
+                    this.settings.sees = Some(*value);
+                    this.settings.notice = None;
+                    cx.notify();
+                },
+            )),
+            cx,
+        )
+    }
+
     /// The chosen model's form, under the list in the same column: one
     /// setting row for each field. A model from `WISP_*` variables shows
     /// its values as facts on the paper, not as grey fields.
@@ -709,7 +746,8 @@ impl Workspace {
                 tr("A proxy for this model alone; empty follows Network."),
                 tr("Follows the Network page"),
                 &form.route,
-            ));
+            ))
+            .child(self.render_model_sees(saved, editable, cx));
         if let Some(error) = &form.error {
             body = body.child(error_banner(error, cx));
         } else if let Some(notice) = &form.notice {

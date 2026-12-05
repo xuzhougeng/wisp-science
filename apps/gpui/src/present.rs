@@ -44,6 +44,38 @@ pub fn approval_detail(tool: &str, message: &str) -> Option<String> {
     Some(crate::i18n::host(message))
 }
 
+/// A tool's arguments under its approval card, as a person reads them. The
+/// host sends them as pretty JSON (`wisp_server::output`), where code and
+/// file contents are one escaped string. A lone text argument (the code of
+/// `python`, the command of `shell`) shows as it is; otherwise a line each
+/// for the short ones, `name: value`, then the ones that run over several
+/// lines under their name. Anything that is not a JSON object stays as sent.
+pub fn approval_arguments(preview: &str) -> String {
+    use serde_json::Value;
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(preview.trim()) else {
+        return preview.to_owned();
+    };
+    if fields.is_empty() {
+        return preview.to_owned();
+    }
+    if let [Value::String(text)] = fields.values().collect::<Vec<_>>()[..] {
+        return text.clone();
+    }
+    let mut lines = Vec::new();
+    let mut blocks = Vec::new();
+    for (name, value) in &fields {
+        match value {
+            Value::String(text) if text.contains('\n') => {
+                blocks.push(format!("{name}:\n{}", text.trim_end()))
+            }
+            Value::String(text) => lines.push(format!("{name}: {text}")),
+            other => lines.push(format!("{name}: {other}")),
+        }
+    }
+    lines.extend(blocks);
+    lines.join("\n")
+}
+
 /// The placeholder title `wisp_server` stores for a conversation that has
 /// none yet.
 const HOST_UNTITLED: &str = "New conversation";
@@ -626,6 +658,42 @@ mod tests {
             approval_detail("shell", "Command deletes files outside the project").as_deref(),
             Some("Command deletes files outside the project")
         );
+    }
+
+    #[test]
+    fn an_approval_card_shows_code_and_commands_as_they_are() {
+        let pretty = |args: serde_json::Value| serde_json::to_string_pretty(&args).unwrap();
+        let code = "import scipy\nprint(scipy.__version__)";
+        assert_eq!(
+            approval_arguments(&pretty(serde_json::json!({ "code": code }))),
+            code
+        );
+        assert_eq!(
+            approval_arguments(&pretty(
+                serde_json::json!({ "cmd": "uv venv && uv pip install scipy" })
+            )),
+            "uv venv && uv pip install scipy"
+        );
+        // Short fields first, a line each; the file's text under its name.
+        assert_eq!(
+            approval_arguments(&pretty(serde_json::json!({
+                "path": "figures/plot.py",
+                "content": "import csv\nprint(1)\n",
+            }))),
+            "path: figures/plot.py\ncontent:\nimport csv\nprint(1)"
+        );
+        assert_eq!(
+            approval_arguments(&pretty(serde_json::json!({
+                "context_id": "local",
+                "language": "python",
+                "restart": true,
+            }))),
+            "context_id: local\nlanguage: python\nrestart: true"
+        );
+        // Not an object, or nothing in it: as sent.
+        for sent in ["not json", "[1, 2]", "{}", ""] {
+            assert_eq!(approval_arguments(sent), sent);
+        }
     }
 
     #[test]

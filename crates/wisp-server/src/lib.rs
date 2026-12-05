@@ -475,13 +475,19 @@ impl Server {
         // their own database in their folder.
         let store = Store::open_application(&config.data.join("wisp.sqlite")).await?;
         // The built-in project follows the configured workspace; its name is
-        // the user's once they have changed it.
+        // the user's once they have changed it. A desktop that started
+        // before it named the project left the headless host's name on it,
+        // which it takes back for its own.
         let name = store
             .get_project(PROJECT)
             .await?
             .map(|(name, _)| name)
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "Server".into());
+            .filter(|name| {
+                name != config::HEADLESS_PROJECT_NAME
+                    || config.built_in_project == config::HEADLESS_PROJECT_NAME
+            })
+            .unwrap_or_else(|| config.built_in_project.clone());
         store
             .create_project(PROJECT, &name, &config.workspace.to_string_lossy())
             .await?;

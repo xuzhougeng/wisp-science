@@ -92,6 +92,11 @@ pub struct ModelFields {
     /// This model's own route, as the WebView's `proxy_url`: empty follows
     /// the Network page, `none` connects directly, else a proxy's address.
     pub proxy: String,
+    /// Whether the model reads pictures, when the person said so (the
+    /// WebView's `supports_vision`). `None` follows the model catalog, so a
+    /// model the catalog does not know reads none until it is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sees: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +182,14 @@ fn resolve(fields: &ModelFields, key: &str) -> Result<ModelConfig> {
 }
 
 fn resolve_fields(fields: &ModelFields, key: &str) -> Result<ModelConfig> {
+    let mut model = resolve_catalog_fields(fields, key)?;
+    if let Some(sees) = fields.sees {
+        model.supports_vision = sees;
+    }
+    Ok(model)
+}
+
+fn resolve_catalog_fields(fields: &ModelFields, key: &str) -> Result<ModelConfig> {
     ModelConfig::resolve(|name| {
         let value = match name {
             "WISP_PROVIDER" => &fields.provider,
@@ -225,6 +238,7 @@ impl ModelState {
             max_tokens: model.provider.max_tokens.to_string(),
             reasoning_effort: model.provider.reasoning_effort.clone().unwrap_or_default(),
             proxy: String::new(),
+            sees: None,
         };
         Self {
             source: ModelSource::Environment,
@@ -750,6 +764,7 @@ impl Server {
                 max_tokens: "8192".into(),
                 reasoning_effort: String::new(),
                 proxy: String::new(),
+                sees: None,
             },
             api_key: Some(key.to_owned()),
         };
@@ -853,6 +868,7 @@ impl Server {
                     max_tokens: "32000".into(),
                     reasoning_effort: String::new(),
                     proxy: String::new(),
+                    sees: None,
                 },
             });
             if !saved.profiles.iter().any(|p| p.id == saved.default) {
@@ -10089,5 +10105,30 @@ mod tests {
             (32000, 4000)
         );
         assert_eq!(model.provider.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_model_reads_pictures_by_the_catalog_unless_the_person_said() {
+        let mut custom = fields("private-model");
+        custom.max_context = "32000".into();
+        custom.max_tokens = "4000".into();
+        assert!(!resolve(&custom, "k").unwrap().supports_vision);
+        custom.sees = Some(true);
+        assert!(resolve(&custom, "k").unwrap().supports_vision);
+
+        let known = fields("gpt-4o");
+        assert!(resolve(&known, "k").unwrap().supports_vision);
+        let blind = ModelFields {
+            sees: Some(false),
+            ..known
+        };
+        assert!(!resolve(&blind, "k").unwrap().supports_vision);
+
+        // Profiles saved before the choice existed follow the catalog, and
+        // a profile that never chose saves without it.
+        let old: ModelFields =
+            serde_json::from_str(r#"{"provider":"openai","model":"gpt-4o"}"#).unwrap();
+        assert_eq!(old.sees, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("sees"));
     }
 }
