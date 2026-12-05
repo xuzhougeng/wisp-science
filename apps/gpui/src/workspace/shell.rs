@@ -1618,7 +1618,10 @@ impl Workspace {
                                 &[&approval.tool],
                             ))),
                     )
-                    .child(div().text_sm().child(approval.message.clone()))
+                    .children(
+                        crate::present::approval_detail(&approval.tool, &approval.message)
+                            .map(|detail| div().text_sm().child(detail)),
+                    )
                     // A long preview scrolls by itself; the answer stays in view.
                     .child(
                         div()
@@ -3244,12 +3247,18 @@ impl Workspace {
             .filter(|_| !self.recovery_shown())
             .and_then(|s| s.error.as_ref());
         if let Some(error) = self.error.as_ref().or(turn_error) {
+            // A Stop the user pressed is said quietly, not as a failure.
+            let stopped = self.error.is_none() && crate::queue::stopped_by_user(error);
             // In the transcript's column, inset as the bars above the
             // composer are, so their edges line up.
             content = content.child(surfaces::above_transcript(surfaces::status_bar(
                 "transcript-error",
-                "circle-alert",
-                cx.theme().danger,
+                if stopped { "stop" } else { "circle-alert" },
+                if stopped {
+                    cx.theme().muted_foreground
+                } else {
+                    cx.theme().danger
+                },
                 crate::i18n::host(error),
                 cx,
             )));

@@ -263,11 +263,9 @@ impl Workspace {
                 ),
             )
             .when(sharing.format != Format::Html, |card| {
-                card.child(
-                    gpui_component::input::Input::new(&self.share_width).disabled(sharing.saving),
-                )
+                card.child(surfaces::input(&self.share_width, cx).disabled(sharing.saving))
             })
-            .child(gpui_component::input::Input::new(&self.share_keywords))
+            .child(surfaces::input(&self.share_keywords, cx))
             .child(list);
         if nothing {
             card = card.child(

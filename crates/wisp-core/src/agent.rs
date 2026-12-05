@@ -760,6 +760,18 @@ impl<'a> AgentLoop<'a> {
                         .into());
                     }
                 }
+                Err(StreamFailure { .. }) if self.cancelled() => {
+                    // Stop mid-answer: what was already shown stays in the
+                    // transcript, as an ACP turn keeps what its agent said.
+                    let partial = sink.take_text();
+                    if !partial.trim().is_empty() {
+                        ctx.append_assistant(partial, vec![], None);
+                        if let Some(m) = ctx.messages.last() {
+                            self.output.on_message(m);
+                        }
+                    }
+                    return Err(LoopError::StoppedByUser.into());
+                }
                 Err(StreamFailure { error, .. }) => return Err(error.into()),
             }
         };
@@ -1304,6 +1316,8 @@ async fn stream_with_retry(
             return Err(StreamFailure { error, reconnects });
         };
         let (discarded_text_bytes, discarded_reasoning_bytes) = sink.forwarded_bytes();
+        // The host drops this draft now; a Stop during the wait keeps none of it.
+        sink.take_text();
         tracing::warn!(
             "LLM {} failed (attempt {attempt}/{max_attempts}), retrying in {delay:?}: {error}",
             kind.as_str()
@@ -5173,6 +5187,71 @@ mod tests {
             1,
             "the pending reconnect must not fire after Stop"
         );
+        // The cut attempt's text was already dropped from the draft.
+        assert!(!serde_json::to_string(&ctx.messages)
+            .unwrap()
+            .contains("half"));
+    }
+
+    /// Streams part of an answer, then the user presses Stop while the
+    /// stream is still open.
+    struct StopMidAnswer<'a>(&'a AtomicBool);
+
+    #[async_trait]
+    impl Provider for StopMidAnswer<'_> {
+        fn name(&self) -> &str {
+            "stop-mid-answer"
+        }
+        fn model(&self) -> &str {
+            "stop-mid-answer"
+        }
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+        ) -> wisp_llm::Result<Completion> {
+            Err(LlmError::Config("complete is not used".into()))
+        }
+        async fn stream(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+            sink: &mut dyn wisp_llm::StreamSink,
+        ) -> wisp_llm::Result<Completion> {
+            sink.on_text("The t-test was ");
+            sink.on_text("published in 1908.");
+            self.0.store(true, Ordering::SeqCst);
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_mid_answer_keeps_the_text_already_shown() {
+        let cancel = AtomicBool::new(false);
+        let provider = StopMidAnswer(&cancel);
+        let mut ctx = ContextManager::new(100_000);
+
+        let error = agent_loop(
+            &mut ctx,
+            &provider,
+            None,
+            &Registry::builtins().filtered(&[]),
+            Path::new("."),
+            &NullOutput,
+            "write an essay",
+            0,
+            Some(&cancel),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(
+            error.downcast_ref::<LoopError>(),
+            Some(LoopError::StoppedByUser)
+        ));
+        let last = ctx.messages.last().unwrap();
+        assert_eq!(last.role, wisp_llm::Role::Assistant);
+        assert_eq!(last.content.as_text(), "The t-test was published in 1908.");
     }
 
     #[tokio::test]

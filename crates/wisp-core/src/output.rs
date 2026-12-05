@@ -527,6 +527,9 @@ pub struct StreamSinkAdapter<'a> {
     /// host how much live draft belongs to the failed stream.
     text_bytes: usize,
     reasoning_bytes: usize,
+    /// The current attempt's answer text, kept so a Stop can save what the
+    /// user already saw.
+    text: String,
 }
 impl<'a> StreamSinkAdapter<'a> {
     pub fn new(out: &'a dyn Output) -> Self {
@@ -535,6 +538,7 @@ impl<'a> StreamSinkAdapter<'a> {
             cancel: None,
             text_bytes: 0,
             reasoning_bytes: 0,
+            text: String::new(),
         }
     }
     /// Like `new`, but the streaming loop can poll `is_cancelled()` to stop
@@ -545,6 +549,7 @@ impl<'a> StreamSinkAdapter<'a> {
             cancel: Some(cancel),
             text_bytes: 0,
             reasoning_bytes: 0,
+            text: String::new(),
         }
     }
     pub fn output(&self) -> &'a dyn Output {
@@ -554,6 +559,11 @@ impl<'a> StreamSinkAdapter<'a> {
     pub fn begin_attempt(&mut self) {
         self.text_bytes = 0;
         self.reasoning_bytes = 0;
+        self.text.clear();
+    }
+    /// The answer text this attempt streamed so far, leaving it empty.
+    pub fn take_text(&mut self) -> String {
+        std::mem::take(&mut self.text)
     }
     /// `(text, reasoning)` bytes forwarded to the host during this attempt.
     pub fn forwarded_bytes(&self) -> (usize, usize) {
@@ -563,6 +573,7 @@ impl<'a> StreamSinkAdapter<'a> {
 impl<'a> wisp_llm::StreamSink for StreamSinkAdapter<'a> {
     fn on_text(&mut self, delta: &str) {
         self.text_bytes += delta.len();
+        self.text.push_str(delta);
         self.out.assistant_text(delta);
     }
     fn on_reasoning(&mut self, delta: &str) {

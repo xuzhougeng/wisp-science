@@ -365,7 +365,7 @@ impl Workspace {
         let active = self.media_editor.settings.profile(kind);
         let mut list = div().v_flex().gap_2().py_2()
             .child(surfaces::settings_heading(tr("Saved media profiles"), cx))
-            .child(surfaces::settings_note(tr("Save configurations here, then choose one to use. Only the selected profile supplies generation tools."), cx));
+            .child(surfaces::settings_note_help(tr("Only the selected profile supplies generation tools."), tr("Save configurations here, then choose one to use. Only the selected profile supplies generation tools."), cx));
         for row in self
             .media_editor
             .settings
@@ -464,12 +464,46 @@ impl Workspace {
                 && self.media_editor.removing.as_ref() == Some(&(kind, profile.id.clone()))
             {
                 let id = profile.id.clone();
-                card = card.child(surfaces::settings_note(tr("Remove this saved profile and its key? If selected, generation is turned off for future turns."), cx))
-                    .child(div().h_flex().gap_2()
-                        .child(Button::new("media-remove-confirm").label(tr("Remove")).danger().small().disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| this.change_media_library(kind, LibraryChange::Remove(id.clone()), window, cx))))
-                        .child(surfaces::outlined_action("media-remove-cancel", "close", tr("Cancel"), cx)
-                            .on_click(cx.listener(|this, _, _, cx| { this.media_editor.removing = None; this.layers.close(Layer::ConfirmRemoveMedia); cx.notify(); }))));
+                card = card
+                    .child(surfaces::settings_note(
+                        tr("Remove this profile and its key? Generation stops if selected."),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("media-remove-confirm")
+                                    .label(tr("Remove"))
+                                    .danger()
+                                    .small()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.change_media_library(
+                                            kind,
+                                            LibraryChange::Remove(id.clone()),
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
+                                surfaces::outlined_action(
+                                    "media-remove-cancel",
+                                    "close",
+                                    tr("Cancel"),
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.media_editor.removing = None;
+                                        this.layers.close(Layer::ConfirmRemoveMedia);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
             }
             list = list.child(card);
         }
@@ -506,7 +540,7 @@ impl Workspace {
         let form = &self.media_editor.forms[index(kind)];
         let busy = self.media_editor.forms.iter().any(|f| f.busy) || self.media_editor.loading;
         let mut page = self.settings_page(cx)
-            .child(surfaces::settings_note(tr("Configure dedicated media models. Generated PNGs are saved in figures/ and MP4s in media/."), cx))
+            .child(surfaces::settings_note_help(tr("Dedicated models for generating images and video."), tr("Configure dedicated media models. Generated PNGs are saved in figures/ and MP4s in media/."), cx))
             .child(surfaces::segmented(MediaKind::ALL.into_iter().map(|pick| {
                 surfaces::plain_segment(SharedString::from(format!("media-kind-{}", pick.key())),
                     tr(if pick == MediaKind::Image { "Images" } else { "Videos" }), pick == kind, cx)

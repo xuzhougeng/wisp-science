@@ -15,7 +15,7 @@ use wisp_server::desktop::{
 
 use super::{
     Workspace,
-    settings_sections::{setting, stacked_setting},
+    settings_sections::{explained_stacked_setting, setting, stacked_setting},
     surfaces,
 };
 use crate::{
@@ -398,7 +398,7 @@ impl Workspace {
             ))
             .child(stacked_setting(
                 tr("Description"),
-                tr("Optional: describe this workflow for browsing and search, up to 4000 characters."),
+                tr("Optional, for browsing and search; up to 4000 characters."),
                 div()
                     .h(px(60.))
                     .child(surfaces::input(&self.workflow_fields[3], cx).h_full()),
@@ -422,7 +422,7 @@ impl Workspace {
             ));
         if let Some(source) = &self.workflow_provenance {
             let mut provenance = div().v_flex().gap_2()
-                .child(surfaces::settings_note(tr("These are the method documents used to generate this template. Running it uses the reviewed tasks, not these source files."), cx))
+                .child(surfaces::settings_note_help(tr("The method documents this template was generated from."), tr("These are the method documents used to generate this template. Running it uses the reviewed tasks, not these source files."), cx))
                 .child(source.source_skills.join(", "))
                 .child(if source.planner_model.is_empty() { tr("Conversion model was not recorded.").to_owned() } else { format!("{} / {}", source.planner_provider, source.planner_model) })
                 .child(source.rationale.clone())
@@ -608,8 +608,9 @@ impl Workspace {
             if draft.method_search.is_some() {
                 form = form.child(self.method_search_settings(index, draft, cx));
             } else {
-                form = form.child(stacked_setting(
+                form = form.child(explained_stacked_setting(
                     tr("As an agent it may"),
+                    tr("Some abilities need a vision model or a runtime."),
                     tr("Inspecting images needs a vision model; creating figures needs a runtime. Research uses enabled connectors allowed by the expert. Further delegation stays within the batch's limits."),
                     allowed,
                     cx,
@@ -957,7 +958,7 @@ impl Workspace {
             ));
         }
         let mut form = div().v_flex().w_full()
-            .child(surfaces::settings_note(tr("Runs a bounded method search on this computer. The preparing task must return method_search_spec_artifact_version_id in its required result shape. These budgets must match the frozen contract. Review and start the search from its Run."), cx))
+            .child(surfaces::settings_note_help(tr("Runs a bounded method search on this computer."), tr("Runs a bounded method search on this computer. The preparing task must return method_search_spec_artifact_version_id in its required result shape. These budgets must match the frozen contract. Review and start the search from its Run."), cx))
             .child(stacked_setting(tr("Preparing task"), "", inputs, cx));
         for (field, label) in activity.fields.iter().zip([
             tr("Candidate budget (1–50)"),
@@ -1586,7 +1587,7 @@ impl Workspace {
                 )
                 .pb_1(),
             )
-            .child(stacked_setting(tr("Conversion model"), tr("Only used to write this draft; task models are chosen in Agent settings."), models, cx))
+            .child(stacked_setting(tr("Conversion model"), tr("Writes this draft only; task models are set in Agent settings."), models, cx))
             .child(stacked_setting(
                 tr("What it is for"),
                 "",

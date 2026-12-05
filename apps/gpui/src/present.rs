@@ -17,10 +17,36 @@ pub enum Tone {
 
 /// A conversation's title as one line. A title made from a first message
 /// may hold line breaks; shown as they are they break every list row and
-/// header the title is in.
+/// header the title is in. The title the host gives a conversation before
+/// it has one (`HOST_UNTITLED`, stored in English) is shown in the app's
+/// language.
 pub fn one_line(title: &str) -> String {
-    title.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line_in(crate::i18n::current(), title)
 }
+
+fn one_line_in(locale: crate::i18n::Locale, title: &str) -> String {
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line == HOST_UNTITLED {
+        return crate::i18n::in_locale(locale, HOST_UNTITLED).to_owned();
+    }
+    line
+}
+
+/// The line an approval card shows under "{tool} needs your approval": the
+/// host's question, in the app's language, or nothing when it is the
+/// generic registry question (`tool_question`), which only repeats the
+/// heading.
+pub fn approval_detail(tool: &str, message: &str) -> Option<String> {
+    let message = message.trim();
+    if message.is_empty() || message == wisp_server::desktop::tool_question(tool) {
+        return None;
+    }
+    Some(crate::i18n::host(message))
+}
+
+/// The placeholder title `wisp_server` stores for a conversation that has
+/// none yet.
+const HOST_UNTITLED: &str = "New conversation";
 
 /// A message's first words shown as a title, on one line and without the
 /// inline marks of Markdown: `**Summary**: done` reads `Summary: done`. A
@@ -586,6 +612,35 @@ mod tests {
         );
         assert_eq!(title_line("a [bracket] stays"), "a [bracket] stays");
         assert_eq!(title_line("  "), "");
+    }
+
+    #[test]
+    fn an_approval_card_does_not_repeat_its_heading() {
+        assert_eq!(approval_detail("shell", "Run tool 'shell'?"), None);
+        assert_eq!(approval_detail("shell", "  "), None);
+        assert_eq!(
+            approval_detail("shell", "Run tool 'write'?").as_deref(),
+            Some("Run tool 'write'?")
+        );
+        assert_eq!(
+            approval_detail("shell", "Command deletes files outside the project").as_deref(),
+            Some("Command deletes files outside the project")
+        );
+    }
+
+    #[test]
+    fn the_hosts_placeholder_title_is_shown_in_the_apps_language() {
+        use crate::i18n::Locale;
+        assert_eq!(one_line_in(Locale::Zh, "New conversation"), "新建会话");
+        assert_eq!(
+            one_line_in(Locale::En, "New conversation"),
+            "New conversation"
+        );
+        // Only the placeholder itself: a title that merely contains it stays.
+        assert_eq!(
+            one_line_in(Locale::Zh, "New conversation about reads"),
+            "New conversation about reads"
+        );
     }
 
     #[test]

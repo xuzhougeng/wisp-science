@@ -93,12 +93,12 @@ impl Workspace {
 
     /// Why the open conversation's queue is not moving though no turn runs.
     fn queue_hold(&self) -> Option<&'static str> {
-        let failed = self
+        let error = self
             .state
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| snapshot.error.is_some());
-        queue::hold(failed, self.asking())
+            .and_then(|snapshot| snapshot.error.as_deref());
+        queue::hold(error, self.asking())
     }
 
     /// What waits in the open conversation, first to go first.

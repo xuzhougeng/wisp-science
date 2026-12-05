@@ -902,11 +902,14 @@ pub(super) const ENTRY_SPACE: f32 = 18.;
 /// box, in the reading column: wider than the text by the box's inner
 /// padding (`BOX_PAD`) and its border on each side, so the composer's text
 /// is on the answers' text edges. The one place these edges are set.
+///
+/// It takes its width by stretching across the column, not as `w_full`:
+/// taffy may reuse a measurement of the column taken before its width was
+/// known, in which a percentage width falls back to the content's. With a
+/// long line of console output above, that left the composer's box as
+/// wide as its `+` icon and send button.
 pub(super) fn column_box(content: impl IntoElement) -> Div {
-    div()
-        .w_full()
-        .px(px(ENTRY_TEXT - BOX_PAD - 1.))
-        .child(content)
+    div().px(px(ENTRY_TEXT - BOX_PAD - 1.)).child(content)
 }
 
 /// The line an entry opens with, above its question: `№ n` and its time in
@@ -2701,6 +2704,9 @@ mod tests {
         let box_fn =
             squeeze(free_function(code(include_str!("surfaces.rs")), "column_box").unwrap());
         assert!(box_fn.contains(".px(px(ENTRY_TEXT-BOX_PAD-1.))"));
+        // It stretches; a percentage width left the composer's box as wide
+        // as its icons below a long line of console output.
+        assert!(!box_fn.contains("w_full") && !box_fn.contains("w(relative("));
         let files = sources();
         let shell = &files
             .iter()
@@ -2844,6 +2850,7 @@ mod tests {
             ("workspace/organise_view.rs", "popup"),
             ("workspace/demos_view.rs", "example_copy_menu"),
             ("workspace/terminal_view.rs", "terminal_hosts_menu"),
+            ("workspace/terminal_view.rs", "terminal_popup"),
             ("workspace/palette_view.rs", "render_palette"),
             ("workspace/notices_view.rs", "render_session_notices"),
             ("workspace/home_view.rs", "start_menu"),
@@ -3082,7 +3089,7 @@ mod tests {
             ("workspace/memory_view.rs", "memory_card"),
             ("workspace/memory_view.rs", "tidy_card"),
             ("workspace/hosts_view.rs", "host_storage_form"),
-            ("workspace/hosts_view.rs", "host_detail_card"),
+            ("workspace/hosts_view.rs", "context_detail_card"),
         ];
         let entries = [
             ("workspace/hosts_view.rs", "host_card"),
