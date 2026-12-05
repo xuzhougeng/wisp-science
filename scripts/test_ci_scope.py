@@ -67,6 +67,10 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("gpui", select_scopes(["crates/wisp-server/src/lib.rs"]))
         self.assertFalse({"macos", "windows", "shared_assets"} & ALL)
 
+    def test_authorized_native_update_transaction_keeps_gpui_ci_coverage(self):
+        self.assertEqual(select_scopes(["scripts/test_gpui_authorized_install.py"]), {"gpui"})
+        self.assertIn("gpui", select_scopes(["crates/wisp-app/src/gpui_updates/install/authorize_install.sh"]))
+
     def test_web_ui_dependencies_and_shared_icons(self):
         for path in ["ui/src/app.rs", "ui/Cargo.lock", "vendor/leptos_reactive/src/lib.rs"]:
             with self.subTest(path=path):

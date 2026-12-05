@@ -5,9 +5,33 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Optional native molecular layout; desktop clients opt in explicitly.
+native-chemistry = ["dep:cosmolkit", "dep:cosmolkit-core"]
+# Native figure/notebook services are opt-in; ordinary headless builds keep their graph.
+svg = ["dep:resvg", "dep:image", "dep:markdown", "dep:percent-encoding", "dep:html5ever", "dep:markup5ever_rcdom", "dep:calamine", "dep:quick-xml", "dep:rquickjs", "dep:anydoc"]
+
 [dependencies]
+# Query IO preserves dummy/A/Q/R identity through the layout writer.
+cosmolkit = { version = "=0.6.5", default-features = false, features = ["depict", "search"], optional = true }
+# Direct access to its bounded periodic-table data, without parsing a graph.
+cosmolkit-core = { version = "=0.6.5", optional = true }
+anydoc = { version = "0.1.6", optional = true }
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std", "array-buffer"], optional = true }
+quick-xml = { version = "=0.41.0", optional = true }
+calamine = { version = "=0.36.1", optional = true }
+html5ever = { version = "0.27", optional = true }
+markup5ever_rcdom = { version = "0.3", optional = true }
+markdown = { version = "1", optional = true }
+percent-encoding = { version = "2", optional = true }
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts", "raster-images"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"], optional = true }
 tempfile = "3"
 anyhow = { workspace = true }
+base64 = { workspace = true }
+minisign-verify = { workspace = true }
+semver = { workspace = true }
+url = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 dunce = { workspace = true }
@@ -27,4 +51,5 @@ wisp-store = { workspace = true }
 wisp-llm = { workspace = true }
 
 [dev-dependencies]
+ring = { workspace = true }
 sqlx = { workspace = true }

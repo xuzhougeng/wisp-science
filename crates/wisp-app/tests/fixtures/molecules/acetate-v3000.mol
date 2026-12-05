@@ -1,0 +1,19 @@
+acetate (native preview fixture)
+Wisp native fixture  2D
+Authored fixture: non-contiguous identifiers, isotope and formal charge.
+  0  0  0     0  0            999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 4 3 0 0 0
+M  V30 BEGIN ATOM
+M  V30 10 C -1.5 0 0 0 MASS=13
+M  V30 20 C 0 0 0 0
+M  V30 30 O 0.7 1.2 0 0
+M  V30 40 O 0.7 -1.2 0 0 CHG=-1
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 99 1 10 20
+M  V30 8 2 20 30
+M  V30 7 1 20 40
+M  V30 END BOND
+M  V30 END CTAB
+M  END

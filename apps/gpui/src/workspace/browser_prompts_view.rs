@@ -301,7 +301,7 @@ impl Workspace {
         .detach();
     }
 
-    fn show_browser_tab(&mut self, tab: i64, cx: &mut Context<Self>) {
+    fn show_browser_tab(&mut self, tab: wisp_dto::BrowserNeedsHumanTab, cx: &mut Context<Self>) {
         if self.browser_prompts.human_busy {
             return;
         }
@@ -508,8 +508,11 @@ impl Workspace {
             .max_h(px(320.))
             .overflow_y_scroll();
         for (index, tab) in prompt.tabs.iter().enumerate() {
-            let picked = prompts.selected.contains(&tab.tab_id);
+            let picked = prompts
+                .selected
+                .contains(&(tab.session.clone(), tab.tab_id));
             let id = tab.tab_id;
+            let session = tab.session.clone();
             list = list.child(
                 div()
                     .id(("browser-cleanup-tab", index))
@@ -537,12 +540,12 @@ impl Workspace {
                                     .text_xs()
                                     .text_color(muted)
                                     .truncate()
-                                    .child(tab.url.clone()),
+                                    .child(browser::tab_location(&tab.session, &tab.url)),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.browser_prompts.cleanup_busy {
-                            this.browser_prompts.toggle(id);
+                            this.browser_prompts.toggle(&session, id);
                             cx.notify();
                         }
                     })),
@@ -629,7 +632,7 @@ impl Workspace {
                                     .text_xs()
                                     .text_color(muted)
                                     .truncate()
-                                    .child(tab.url.clone()),
+                                    .child(browser::tab_location(&tab.session, &tab.url)),
                             ),
                     )
                     .child(
@@ -640,7 +643,7 @@ impl Workspace {
                             .child(tr("Show this tab")),
                     )
                     .on_click(
-                        cx.listener(move |this, _, _, cx| this.show_browser_tab(shown.tab_id, cx)),
+                        cx.listener(move |this, _, _, cx| this.show_browser_tab(shown.clone(), cx)),
                     ),
             );
         }

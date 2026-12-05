@@ -225,6 +225,11 @@ pub trait ToolEnv: Send + Sync {
     }
     /// Ask the user to approve a potentially-destructive action.
     async fn confirm(&self, message: &str) -> bool;
+    /// A specific user choice that general tool authorization must not answer
+    /// (for example sharing a personal tab or resizing an input image).
+    async fn confirm_explicit(&self, message: &str) -> bool {
+        self.confirm(message).await
+    }
     /// Ask the user to approve an action, optionally carrying rejection feedback.
     async fn confirm_decision(&self, message: &str) -> ConfirmDecision {
         if self.confirm(message).await {

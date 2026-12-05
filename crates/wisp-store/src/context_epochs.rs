@@ -1240,6 +1240,38 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn side_evidence_reads_only_saved_text_without_image_bytes_or_private_reasoning() {
+        let store = store().await;
+        store
+            .append_message("f", 1, &Message::system("PRIVATE_SYSTEM"))
+            .await
+            .unwrap();
+        let mut message = Message::user("unused");
+        message.content = serde_json::from_value(serde_json::json!([
+            {"type":"text","text":"visible first"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,PRIVATE_IMAGE"}},
+            {"type":"text","text":"visible second"}
+        ]))
+        .unwrap();
+        message.reasoning = Some("PRIVATE_REASONING".into());
+        store.append_message("f", 2, &message).await.unwrap();
+        let evidence = store.load_session_evidence_messages("f").await.unwrap();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].0, 2);
+        assert_eq!(
+            evidence[0].1.content.as_text(),
+            "visible first\nvisible second"
+        );
+        assert!(evidence[0].1.reasoning.is_none());
+        assert!(evidence[0].1.tool_calls.is_empty());
+        assert!(store
+            .load_session_evidence_messages("missing")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
     /// Transcript-facing readers walk the live log: a compaction's copies add
     /// no user turns, so paging and the outline still see exactly the turns
     /// the visual transcript has, plus anything appended afterwards.
@@ -1271,6 +1303,25 @@ mod tests {
             .append_message("f", next + 1, &Message::assistant("a3"))
             .await
             .unwrap();
+
+        let evidence = store.load_session_evidence_messages("f").await.unwrap();
+        assert_eq!(
+            evidence
+                .iter()
+                .map(|(seq, message)| (*seq, message.content.as_text()))
+                .collect::<Vec<_>>(),
+            [
+                (2, "q1".into()),
+                (3, "a1".into()),
+                (4, "q2".into()),
+                (5, "a2".into()),
+                (next, "q3".into()),
+                (next + 1, "a3".into())
+            ]
+        );
+        assert!(evidence
+            .iter()
+            .all(|(_, message)| message.reasoning.is_none() && message.tool_calls.is_empty()));
 
         let outline = store.load_session_user_messages("f").await.unwrap();
         assert_eq!(

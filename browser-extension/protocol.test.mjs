@@ -21,6 +21,8 @@ test("handshake reports protocol 2 and extension 0.5.1", () => {
   assert.ok(payload.capabilities.includes("asset_download"));
   assert.ok(payload.capabilities.includes("chatgpt_turn"));
   assert.ok(payload.capabilities.includes("chat_turn"));
+  assert.ok(payload.capabilities.includes("chat_page_guard"));
+  assert.ok(payload.capabilities.includes("side_panel_updates"));
   assert.ok(payload.capabilities.includes("runtime_reload"));
   assert.equal(payload.session, "shared");
   assert.equal(payload.tabs.length, 1);

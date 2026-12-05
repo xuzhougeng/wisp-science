@@ -370,6 +370,9 @@ impl Workspace {
     /// Whether the window may close now: not while edits are unsaved,
     /// until the user says to close without them.
     pub fn may_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+        if crate::app_updates::frozen(cx) {
+            return false;
+        }
         if self.close_confirmed || self.file_drafts.is_empty() {
             return true;
         }

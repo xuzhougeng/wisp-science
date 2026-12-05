@@ -136,7 +136,8 @@ function chatgptDomFns() {
         has_composer: !!composer(),
         sending: !!firstMatch(document, stopSels),
         blocked: blocked(),
-        last: lastAssistant()
+        last: lastAssistant(),
+        answer_count: allMatches(document, turnSels).length
       };
     },
     fill: function (prompt) {
@@ -156,6 +157,7 @@ function chatgptDomFns() {
         blocked: blocked(),
         sending: !!firstMatch(document, stopSels),
         answer_text: last.text,
+        answer_count: allMatches(document, turnSels).length,
         citations: last.citations
       };
     }
@@ -207,7 +209,8 @@ function geminiDomFns() {
         has_composer: !!composer(),
         sending: !!firstMatch(document, stopSels),
         blocked: blocked(),
-        last: lastAssistant()
+        last: lastAssistant(),
+        answer_count: allMatches(document, turnSels).length
       };
     },
     fill: function (prompt) {
@@ -227,6 +230,7 @@ function geminiDomFns() {
         blocked: blocked(),
         sending: !!firstMatch(document, stopSels),
         answer_text: last.text,
+        answer_count: allMatches(document, turnSels).length,
         citations: last.citations
       };
     }
@@ -275,7 +279,8 @@ function googleAiModeDomFns() {
         has_composer: !!composer(),
         sending: !!firstMatch(document, stopSels),
         blocked: blocked(),
-        last: lastAssistant()
+        last: lastAssistant(),
+        answer_count: allMatches(document, turnSels).length
       };
     },
     fill: function (prompt) {
@@ -295,6 +300,7 @@ function googleAiModeDomFns() {
         blocked: blocked(),
         sending: !!firstMatch(document, stopSels),
         answer_text: last.text,
+        answer_count: allMatches(document, turnSels).length,
         citations: last.citations
       };
     }
@@ -312,9 +318,30 @@ function chatSiteDomFns() {
   );
 }
 
+// Check again inside the page, after background-script tab selection. A tab
+// may have navigated while the host was waiting for a previous command.
+function runChatSiteCommand(method, prompt, expectedSite, expectedUrl) {
+  var api = chatSiteDomFns();
+  if ((expectedSite && api.site !== expectedSite) ||
+      (expectedUrl && location.href !== expectedUrl)) {
+    throw new Error("The chat tab changed; inspect it before trying again");
+  }
+  if (method === "fill" || method === "send") {
+    var ready = api.ready();
+    if (ready.blocked || !ready.has_composer || ready.sending) {
+      throw new Error("The chat composer is blocked, unavailable, or still generating");
+    }
+  }
+  if (method === "fill") return api.fill(prompt);
+  if (method === "send") return api.send();
+  if (method === "read") return api.read();
+  return api.ready();
+}
+
 if (typeof self !== "undefined") {
   self.chatSiteKind = chatSiteKind;
   self.chatSiteDomFns = chatSiteDomFns;
+  self.runChatSiteCommand = runChatSiteCommand;
   self.chatgptDomFns = chatgptDomFns;
   self.geminiDomFns = geminiDomFns;
   self.googleAiModeDomFns = googleAiModeDomFns;

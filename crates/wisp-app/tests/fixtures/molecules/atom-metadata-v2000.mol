@@ -1,0 +1,17 @@
+V2000 atom metadata fixture
+Wisp                3D
+Alias and value are source metadata, independent of the chemical drawing.
+  5  4  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.0000    1.0000    1.0000 F   0  0  0  0  0  0  0  0  0  0  0  0
+   -1.0000   -1.0000    1.0000 Cl  0  0  0  0  0  0  0  0  0  0  0  0
+   -1.0000    1.0000   -1.0000 Br  0  0  0  0  0  0  0  0  0  0  0  0
+    1.0000   -1.0000   -1.0000 I   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0
+  1  3  1  0
+  1  4  1  0
+  1  5  1  0
+A    1
+M  END
+V    1 original atom note
+M  END

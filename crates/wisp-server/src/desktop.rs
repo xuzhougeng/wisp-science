@@ -375,6 +375,20 @@ impl ModelState {
         Ok((model, fingerprint))
     }
 
+    /// Capture the strict model and its subscription protocol together, so
+    /// deleting the selected profile cannot substitute the default's token.
+    pub(crate) fn workflow_side_model(&self, id: &str) -> Result<(ModelConfig, String)> {
+        let (model, _) = self.workflow_model(id)?;
+        let kind = self
+            .profile(id)
+            .context("The selected profile was removed")?
+            .profile
+            .fields
+            .provider
+            .clone();
+        Ok((model, kind))
+    }
+
     /// The model ID a conversation that chose profile `id` runs on, or
     /// empty when nothing usable is configured.
     pub fn model_id(&self, id: &str) -> String {
@@ -1132,7 +1146,7 @@ impl Server {
     /// `uploads`, for a message to carry: what the WebView's "Add to chat"
     /// on a region does in the browser (`crop_region_to_upload` in
     /// `ui/src/api.js`), the picture's own pixels whatever zoom it was
-    /// marked at. An SVG is refused: there is no renderer for it here.
+    /// marked at. Native desktop builds also render SVG regions directly.
     pub async fn import_image_region(
         &self,
         project: &str,
@@ -1141,11 +1155,16 @@ impl Server {
         name: &str,
     ) -> Result<String> {
         let (kind, bytes) = self.project_image(project, path).await?;
-        ensure!(
-            kind != "image/svg+xml",
-            "A region of an SVG picture cannot be cut out here; add a note to the region instead"
-        );
-        let png = tokio::task::spawn_blocking(move || crop_png(&bytes, region)).await??;
+        let png = tokio::task::spawn_blocking(move || {
+            if kind == "image/svg+xml" {
+                #[cfg(feature = "svg")]
+                return wisp_app::svg::Document::parse(&bytes)?.crop(region);
+                #[cfg(not(feature = "svg"))]
+                anyhow::bail!("SVG region support is not built into this host");
+            }
+            crop_png(&bytes, region)
+        })
+        .await??;
         self.import_pasted(project, name, &png).await
     }
 
@@ -1582,33 +1601,61 @@ impl Server {
         Ok(frame)
     }
 
-    /// Where the local environment's executables are: the path saved for
-    /// each, as the WebView's Environments page keeps it, and where it is
-    /// found on the search path otherwise.
-    pub async fn tool_paths(&self) -> Result<Vec<ToolPath>> {
-        let saved: serde_json::Map<String, serde_json::Value> = self
+    /// Filesystem-only discovery for the guide and Settings. Save missing
+    /// Local paths so commands and runtimes use the same programs shown here.
+    pub async fn detect_local_environment(&self) -> Result<wisp_dto::LocalEnvironmentStatus> {
+        let data = self.0.config.data.clone();
+        let discovered =
+            tokio::task::spawn_blocking(move || crate::tools_found::discovered(&data)).await?;
+        self.detect_local_environment_with(discovered).await
+    }
+
+    pub(crate) async fn detect_local_environment_with(
+        &self,
+        discovered: BTreeMap<String, String>,
+    ) -> Result<wisp_dto::LocalEnvironmentStatus> {
+        self.0.store.save_detected_local_paths(&discovered).await?;
+        // Re-read after the atomic fill: an explicit edit racing discovery
+        // wins, both in storage and in the returned availability report.
+        let config = self.local_tool_config().await?;
+        Ok(tokio::task::spawn_blocking(move || {
+            crate::tools_found::report(&config, &discovered, |value| {
+                let path = std::path::PathBuf::from(value);
+                if path.is_file() {
+                    Some(path)
+                } else {
+                    which::which(value).ok()
+                }
+            })
+        })
+        .await?)
+    }
+
+    async fn local_tool_config(&self) -> Result<serde_json::Value> {
+        Ok(self
             .0
             .store
             .get_execution_context("local")
             .await?
             .and_then(|context| serde_json::from_str(&context.config_json).ok())
-            .unwrap_or_default();
+            .unwrap_or_default())
+    }
+
+    /// Saved overrides and automatic discovery hints, without changing them.
+    pub async fn tool_paths(&self) -> Result<Vec<ToolPath>> {
+        let saved = self.local_tool_config().await?;
+        let data = self.0.config.data.clone();
         Ok(tokio::task::spawn_blocking(move || {
-            let (path, extensions) = crate::tools_found::search_path();
+            let found = crate::tools_found::discovered(&data);
             crate::tools_found::PATHS
                 .iter()
-                .map(|(key, label, program)| ToolPath {
+                .map(|(key, label, _)| ToolPath {
                     key,
                     label,
-                    saved: saved
-                        .get(*key)
-                        .and_then(serde_json::Value::as_str)
+                    saved: crate::tools_found::configured(&saved, key)
                         .unwrap_or_default()
                         .to_owned(),
-                    found: crate::tools_found::find(program, &path, &extensions, |candidate| {
-                        candidate.is_file()
-                    })
-                    .map(|found| found.to_string_lossy().into_owned()),
+                    found: found.get(*key).cloned(),
                 })
                 .collect()
         })
@@ -1648,17 +1695,25 @@ impl Server {
         let servers = self.mcp_servers().await?;
         let hosts = self.environments().await?;
         let memory = self.memory(project).await?;
-        let tools = tokio::task::spawn_blocking(|| {
+        let local = self.detect_local_environment().await?;
+        let tools = tokio::task::spawn_blocking(move || {
             let (path, extensions) = crate::tools_found::search_path();
             crate::tools_found::TOOLS
                 .iter()
                 .map(|(name, what)| LocalTool {
                     name: (*name).to_owned(),
                     what: (*what).to_owned(),
-                    path: crate::tools_found::find(name, &path, &extensions, |candidate| {
-                        candidate.is_file()
-                    })
-                    .map(|found| found.to_string_lossy().into_owned()),
+                    path: match *name {
+                        "python3" => local.paths.get("python_executable").cloned(),
+                        "Rscript" => local.paths.get("rscript_executable").cloned(),
+                        "uv" => local.paths.get("uv_executable").cloned(),
+                        "pixi" => local.paths.get("pixi_executable").cloned(),
+                        "node" => local.paths.get("node_executable").cloned(),
+                        _ => crate::tools_found::find(name, &path, &extensions, |candidate| {
+                            candidate.is_file()
+                        })
+                        .map(|found| found.to_string_lossy().into_owned()),
+                    },
                 })
                 .collect()
         })
@@ -2258,6 +2313,22 @@ impl Server {
             "Conversation does not belong to the selected project"
         );
         Ok(())
+    }
+
+    /// Opening a project may resume its latest used root conversation. This is
+    /// independent of the application's launch destination and sidebar order.
+    pub async fn project_resume(&self, project: &str) -> Result<(bool, Option<String>)> {
+        ensure!(
+            self.0.store.get_project(project).await?.is_some(),
+            "Project not found"
+        );
+        let enabled = self.preference("resume_project").await?.as_deref() != Some("false");
+        let session = if enabled {
+            self.0.store.latest_used_session_id(project).await?
+        } else {
+            None
+        };
+        Ok((enabled, session))
     }
 
     /// Recent conversations, keyword matches (titles and messages, archived
@@ -3235,6 +3306,8 @@ impl Server {
             live.usage = None;
             // The latest request was made of what is now taken back.
             live.context = None;
+            live.recovered_after = None;
+            live.review_transitions.rewind(keep);
             live.error = None;
             // So do the questions and the review that followed it.
             live.follow_ups.clear();
@@ -3340,10 +3413,6 @@ impl Server {
                     plan_mode_key(&id),
                     if options.plan_first { "true" } else { "" },
                 ),
-                (
-                    full_access_key(&id),
-                    if options.full_access { "1" } else { "" },
-                ),
             ] {
                 if !value.is_empty() {
                     store.set_setting(&key, value).await?;
@@ -3359,6 +3428,7 @@ impl Server {
             let _ = store.delete_session(&id, project).await;
             return Err(error);
         }
+        self.copy_session_permissions(session, &id);
         Ok(id)
     }
 
@@ -3557,6 +3627,16 @@ impl Server {
         settings: wisp_dto::NetworkSettings,
     ) -> Result<wisp_dto::NetworkSettings> {
         let _admission = self.0.admission.read().await;
+        self.save_network_while_admitted(settings).await
+    }
+
+    /// The editor holds a shared admission guard; settings import already
+    /// holds the exclusive guard. Both apply one validated network snapshot.
+    pub(crate) async fn save_network_while_admitted(
+        &self,
+        settings: wisp_dto::NetworkSettings,
+    ) -> Result<wisp_dto::NetworkSettings> {
+        let _access = self.0.mcp_access.write().await;
         let saved = crate::network::save(&self.0.store, settings).await?;
         wisp_tools::network::set_command_proxy(&saved.command_proxy_url);
         self.0.mcp.set_proxy(&saved.mcp_proxy_url);
@@ -3843,7 +3923,11 @@ impl Server {
     /// The saved host `alias`, when `path` of it may be read: a path is
     /// named, the host's files were not given up when it was discarded,
     /// and it has passed a check.
-    async fn host_to_read(&self, alias: &str, path: &str) -> Result<wisp_store::ExecutionContext> {
+    pub(crate) async fn host_to_read(
+        &self,
+        alias: &str,
+        path: &str,
+    ) -> Result<wisp_store::ExecutionContext> {
         ensure!(!path.trim().is_empty(), "Choose a file of the host");
         let id = format!("ssh:{}", alias.trim());
         let context = self
@@ -3940,6 +4024,111 @@ impl Server {
     /// interpreter form of a server.
     pub async fn host_interpreters(&self, alias: &str) -> Result<HostInterpreters> {
         Ok(HostInterpreters::of(&self.saved_host(alias).await?))
+    }
+
+    /// The runtime card and Settings share the same local overrides. Remote
+    /// hints come only from saved probe metadata, without contacting a host.
+    pub async fn runtime_interpreters(&self, context: &str) -> Result<HostInterpreters> {
+        let context = self
+            .0
+            .store
+            .get_execution_context(context)
+            .await?
+            .context("Execution context not found")?;
+        let mut paths = HostInterpreters::of(&context);
+        if context.kind == wisp_store::ExecutionContextKind::Local {
+            let data = self.0.config.data.clone();
+            paths = tokio::task::spawn_blocking(move || {
+                paths.found_python = paths.found_python.or_else(|| {
+                    wisp_runtime::PythonEnv::find_python(&data)
+                        .map(|p| p.to_string_lossy().into_owned())
+                });
+                paths.found_rscript = paths.found_rscript.or_else(|| {
+                    crate::toolchain::Layout::new(&data)
+                        .rscript()
+                        .or_else(wisp_runtime::find_rscript)
+                        .map(|p| p.to_string_lossy().into_owned())
+                });
+                paths
+            })
+            .await?;
+        }
+        Ok(paths)
+    }
+
+    pub async fn set_runtime_interpreters(
+        &self,
+        context: &str,
+        python: &str,
+        rscript: &str,
+    ) -> Result<HostInterpreters> {
+        if context == "local" {
+            self.set_tool_paths(BTreeMap::from([
+                ("python_executable".into(), python.into()),
+                ("rscript_executable".into(), rscript.into()),
+            ]))
+            .await?;
+        } else {
+            let _admission = self.0.admission.read().await;
+            wisp_runs::runtime_launch::save_interpreter_config(
+                &self.0.store,
+                context,
+                python,
+                rscript,
+            )
+            .await?;
+        }
+        self.runtime_interpreters(context).await
+    }
+
+    pub async fn runtime_availability(
+        &self,
+        context: &str,
+    ) -> Result<wisp_dto::native_runtimes::InterpreterAvailability> {
+        let saved = self
+            .0
+            .store
+            .get_execution_context(context)
+            .await?
+            .context("Execution context not found")?;
+        let (python_worker, r_worker) = crate::runtime::workers();
+        let (python, r) = if context == "local" {
+            let paths = self.runtime_interpreters(context).await?;
+            let exists = |language, found: Option<&str>| {
+                // Use the launcher's resolver too: a malformed configuration
+                // or known missing R dependency must not be shown as usable.
+                crate::context_runtime::local_override(&saved, language)
+                    .ok()
+                    .is_some_and(|path| {
+                        path.as_deref().or(found).is_some_and(|path| {
+                            crate::context_runtime::local_program(path).is_some()
+                        })
+                    })
+            };
+            (
+                exists(
+                    wisp_runtime::RuntimeLanguage::Python,
+                    paths.found_python.as_deref(),
+                ),
+                exists(
+                    wisp_runtime::RuntimeLanguage::R,
+                    paths.found_rscript.as_deref(),
+                ),
+            )
+        } else {
+            let supported = saved.kind != wisp_store::ExecutionContextKind::Wsl || cfg!(windows);
+            (
+                supported
+                    && wisp_runs::runtime_launch::resolve_python_interpreter(&saved, || None)
+                        .is_ok(),
+                supported
+                    && wisp_runs::runtime_launch::resolve_r_interpreter(&saved, || None).is_ok(),
+            )
+        };
+        Ok(wisp_dto::native_runtimes::InterpreterAvailability {
+            python: python && python_worker.is_file(),
+            r: r && r_worker.is_file(),
+        })
     }
 
     /// Keeps these paths on a saved SSH host, as the WebView's interpreter
@@ -4254,12 +4443,42 @@ impl Server {
                 .filter_map(|name| Some((name.clone(), values.get(name)?.clone())))
                 .collect()
         };
-        crate::mcp::Credentials {
+        let mut credentials = crate::mcp::Credentials {
+            failure: None,
             token: self.mcp_token(&server.id).await,
             env: pick(&server.env, &env),
             headers: pick(&server.headers, &headers),
             plugin: None,
+        };
+        if server.oauth {
+            credentials
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+            credentials.token = match self.mcp_oauth_token(server).await {
+                Ok(token) => Some(token),
+                Err(error) => {
+                    credentials.failure = Some(format!("MCP sign-in: {error:#}"));
+                    None
+                }
+            };
         }
+        credentials
+    }
+
+    /// Fingerprint static credentials without connecting or refreshing OAuth.
+    /// OAuth access-token rotation does not change the configured authority.
+    pub(crate) async fn mcp_authority_fingerprint(&self, server: &McpServer) -> String {
+        use sha2::{Digest, Sha256};
+        let extra = self.mcp_extra(&server.id).await;
+        let token = if server.oauth {
+            None
+        } else {
+            self.mcp_token(&server.id).await
+        };
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(token, extra)).expect("credential metadata"))
+        )
     }
 
     /// What MCP gives a turn in `project`: your servers' tools and those of
@@ -4300,10 +4519,12 @@ impl Server {
                     transport: McpTransport::Stdio {
                         command: launch.command.to_string_lossy().into_owned(),
                         args: launch.args,
+                        cwd: None,
                     },
                     env: vec![],
                     headers: vec![],
                     proxy: String::new(),
+                    oauth: false,
                 }
             })
             .collect();
@@ -4332,6 +4553,7 @@ impl Server {
 
     /// The tools the user's enabled MCP servers give a turn.
     pub(crate) async fn mcp_tools(&self) -> Vec<Box<dyn wisp_tools::Tool>> {
+        let _access = self.0.mcp_access.read().await;
         let servers = crate::mcp::load(&self.0.store).await;
         if !servers.iter().any(|server| server.enabled) {
             return vec![];
@@ -4371,6 +4593,7 @@ impl Server {
                 .cloned()
                 .collect();
             rows.push(McpServerRow {
+                oauth_ready: self.mcp_oauth_ready(&server).await,
                 unset,
                 has_token: self.mcp_token(&server.id).await.is_some(),
                 error: self.0.mcp.error(&server.id),
@@ -4383,6 +4606,8 @@ impl Server {
     /// Adds a server, or with an id changes the one that has it. A token is
     /// kept in the system keychain: `Some("")` forgets it, `None` leaves it.
     pub async fn save_mcp_server(&self, input: McpServerInput) -> Result<McpServer> {
+        let _access = self.0.mcp_access.write().await;
+        let mut oauth_state = self.0.mcp_oauth.lock().await;
         let mut servers = crate::mcp::load(&self.0.store).await;
         let existing = input
             .id
@@ -4395,6 +4620,9 @@ impl Server {
             })
             .transpose()?;
         let server = McpServer {
+            oauth: input
+                .oauth
+                .unwrap_or_else(|| existing.is_some_and(|index| servers[index].oauth)),
             id: input
                 .id
                 .clone()
@@ -4412,6 +4640,11 @@ impl Server {
             },
         };
         let mut server = server;
+        if let McpTransport::Stdio { cwd, .. } = &mut server.transport {
+            if cwd.as_ref().is_some_and(|path| path.trim().is_empty()) {
+                *cwd = None;
+            }
+        }
         server.validate()?;
         // The variables and headers: a name typed with no value keeps the
         // value saved for it; one left out is forgotten.
@@ -4456,13 +4689,16 @@ impl Server {
             crate::mcp::valid_env_name,
             "variable",
         )?;
-        let headers = merge(
+        let mut headers = merge(
             input.headers,
             &saved_headers,
             before.as_ref().map_or(&[][..], |server| &server.headers),
             crate::mcp::valid_header_name,
             "header",
         )?;
+        if server.oauth {
+            headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        }
         server.env = env.keys().cloned().collect();
         server.headers = headers.keys().cloned().collect();
         ensure!(
@@ -4481,6 +4717,21 @@ impl Server {
             self.0
                 .secrets
                 .set(&Self::mcp_secret(&key_id, &server.id), token)?;
+        }
+        // Configuration edits cancel only this server's in-flight callback.
+        // A resource/authentication change also invalidates its old credential.
+        oauth_state.cancel(&server.id);
+        if before.as_ref().is_some_and(|before| {
+            before.transport != server.transport || before.oauth != server.oauth
+        }) {
+            self.0
+                .secrets
+                .set(&self.mcp_oauth_secret(&server.id).await?, "")?;
+        }
+        if server.oauth {
+            self.0
+                .secrets
+                .set(&Self::mcp_secret(&self.key_id().await?, &server.id), "")?;
         }
         if !env.is_empty()
             || !headers.is_empty()
@@ -4511,6 +4762,8 @@ impl Server {
 
     /// Turns a server off or on, from the next turn.
     pub async fn set_mcp_server_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        let _access = self.0.mcp_access.write().await;
+        let mut oauth_state = self.0.mcp_oauth.lock().await;
         let mut servers = crate::mcp::load(&self.0.store).await;
         let server = servers
             .iter_mut()
@@ -4519,6 +4772,7 @@ impl Server {
         server.enabled = enabled;
         crate::mcp::save(&self.0.store, &servers).await?;
         if !enabled {
+            oauth_state.cancel(id);
             self.0.mcp.close(id).await;
         }
         Ok(())
@@ -4526,11 +4780,15 @@ impl Server {
 
     /// Forgets a server and its token, and closes the connection to it.
     pub async fn delete_mcp_server(&self, id: &str) -> Result<()> {
+        let _access = self.0.mcp_access.write().await;
+        let mut oauth_state = self.0.mcp_oauth.lock().await;
         let mut servers = crate::mcp::load(&self.0.store).await;
         let before = servers.len();
         servers.retain(|server| server.id != id);
         ensure!(servers.len() < before, "That server is no longer saved");
         crate::mcp::save(&self.0.store, &servers).await?;
+        oauth_state.cancel(id);
+        self.0.secrets.set(&self.mcp_oauth_secret(id).await?, "")?;
         if let Some(key_id) = self.0.store.get_setting(MODEL_KEY_ID).await? {
             self.0.secrets.set(&Self::mcp_secret(&key_id, id), "")?;
             self.0
@@ -4544,6 +4802,7 @@ impl Server {
     /// Connects to a server now and says what it offers, by the names the
     /// model would call the tools by.
     pub async fn test_mcp_server(&self, id: &str) -> Result<Vec<String>> {
+        let _access = self.0.mcp_access.read().await;
         let servers = crate::mcp::load(&self.0.store).await;
         let server = servers
             .iter()
@@ -5080,6 +5339,20 @@ impl Server {
         Ok(SnapshotPreview { source, body })
     }
 
+    /// A small, inert journey card from the verified immutable snapshot.
+    /// The same project/mainline checks and checksum verification as opening
+    /// the version apply before its content is returned. Decode off the host
+    /// executor and bound raster allocation as well as the encoded input.
+    pub async fn journey_thumbnail(
+        &self,
+        project: &str,
+        version: &str,
+    ) -> Result<wisp_dto::FileContent> {
+        let preview = self.snapshot_preview(project, version, None).await?;
+        let path = format!("artifact-version:{version}");
+        tokio::task::spawn_blocking(move || journey_thumbnail_content(path, preview.body)).await?
+    }
+
     /// Saves a copy of one version of an artifact where the researcher
     /// chose, from its snapshot, after checking it is what was kept.
     pub async fn save_artifact_version(
@@ -5316,6 +5589,33 @@ impl Server {
             .map_err(anyhow::Error::msg)
     }
 
+    /// A persisted run visible to this conversation, including records older
+    /// than the snapshot's recent-run window and inherited checkpoint runs.
+    /// Reading it does not probe or reconnect to its execution environment.
+    pub async fn conversation_run(
+        &self,
+        project: &str,
+        session: &str,
+        run: &str,
+    ) -> Result<wisp_dto::RunRecord> {
+        self.own_conversation(project, session).await?;
+        let store = &self.0.store;
+        let scope = store
+            .frame_state_scope(session)
+            .await?
+            .context("Conversation not found")?;
+        ensure!(
+            store.run_visible_in_scope(run, &scope).await?,
+            "Run is unavailable in this conversation"
+        );
+        let record = store.get_run(run).await?.context("Run not found")?;
+        let background_requested =
+            !record.status.is_terminal() && store.run_background_requested(run).await?;
+        let mut card: wisp_dto::RunRecord = serde_json::from_value(serde_json::to_value(record)?)?;
+        card.background_requested = background_requested;
+        Ok(card)
+    }
+
     /// A run of `project`, checked to be its own.
     pub(crate) async fn own_run(&self, project: &str, run: &str) -> Result<wisp_store::RunRecord> {
         self.project_root(project).await?;
@@ -5484,14 +5784,15 @@ impl Server {
 
     /// What the next turn of this conversation will run with.
     pub(crate) async fn stored_options(&self, session: &str) -> Result<ConversationOptions> {
+        let full_access = self
+            .session(session)
+            .live
+            .lock()
+            .unwrap()
+            .session_permission
+            .enabled;
         Ok(ConversationOptions {
-            full_access: self
-                .0
-                .store
-                .get_setting(&full_access_key(session))
-                .await?
-                .as_deref()
-                == Some("1"),
+            full_access,
             reasoning_effort: self
                 .0
                 .store
@@ -5639,6 +5940,7 @@ impl Server {
         session: &str,
     ) -> Result<ConversationStatus> {
         self.own_conversation(project, session).await?;
+        let session_permission = self.session_permission_state(project, session).await;
         let options = self.stored_options(session).await?;
         // An ACP agent runs on its own model, not one of Wisp's.
         let fast_available = options.acp_agent.is_empty()
@@ -5649,6 +5951,20 @@ impl Server {
                 .unwrap()
                 .pick(&options.model)
                 .is_ok_and(|model| fast_available(&model.provider));
+        let needs_saved_usage = {
+            let live = self.session(session);
+            let state = live.live.lock().unwrap();
+            options.acp_agent.is_empty() && !state.running && state.usage.is_none()
+        };
+        let saved_usage = if needs_saved_usage {
+            let messages = self.0.store.load_messages(session).await?;
+            let epoch = self.0.store.frame_head_epoch(session).await?;
+            crate::model_view::restore_request(&self.0.store, session, &messages, epoch)
+                .await?
+                .map(|(_, usage)| usage)
+        } else {
+            None
+        };
         let session = self.session(session);
         let acp = crate::acp_turn::controls(&session).await;
         let runtimes = session
@@ -5673,7 +5989,11 @@ impl Server {
         };
         Ok(ConversationStatus {
             options,
-            usage: live.usage.clone(),
+            session_permission,
+            usage: live
+                .usage
+                .clone()
+                .or_else(|| (!live.running).then_some(saved_usage).flatten()),
             allowed_tools,
             reasoning: live.reasoning.clone(),
             runtimes,
@@ -5768,30 +6088,69 @@ impl Server {
         project: &str,
         session: &str,
     ) -> Result<ResearchArchive> {
+        let _work = self.track_desktop_work().await?;
         self.archivable(project, session).await?;
         let store = &self.0.store;
+        ensure!(
+            !store.load_session_user_messages(session).await?.is_empty(),
+            "There is nothing in this conversation to archive yet"
+        );
         let root = std::path::PathBuf::from(self.project_root(project).await?);
-        let (_, source_hash) = store.research_archive_source(session).await?;
+        let (source, source_hash) = store.research_archive_source(session).await?;
         let mut files = wisp_store::research_archive_files::candidates(store, &root, session)
             .await
             .map_err(anyhow::Error::msg)?;
         let options = self.stored_options(session).await?;
-        let mut model = self.0.model.read().unwrap().pick(&options.model)?.provider;
+        let bound = self.archive_model().await?;
+        let saved = !bound.is_empty()
+            && self
+                .0
+                .model
+                .read()
+                .unwrap()
+                .settings()
+                .profiles
+                .iter()
+                .any(|profile| profile.id == bound);
+        let profile = if saved {
+            bound
+        } else {
+            self.turn_profile(&options).await
+        };
+        let mut selected = self.0.model.read().unwrap().pick(&profile)?;
+        self.fresh_subscription(&mut selected, &self.provider_of(&profile))
+            .await?;
+        let (first, retry) = crate::research_archive::output_budgets(
+            selected.provider.max_tokens,
+            selected.output_ceiling(),
+        );
+        let mut model = selected.provider.with_session_id(session);
         let routes = crate::network::load(store).await;
         crate::network::route_model(&mut model.proxy, &routes);
         // A draft is a document to write, not a problem to think about.
         model.reasoning_effort = None;
-        let messages = self.whole_transcript(session).await?;
+        model.thinking_enabled = Some(false);
+        let retry_provider = retry.map(|tokens| {
+            let mut retry = model.clone();
+            retry.max_tokens = tokens;
+            (self.0.models)(retry)
+        });
+        model.max_tokens = first;
         let provider = (self.0.models)(model);
-        let transcript = crate::review::transcript(&messages);
-        let draft =
-            match crate::research_archive::draft(provider.as_ref(), transcript, &files).await {
-                Ok(draft) => draft,
-                Err(error) => bail!(
-                    "{}",
-                    crate::network::explain(store, &format!("{error:#}")).await
-                ),
-            };
+        let draft = match crate::research_archive::draft(
+            provider.as_ref(),
+            retry_provider.as_deref(),
+            source,
+            &files,
+        )
+        .await
+        {
+            Ok(draft) => draft,
+            Err(error) => bail!(
+                "{}",
+                crate::network::explain(store, &format!("{error:#}")).await
+            ),
+        };
         wisp_store::research_archive_files::recommend_deletions(&mut files, &draft.delete_paths);
         let archive = ResearchArchive {
             id: uuid::Uuid::new_v4().to_string(),
@@ -5832,6 +6191,14 @@ impl Server {
     ) -> Result<Vec<ExternalConversation>> {
         self.project_root(project).await?;
         let found = tokio::task::spawn_blocking(move || crate::session_import::list(&home)).await?;
+        self.listed_external(project, found).await
+    }
+
+    pub(crate) async fn listed_external(
+        &self,
+        project: &str,
+        found: Vec<crate::session_import::External>,
+    ) -> Result<Vec<ExternalConversation>> {
         let mut listed = Vec::with_capacity(found.len());
         for external in found {
             let imported = match &external.key {
@@ -5890,9 +6257,44 @@ impl Server {
         let (source, parsed) =
             tokio::task::spawn_blocking(move || crate::session_import::read(&home, &wanted))
                 .await??;
+        self.import_external_parsed(project, path, source, parsed)
+            .await
+    }
+
+    pub(crate) async fn import_external_parsed(
+        &self,
+        project: &str,
+        path: &str,
+        source: crate::session_import::Source,
+        parsed: crate::session_import::Parsed,
+    ) -> Result<(String, ImportOutcome)> {
+        let _admission = self.0.admission.read().await;
+        let _workspace = self
+            .0
+            .project_locks
+            .project(project)
+            .try_write_owned()
+            .map_err(|_| {
+                anyhow::anyhow!("Wait for the current project operation to finish before importing")
+            })?;
+        self.project_root(project).await?;
+        ensure!(
+            !wisp_store::is_assistant_project_id(project),
+            "Choose a regular destination project"
+        );
         let store = &self.0.store;
+        crate::explorations::service::require_writable_scope(
+            store,
+            &wisp_store::StateScope::mainline(project),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
         let key = source.import_key(&parsed.session_id);
         let messages = crate::session_import::messages(source, &parsed);
+        ensure!(
+            !parsed.session_id.is_empty() && !messages.is_empty(),
+            "That conversation has nothing to import"
+        );
         let now = chrono::Utc::now().timestamp();
         let seconds = |ms: i64| if ms > 0 { ms / 1000 } else { now };
         let (created, updated) = (
@@ -5901,16 +6303,56 @@ impl Server {
         );
         let recorded = crate::session_import::project_key(project, &key);
         if let Some(frame) = self.existing_import(project, &key).await? {
+            let session = self.session(&frame);
+            let _accept = session
+                .accept
+                .try_lock()
+                .context("The imported conversation is busy")?;
             self.ensure_idle(&frame, "import into")?;
+            {
+                let live = session.live.lock().unwrap();
+                ensure!(
+                    !live.reviewing && !live.suggesting,
+                    "Wait for the imported conversation to finish"
+                );
+            }
+            store.require_unarchived_session(&frame).await?;
+            ensure!(
+                matches!(store.frame_state_scope(&frame).await?, Some(wisp_store::StateScope::Mainline { project_id }) if project_id == project)
+                    && store.session_branch_state(&frame).await?.is_none()
+                    && store.get_acp_session(&frame).await?.is_none()
+                    && crate::acp_turn::agent_of(store, &frame).await?.is_none()
+                    && self.subagent_parent(&frame).await.is_none(),
+                "Only mainline conversations without a bound ACP agent can be updated by import"
+            );
+            ensure!(
+                session.queue.lock().unwrap().list().is_empty(),
+                "Remove queued messages before updating this conversation"
+            );
             // Only forward: a conversation continued here keeps its turns.
-            if messages.len() as i64 <= store.message_count(&frame).await? {
+            let saved = self.whole_transcript(&frame).await?;
+            if messages.len() <= saved.len() {
                 return Ok((frame, ImportOutcome::Unchanged));
             }
-            store.replace_messages(&frame, &messages).await?;
+            ensure!(
+                store.frame_head_epoch(&frame).await? == 0,
+                "This conversation's context changed after import"
+            );
+            for (kept, incoming) in saved.iter().zip(&messages) {
+                ensure!(serde_json::to_vec(kept)? == serde_json::to_vec(incoming)?,
+                    "The source and this conversation have different histories. Local messages were kept.");
+            }
+            let mut sequence = store.max_message_seq(&frame).await? + 1;
+            for message in &messages[saved.len()..] {
+                store.append_message(&frame, sequence, message).await?;
+                sequence += 1;
+            }
             store.set_frame_timestamps(&frame, created, updated).await?;
             store.record_codex_import(&recorded, &frame, path).await?;
             // Nothing in it is news to whoever had it.
             store.mark_frame_seen(&frame).await?;
+            let mut live = session.live.lock().unwrap();
+            live.generation = live.generation.wrapping_add(1);
             return Ok((frame, ImportOutcome::Updated));
         }
         let folder = match store
@@ -6397,6 +6839,15 @@ impl Server {
         setup: crate::toolchain::Setup,
         tools: Vec<String>,
     ) -> Result<wisp_dto::ToolchainStatus> {
+        let _admission = self
+            .0
+            .admission
+            .try_read()
+            .context("Wait for the current app operation before installing tools")?;
+        ensure!(
+            !self.0.shutting_down.load(Ordering::Relaxed),
+            "Host is shutting down"
+        );
         crate::toolchain::start(&self.0.toolchain, self.0.store.clone(), setup, &tools)
             .map_err(anyhow::Error::msg)
     }
@@ -6544,9 +6995,67 @@ impl Server {
             .await
     }
 
+    /// Pet activity across every loaded conversation and persisted background
+    /// run. No listener, device token, provider call or rendering dependency.
+    pub async fn pet_activity(&self) -> Result<wisp_dto::native_pet::Snapshot> {
+        use wisp_dto::native_pet::{RunActivity, SessionActivity, Snapshot, Target};
+        let mut sessions: Vec<_> = self
+            .0
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, session)| {
+                let live = session.live.lock().unwrap();
+                SessionActivity {
+                    id: id.clone(),
+                    generation: live.generation,
+                    running: live.running,
+                    waiting: !live.approvals.is_empty() || !live.questions.is_empty(),
+                    reviewing: live.reviewing,
+                    failed: live.error.is_some(),
+                    target: None,
+                }
+            })
+            .collect();
+        sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        let privacy = self.0.store.project_privacy().await?;
+        let hidden =
+            |project: &str| privacy.active && privacy.project_ids.iter().any(|id| id == project);
+        // Release live-state locks before SQLite queries. Only a waiting session
+        // needs a project lookup, and a deleted session has no navigation target.
+        for session in sessions.iter_mut().filter(|s| s.waiting) {
+            if let Some(project) = self.0.store.frame_project_id(&session.id).await? {
+                if !hidden(&project) {
+                    session.target = Some(Target {
+                        project_id: project,
+                        session_id: session.id.clone(),
+                    });
+                }
+            }
+        }
+        let mut runs: Vec<_> = self
+            .0
+            .store
+            .list_active_runs()
+            .await?
+            .into_iter()
+            .map(|run| RunActivity {
+                title: if hidden(&run.project_id) {
+                    String::new()
+                } else {
+                    run.title
+                },
+                id: run.id,
+            })
+            .collect();
+        runs.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(Snapshot { sessions, runs })
+    }
+
     /// The pet the user chose, checked again each time it is asked for.
     pub async fn pet(&self) -> Result<Pet> {
-        Ok(crate::pet::read(&self.0.store).await)
+        crate::pet::read(&self.0.store).await
     }
 
     /// Turns the pet on or off and keeps its folder. Turning it on with a
@@ -6608,11 +7117,27 @@ impl Server {
 
     /// Adds a quick action, or changes the one `input.id` names.
     pub async fn save_quick_action(&self, input: QuickActionInput) -> Result<Vec<QuickAction>> {
+        let _write = self.0.quick_action_write.lock().await;
         crate::quick_actions::upsert(&self.0.store, input).await
     }
 
     pub async fn delete_quick_action(&self, id: &str) -> Result<Vec<QuickAction>> {
+        let _write = self.0.quick_action_write.lock().await;
         crate::quick_actions::remove(&self.0.store, id).await
+    }
+
+    pub async fn set_quick_action_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<Vec<QuickAction>> {
+        let _write = self.0.quick_action_write.lock().await;
+        crate::quick_actions::set_enabled(&self.0.store, id, enabled).await
+    }
+
+    pub async fn move_quick_action(&self, id: &str, earlier: bool) -> Result<Vec<QuickAction>> {
+        let _write = self.0.quick_action_write.lock().await;
+        crate::quick_actions::shift(&self.0.store, id, earlier).await
     }
 
     /// Starts a quick action's workflow as agents in `project`, on what
@@ -6630,8 +7155,9 @@ impl Server {
             .into_iter()
             .find(|action| action.id == id)
             .context("That action is no longer there")?;
+        ensure!(action.enabled, "This quick action is disabled");
         ensure!(
-            !action.workflow.is_empty(),
+            action.starts_workflow(),
             "This action puts a request into the composer; it starts no workflow"
         );
         let told = [action.prompt.trim(), input.trim()]
@@ -6641,6 +7167,18 @@ impl Server {
             .join("\n\n");
         self.draft_workflow_on(project, &action.workflow, &told)
             .await
+    }
+
+    /// Starts the same reviewed workflow using a frozen passage as evidence.
+    /// Validation happens before creating a conversation; the source is not read.
+    pub async fn start_quick_action_selection(
+        &self,
+        project: &str,
+        id: &str,
+        input: &wisp_dto::QuickActionSelection,
+    ) -> Result<crate::workflows::DraftedWorkflow> {
+        let context = wisp_app::quick_actions::context(input)?;
+        self.start_quick_action(project, id, &context).await
     }
 
     /// The experts a conversation can be started as.
@@ -6698,6 +7236,30 @@ impl Server {
     pub async fn delete_expert(&self, id: &str) -> Result<Vec<Expert>> {
         let _write = self.0.expert_write.lock().await;
         crate::experts::remove(&self.0.store, id).await
+    }
+
+    /// The WebView-compatible Archivist binding. Empty follows the conversation.
+    pub async fn archive_model(&self) -> Result<String> {
+        crate::experts::archive_profile(&self.0.store).await
+    }
+
+    pub async fn set_archive_model(&self, profile: &str) -> Result<String> {
+        let _write = self.0.expert_write.lock().await;
+        ensure!(
+            profile.is_empty()
+                || self
+                    .0
+                    .model
+                    .read()
+                    .unwrap()
+                    .settings()
+                    .profiles
+                    .iter()
+                    .any(|saved| saved.id == profile),
+            "That model was removed; choose another"
+        );
+        crate::experts::set_archive_profile(&self.0.store, profile).await?;
+        Ok(profile.to_owned())
     }
 
     pub async fn reader_model(&self) -> Result<String> {
@@ -6993,12 +7555,8 @@ impl Server {
             .store
             .set_frame_reasoning_effort(session, project, (!effort.is_empty()).then_some(effort))
             .await?;
-        let key = full_access_key(session);
-        if options.full_access {
-            self.0.store.set_setting(&key, "1").await?;
-        } else {
-            self.0.store.delete_setting(&key).await?;
-        }
+        // Full access is a read-only snapshot here. Only the dedicated live
+        // permission command can change it, so stale option saves cannot grant.
         let key = plan_mode_key(session);
         if options.plan_first {
             self.0.store.set_setting(&key, "true").await?;
@@ -7253,6 +7811,7 @@ impl Server {
             max_iterations: turns.max_iterations,
             auto_compact: turns.auto_compact,
             auto_compact_percent: turns.auto_compact_percent,
+            semantic_compact_idle_hours: crate::compact::idle_hours(&self.0.store).await?,
             auto_continue: turns.auto_continue,
             auto_continue_limit: turns.auto_continue_limit,
             compact_range: (*range.start(), *range.end()),
@@ -7316,21 +7875,30 @@ impl Server {
         // A question that would be refused is refused before the model is
         // asked anything about it.
         let question = crate::aside::checked_question(question)?;
-        let snapshot = match run {
+        use wisp_app::side_evidence::{self, SessionFallback};
+        use wisp_app::side_question::Intent;
+        let run = match run {
             None => None,
             Some(run) => {
-                let record = self.0.store.get_run(run).await?.context("Run not found")?;
+                let scope = self
+                    .0
+                    .store
+                    .frame_state_scope(session)
+                    .await?
+                    .context("Conversation not found")?;
                 ensure!(
-                    record.project_id == project,
-                    "Run does not belong to the selected project"
+                    self.0.store.run_visible_in_scope(run, &scope).await?,
+                    "Run is not visible in the active state scope"
                 );
-                Some(crate::aside::run_snapshot(
-                    &record,
-                    chrono::Utc::now().timestamp(),
-                ))
+                Some(self.0.store.get_run(run).await?.context("Run not found")?)
             }
         };
         let store = &self.0.store;
+        // Freeze the visible log before classification. Compaction's synthetic
+        // checkpoints and retained copies are not additional evidence.
+        let messages = store.load_session_evidence_messages(session).await?;
+        let snapshot_version = messages.last().map(|(seq, _)| *seq).unwrap_or_default();
+        let history = side_evidence::history_from_messages(&messages);
         let provider = if acp_agent.is_none() {
             let options = self.stored_options(session).await?;
             let mut model = self.0.model.read().unwrap().pick(&options.model)?.provider;
@@ -7340,52 +7908,32 @@ impl Server {
         } else {
             None
         };
-        let messages = store
-            .load_recent_turn_preview_messages(session, crate::aside::TURNS)
-            .await?;
-        // As the WebView's side chat does, the model first says what kind of
-        // question it is, unless it is about a run, whose scope the card
-        // chose. One it cannot classify is answered on a best-effort reading.
-        let intent = match (&snapshot, &provider) {
-            (Some(_), _) => None,
-            (None, None) => Some(wisp_app::side_question::Intent::fallback(
-                crate::aside::terms(question),
-            )),
-            (None, Some(provider)) => Some(
-                match wisp_app::side_question::classify(
-                    provider.as_ref(),
-                    question,
-                    wisp_app::side_question::INTENT_TIMEOUT,
-                )
-                .await
-                {
-                    Ok(intent) => intent,
-                    Err(reason) => {
-                        tracing::warn!(
-                            reason,
-                            "Aside classification unavailable; using recent conversation"
-                        );
-                        wisp_app::side_question::Intent::fallback(crate::aside::terms(question))
-                    }
-                },
-            ),
+        let intent = match (&run, &provider) {
+            (Some(_), _) => Intent::run(),
+            (None, None) => Intent::session_fallback(question),
+            (None, Some(provider)) => {
+                side_evidence::classify_intent(provider.as_ref(), question).await
+            }
         };
-        let wanted = match &intent {
-            Some(intent) => crate::aside::lookup_terms(question, intent),
-            None => crate::aside::terms(question),
+        let mut evidence = side_evidence::retrieve_evidence(question, &history, &intent);
+        if let Some(run) = &run {
+            evidence.extend(crate::aside::run_sources(&self.0.runs, store, run).await);
+        }
+        let mut answer = AsideAnswer {
+            answer: String::new(),
+            session_id: Some(session.to_owned()),
+            snapshot_version,
+            no_evidence: evidence.is_empty(),
+            evidence,
         };
-        // Passages from before the turns quoted whole that match the
-        // question go along, labelled, as the WebView's evidence does.
-        let history = store
-            .load_recent_turn_preview_messages(session, crate::aside::HISTORY_TURNS)
-            .await?;
-        let before = history.len().saturating_sub(messages.len());
-        let sources = crate::aside::sources(&wanted, &history[..before]);
+        if answer.no_evidence {
+            return Ok(answer);
+        }
         let request = crate::aside::request(
-            &messages,
-            snapshot.as_deref(),
-            intent.map(|intent| intent.scope),
-            &sources,
+            session,
+            snapshot_version,
+            &intent,
+            &answer.evidence,
             earlier,
             question,
         );
@@ -7403,12 +7951,10 @@ impl Server {
             )
             .await;
             handle.shutdown(std::time::Duration::from_secs(2)).await;
-            return Ok(AsideAnswer {
-                text: result
-                    .context("The ACP agent did not answer within two minutes")?
-                    .map_err(anyhow::Error::msg)?,
-                sources,
-            });
+            answer.answer = result
+                .context("The ACP agent did not answer within two minutes")?
+                .map_err(anyhow::Error::msg)?;
+            return Ok(answer);
         }
         match crate::aside::ask(
             provider.context("Configure a model in Settings")?.as_ref(),
@@ -7416,7 +7962,10 @@ impl Server {
         )
         .await
         {
-            Ok(text) => Ok(AsideAnswer { text, sources }),
+            Ok(text) => {
+                answer.answer = text;
+                Ok(answer)
+            }
             Err(error) => bail!(
                 "{}",
                 crate::network::explain(store, &format!("{error:#}")).await
@@ -7433,9 +7982,56 @@ impl Server {
         let messages = self.0.store.load_messages(session).await?;
         let mut view = crate::model_view::fold(&messages);
         view.epoch = self.0.store.frame_head_epoch(session).await?;
-        // And what the latest request was made of, tools included, while
-        // this host has it.
-        view.sent = self.session(session).live.lock().unwrap().context.clone();
+        view.acp = crate::acp_turn::chosen(&self.0.store, session)
+            .await?
+            .is_some();
+        if view.acp {
+            return Ok(view);
+        }
+        let options = self.stored_options(session).await?;
+        view.context_window = self
+            .0
+            .model
+            .read()
+            .unwrap()
+            .pick(&options.model)
+            .map(|model| model.max_context)
+            .unwrap_or(0);
+        let head_seq = self.0.store.max_message_seq(session).await?;
+        view.epochs = self
+            .0
+            .store
+            .context_epochs(session)
+            .await?
+            .into_iter()
+            .map(|record| wisp_dto::ContextEpochDto {
+                epoch: u64::try_from(record.epoch).unwrap_or(0),
+                parent_epoch: u64::try_from(record.parent_epoch).unwrap_or(0),
+                strategy: record.strategy,
+                kind: record.kind,
+                before_tokens: u64::try_from(record.before_tokens).unwrap_or(0),
+                after_tokens: u64::try_from(record.after_tokens).unwrap_or(0),
+                initial_head_seq: record.initial_head_seq,
+                first_kept_seq: record.first_kept_seq,
+                checkpoint_seq: record.checkpoint_seq,
+                ui_event_seq: record.ui_event_seq,
+                has_new_turns: record.epoch == view.epoch && head_seq > record.initial_head_seq,
+            })
+            .collect();
+        // Live details take precedence. On restart restore the saved counts
+        // only while they still describe this exact working set and epoch.
+        let (sent, running) = {
+            let live = self.session(session);
+            let state = live.live.lock().unwrap();
+            (state.context.clone(), state.running)
+        };
+        view.sent = sent;
+        if view.sent.is_none() && !running {
+            view.sent =
+                crate::model_view::restore_request(&self.0.store, session, &messages, view.epoch)
+                    .await?
+                    .map(|(sent, _)| sent);
+        }
         Ok(view)
     }
 
@@ -7490,6 +8086,7 @@ impl Server {
         session: &str,
         numbered: Vec<(i64, wisp_llm::Message)>,
     ) -> Result<Review> {
+        let _review = self.track_desktop_work().await?;
         let through = numbered.last().map_or(0, |(seq, _)| *seq);
         let messages: Vec<_> = numbered.into_iter().map(|(_, message)| message).collect();
         ensure!(
@@ -7500,9 +8097,31 @@ impl Server {
         let options = self.stored_options(session).await?;
         let own = self.0.model.read().unwrap().pick(&options.model)?.provider;
         let provider = self.reviewer(own).await;
+        let generation = {
+            let session = self.session(session);
+            let mut live = session.live.lock().unwrap();
+            ensure!(
+                !live.running,
+                "Wait for the turn to end before you ask for a review"
+            );
+            live.review_transitions
+                .push(through, wisp_dto::ReviewTransitionPhase::Reviewing, None);
+            live.generation
+        };
         match crate::review::ask(provider.as_ref(), &messages).await {
             Ok(review) => {
                 self.keep_review(session, through, &review).await;
+                if review.findings.is_empty() {
+                    let session = self.session(session);
+                    let mut live = session.live.lock().unwrap();
+                    if live.generation == generation {
+                        live.review_transitions.push(
+                            through,
+                            wisp_dto::ReviewTransitionPhase::Passed,
+                            None,
+                        );
+                    }
+                }
                 Ok(review)
             }
             Err(error) => bail!(
@@ -7582,6 +8201,12 @@ impl Server {
             .set_setting(MAX_ITERATIONS, &defaults.max_iterations.to_string())
             .await?;
         store
+            .set_setting(
+                crate::compact::IDLE_HOURS,
+                &defaults.semantic_compact_idle_hours.to_string(),
+            )
+            .await?;
+        store
             .set_setting(AUTO_CONTINUE, &defaults.auto_continue.to_string())
             .await?;
         store
@@ -7618,6 +8243,15 @@ impl Server {
 
     /// Starts an empty conversation the way the desktop's defaults say.
     pub async fn create_conversation(&self, project: &str) -> Result<String> {
+        self.create_conversation_with_permissions(project, true)
+            .await
+    }
+
+    pub(crate) async fn create_conversation_with_permissions(
+        &self,
+        project: &str,
+        use_default: bool,
+    ) -> Result<String> {
         let _admission = self.0.admission.read().await;
         self.known_project(project).await?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -7628,8 +8262,8 @@ impl Server {
         store
             .rename_session(&id, project, "New conversation")
             .await?;
-        if self.turn_defaults().await?.full_access {
-            store.set_setting(&full_access_key(&id), "1").await?;
+        if use_default && self.turn_defaults().await?.full_access {
+            self.session(&id).set_session_permission(true);
         }
         Ok(id)
     }
@@ -7662,7 +8296,7 @@ impl Server {
     }
 }
 
-/// A conversation had in Codex CLI or Claude Code on this computer.
+/// A conversation had in Codex CLI or Claude Code at the selected location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalConversation {
     /// "Codex" or "Claude Code".
@@ -7824,6 +8458,64 @@ pub enum SnapshotBody {
     Text(String),
 }
 
+fn journey_thumbnail_content(path: String, body: SnapshotBody) -> Result<wisp_dto::FileContent> {
+    use base64::Engine;
+    use std::io::Cursor;
+    let mut content = wisp_dto::FileContent {
+        path,
+        mime: "text/plain".into(),
+        text: None,
+        base64: None,
+        truncated: false,
+        total_bytes: None,
+    };
+    match body {
+        SnapshotBody::Text(text) => {
+            content.total_bytes = Some(text.len() as u64);
+            let prefix: String = text.chars().take(2048).collect();
+            content.truncated = prefix.len() < text.len();
+            content.text = Some(prefix);
+        }
+        SnapshotBody::Media { mime, bytes } => {
+            anyhow::ensure!(
+                mime.starts_with("image/"),
+                "No small preview for this file type"
+            );
+            content.total_bytes = Some(bytes.len() as u64);
+            let (bytes, mime) = if mime == "image/svg+xml" {
+                // GPUI's SVG image decoder is inert; no HTML or scripts run.
+                anyhow::ensure!(
+                    bytes.len() <= 1024 * 1024,
+                    "SVG is too large for a small preview"
+                );
+                (bytes, mime)
+            } else {
+                let mut reader =
+                    image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(16_384);
+                limits.max_image_height = Some(16_384);
+                limits.max_alloc = Some(128 * 1024 * 1024);
+                reader.limits(limits);
+                let image = reader.decode()?;
+                let image = if image.width() > 384 || image.height() > 384 {
+                    image.thumbnail(384, 384)
+                } else {
+                    image
+                };
+                let mut encoded = Cursor::new(Vec::new());
+                image
+                    .to_rgba8()
+                    .write_to(&mut encoded, image::ImageFormat::Png)?;
+                (encoded.into_inner(), "image/png".into())
+            };
+            content.mime = mime;
+            content.base64 = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+        }
+    }
+    Ok(content)
+}
+
 /// One kept version of an artifact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactVersionRow {
@@ -7853,8 +8545,8 @@ pub struct SubscriptionRow {
 /// Choices that belong to one conversation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConversationOptions {
-    /// Run tools that change things without asking first. Dangerous shell
-    /// commands still ask.
+    /// Read-only live permission snapshot, covering dangerous commands too.
+    /// Option updates cannot change it; use `set_session_permission`.
     pub full_access: bool,
     /// One of [`EFFORTS`].
     pub reasoning_effort: String,
@@ -7932,6 +8624,8 @@ fn runs_on(choice: &wisp_runs::ssh_hosts::SessionDefaultExecutionContext) -> Str
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConversationStatus {
     pub options: ConversationOptions,
+    /// Present for a writable conversation or watched child in this project.
+    pub session_permission: Option<wisp_dto::native_conversations::SessionPermission>,
     /// The running or latest turn since the app started; `None` before one.
     pub usage: Option<TokenUsage>,
     /// Tools allowed for the rest of this conversation, sorted.
@@ -8032,6 +8726,38 @@ impl From<wisp_runtime::RuntimeInfo> for RuntimeRow {
     }
 }
 
+impl TryFrom<&wisp_dto::RuntimeInfo> for RuntimeRow {
+    type Error = &'static str;
+
+    fn try_from(info: &wisp_dto::RuntimeInfo) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: info.runtime_id.clone(),
+            context: info.key.context_id.clone(),
+            language: match info.key.language.as_str() {
+                "python" => RuntimeLanguage::Python,
+                "r" => RuntimeLanguage::R,
+                _ => return Err("Unknown interpreter language"),
+            },
+            state: match info.status.as_str() {
+                "starting" => RuntimeState::Starting,
+                "ready" => RuntimeState::Ready,
+                "busy" => RuntimeState::Busy,
+                "stopping" => RuntimeState::Stopping,
+                "dead" => RuntimeState::Stopped,
+                _ => return Err("Unknown interpreter state"),
+            },
+            interpreter: info.interpreter.clone(),
+            version: info.version.clone(),
+            memory_bytes: info.resident_memory_bytes,
+            last_error: info.last_error.clone(),
+            process_id: info.process_id,
+            generation: info.generation,
+            started_at_ms: info.started_at_ms,
+            last_activity_at_ms: info.last_activity_at_ms,
+        })
+    }
+}
+
 /// An SSH host as Settings shows and edits it. Signing in is by key (or
 /// whatever the user's SSH config and agent provide) or by a password kept
 /// in the OS keyring, never in the database.
@@ -8124,7 +8850,7 @@ pub struct ToolPath {
     pub label: &'static str,
     /// The path saved for it; empty when it is looked for on the search path.
     pub saved: String,
-    /// Where it is on the search path, if it is.
+    /// Automatic discovery, including common user and managed installs.
     pub found: Option<String>,
 }
 
@@ -8244,6 +8970,7 @@ pub use crate::mcp::{McpServer, McpTransport};
 /// An MCP server as Settings lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServerRow {
+    pub oauth_ready: bool,
     pub server: McpServer,
     /// A token is saved for it. The token itself is never handed back.
     pub has_token: bool,
@@ -8258,6 +8985,8 @@ pub struct McpServerRow {
 /// What Settings sends to add or change a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServerInput {
+    /// `None` keeps the saved authentication mode; new servers default to bearer.
+    pub oauth: Option<bool>,
     /// The server to change; `None` adds one.
     pub id: Option<String>,
     pub name: String,
@@ -8879,6 +9608,8 @@ pub struct TurnDefaults {
     pub auto_compact: bool,
     /// How full the context is, in percent, when older turns are summarised.
     pub auto_compact_percent: u8,
+    /// Offer semantic compaction on reopening after this many idle hours; 0 disables it.
+    pub semantic_compact_idle_hours: u64,
     /// The lowest and highest percent that can be chosen.
     pub compact_range: (u8, u8),
     /// Carry on by itself when an answer is cut at the model's output
@@ -9143,6 +9874,72 @@ pub fn removable(project: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journey_thumbnails_bound_unicode_text_and_raster_dimensions() {
+        use base64::Engine;
+        use std::io::Cursor;
+        let text = "测试🌿".repeat(1200);
+        let preview =
+            journey_thumbnail_content("v1".into(), SnapshotBody::Text(text.clone())).unwrap();
+        assert!(preview.truncated);
+        assert_eq!(preview.text.unwrap().chars().count(), 2048);
+        assert_eq!(preview.total_bytes, Some(text.len() as u64));
+        for (width, height, expected) in [(1024, 512, (384, 192)), (8, 6, (8, 6))] {
+            let mut bytes = Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(width, height, image::Rgba([50, 100, 200, 255]))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            let preview = journey_thumbnail_content(
+                "v2".into(),
+                SnapshotBody::Media {
+                    mime: "image/png".into(),
+                    bytes: bytes.into_inner(),
+                },
+            )
+            .unwrap();
+            assert_eq!(preview.mime, "image/png");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(preview.base64.unwrap())
+                .unwrap();
+            let picture = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((picture.width(), picture.height()), expected);
+        }
+        for mime in ["image/png", "application/pdf"] {
+            assert!(journey_thumbnail_content(
+                "bad".into(),
+                SnapshotBody::Media {
+                    mime: mime.into(),
+                    bytes: b"not an image".to_vec(),
+                }
+            )
+            .is_err());
+        }
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>";
+        let preview = journey_thumbnail_content(
+            "svg".into(),
+            SnapshotBody::Media {
+                mime: "image/svg+xml".into(),
+                bytes: svg.to_vec(),
+            },
+        )
+        .unwrap();
+        assert_eq!(preview.mime, "image/svg+xml");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(preview.base64.unwrap())
+                .unwrap(),
+            svg
+        );
+        assert!(journey_thumbnail_content(
+            "huge".into(),
+            SnapshotBody::Media {
+                mime: "image/svg+xml".into(),
+                bytes: vec![0; 1024 * 1024 + 1],
+            }
+        )
+        .is_err());
+    }
 
     fn fields(model: &str) -> ModelFields {
         ModelFields {

@@ -1,4 +1,4 @@
-//! Import local Codex and Claude histories or a reviewed Wisp conversation archive.
+//! Import Codex / Claude histories from execution contexts, or a Wisp archive.
 use std::collections::HashMap;
 
 use crate::i18n::{fill, tr};
@@ -7,7 +7,9 @@ use gpui_component::{
     ActiveTheme, Disableable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
 };
-use wisp_dto::native_session_import::{ArchivePreview, ImportRequest, ImportResult};
+use wisp_dto::native_session_import::{
+    ArchivePreview, ExternalSource, ImportRequest, ImportResult,
+};
 use wisp_server::desktop::{ExternalConversation, ImportOutcome};
 
 use super::{
@@ -21,6 +23,9 @@ use crate::{backend::receive, layers::Layer, present::Tone};
 #[derive(Default)]
 pub(super) struct Imports {
     generation: uuid::Uuid,
+    context_id: String,
+    sources: Vec<ExternalSource>,
+    scan: u64,
     archive: Option<ArchivePreview>,
     receipt: Option<ImportResult>,
     /// What was found; `None` while looking.
@@ -30,6 +35,12 @@ pub(super) struct Imports {
     pub busy: Option<String>,
     /// What was done this time, by file: the conversation and how.
     pub done: HashMap<String, (String, ImportOutcome)>,
+}
+
+impl Imports {
+    fn accepts_scan(&self, context: &str, scan: u64) -> bool {
+        self.context_id == context && self.scan == scan
+    }
 }
 
 impl Workspace {
@@ -48,13 +59,61 @@ impl Workspace {
         let generation = uuid::Uuid::new_v4();
         self.imports = Imports {
             generation,
+            context_id: "local".into(),
+            sources: vec![ExternalSource {
+                id: "local".into(),
+                label: tr("This computer").into(),
+                kind: "local".into(),
+            }],
             ..Default::default()
         };
-        let reply = self.backend.external_conversations(project.clone());
+        let reply = self.backend.external_history_sources(project.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
                 if !this.imports_open(&project, generation) {
+                    return;
+                }
+                match result {
+                    Ok(sources) => this.imports.sources = sources,
+                    Err(error) => this.imports.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        self.scan_external_history("local".into(), window, cx);
+        cx.notify();
+    }
+
+    fn scan_external_history(
+        &mut self,
+        context: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.state.project.clone() else {
+            return;
+        };
+        if self.imports.busy.is_some() {
+            return;
+        }
+        self.imports.context_id = context.clone();
+        self.imports.scan = self.imports.scan.wrapping_add(1);
+        self.imports.found = None;
+        self.imports.error = None;
+        self.imports.done.clear();
+        let scan = self.imports.scan;
+        let generation = self.imports.generation;
+        let reply = self
+            .backend
+            .external_conversations(project.clone(), context.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.imports_open(&project, generation)
+                    || !this.imports.accepts_scan(&context, scan)
+                {
                     return;
                 }
                 match result {
@@ -81,9 +140,11 @@ impl Workspace {
         self.imports.busy = Some(path.clone());
         self.imports.error = None;
         let generation = self.imports.generation;
-        let reply = self
-            .backend
-            .import_external_conversation(project.clone(), path.clone());
+        let reply = self.backend.import_external_conversation(
+            project.clone(),
+            self.imports.context_id.clone(),
+            path.clone(),
+        );
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -289,8 +350,36 @@ impl Workspace {
             }
         }
         card = card.child(div().text_sm().text_color(muted).child(tr(
-                "Conversations kept on this computer under ~/.codex/sessions and ~/.claude/projects. One goes into this project in a group named after the tool; importing it again brings in only what was added since.",
-            )));
+            "Choose where Codex or Claude Code keeps its conversations. Imported history stays in this project; importing again adds new messages when the histories still match.",
+        )));
+        let mut sources = div().h_flex().flex_wrap().gap_2();
+        for (index, source) in self.imports.sources.iter().enumerate() {
+            let id = source.id.clone();
+            let label = if id == "local" {
+                tr("This computer").to_owned()
+            } else {
+                format!("{} · {}", source.label, source.kind.to_uppercase())
+            };
+            sources = sources.child(
+                Button::new(("history-source", index))
+                    .label(label)
+                    .small()
+                    .when(id == self.imports.context_id, |button| button.primary())
+                    .disabled(self.imports.busy.is_some())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.scan_external_history(id.clone(), window, cx)
+                    })),
+            );
+        }
+        card = card.child(sources).child(
+            Button::new("history-refresh")
+                .label(tr("Refresh"))
+                .small()
+                .disabled(self.imports.busy.is_some() || self.imports.found.is_none())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.scan_external_history(this.imports.context_id.clone(), window, cx)
+                })),
+        );
         if let Some(error) = &self.imports.error {
             card = card.child(error_banner(error, cx));
         }
@@ -298,9 +387,9 @@ impl Workspace {
             None => {
                 card = card.child(div().text_sm().text_color(muted).child(tr("Looking…")));
             }
-            Some(found) if found.is_empty() => {
+            Some(found) if found.is_empty() && self.imports.error.is_none() => {
                 card = card.child(div().text_sm().text_color(muted).child(tr(
-                    "No Codex or Claude Code conversations were found on this computer.",
+                    "No Codex or Claude Code conversations were found in this location.",
                 )));
             }
             Some(found) => {
@@ -376,5 +465,27 @@ impl Workspace {
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.close_imports(cx))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Imports;
+
+    #[test]
+    fn changing_history_source_or_refreshing_discards_stale_scans() {
+        let mut imports = Imports {
+            context_id: "ssh:lab".into(),
+            scan: 1,
+            ..Default::default()
+        };
+        assert!(imports.accepts_scan("ssh:lab", 1));
+        imports.context_id = "wsl:Ubuntu".into();
+        imports.scan += 1;
+        assert!(!imports.accepts_scan("ssh:lab", 1));
+        assert!(!imports.accepts_scan("wsl:Ubuntu", 1));
+        assert!(imports.accepts_scan("wsl:Ubuntu", 2));
+        imports.scan += 1;
+        assert!(!imports.accepts_scan("wsl:Ubuntu", 2));
     }
 }

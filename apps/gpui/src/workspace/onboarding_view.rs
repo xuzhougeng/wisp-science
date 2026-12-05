@@ -96,6 +96,7 @@ impl Workspace {
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                             this.onboarding_step += 1;
                             this.load_model_settings(false, window, cx);
+                            this.load_local_tools(window, cx);
                         }
                         Err(error) => this.onboarding_error = Some(error),
                     }
@@ -108,6 +109,9 @@ impl Workspace {
         }
         self.onboarding_error = None;
         self.onboarding_step = step + 1;
+        if self.onboarding_step + 1 == onboarding::STEPS {
+            self.load_local_tools(window, cx);
+        }
         if self.onboarding_step == onboarding::MODEL && self.onboarding_model_settable() {
             self.onboarding_key
                 .update(cx, |input, cx| input.focus(window, cx));
@@ -182,10 +186,36 @@ impl Workspace {
                     ),
                 ),
             _ => {
-                let mut tools = div().v_flex().gap_2().child(text(tr(
-                    "Wisp can install Python (with uv), R and Node.js into its own folder, \
+                let mut tools = div()
+                    .v_flex()
+                    .gap_2()
+                    .child(text(tr(
+                        "Wisp can install Python (with uv), R and Node.js into its own folder, \
                      without administrator rights. Python is enough to start.",
-                )));
+                    )))
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_1().text_sm().child(self.tool_discovery.line()))
+                            .child(
+                                Button::new("onboarding-recheck-tools")
+                                    .label(tr("Recheck"))
+                                    .small()
+                                    .disabled(
+                                        self.tool_discovery.loading
+                                            || self.toolchain_watch.starting
+                                            || self
+                                                .toolchain
+                                                .as_ref()
+                                                .is_some_and(toolchain::running),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.load_local_tools(window, cx)
+                                    })),
+                            ),
+                    );
                 match &self.toolchain {
                     Some(status) if toolchain::running(status) => {
                         tools =
@@ -197,15 +227,17 @@ impl Workspace {
                         if let Some((said, _)) = toolchain::outcome(status) {
                             tools = tools.child(div().text_xs().text_color(muted).child(said));
                         }
-                        if !status.installed.iter().any(|tool| tool == "python") {
+                        if self.tool_discovery.missing("python") {
                             tools = tools.child(
                                 div().h_flex().child(
                                     Button::new("onboarding-install-python")
                                         .icon(glyph("download"))
                                         .label(tr("Install Python (with uv)"))
                                         .small()
+                                        .disabled(self.toolchain_watch.starting)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toolchain_choice = vec!["python"];
+                                            this.toolchain_choice_touched = true;
                                             this.install_toolchain(window, cx);
                                         })),
                                 ),

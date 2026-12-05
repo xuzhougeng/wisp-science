@@ -14,8 +14,17 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{json, Value};
 use wisp_store::Store;
 
+pub mod chat;
 pub mod extension;
 pub mod launch;
+pub mod side_panel;
+pub mod workspace;
+
+/// Fallback for extensions that report a relative staging path. A browser's
+/// custom download directory is taken from its absolute download response.
+pub fn download_directory() -> Option<PathBuf> {
+    dirs::download_dir()
+}
 
 /// The Wisp extension's stable id, from the key in its manifest.
 pub const EXTENSION_ID: &str = "gnkjgagleagkgdlkkcianolobfdoocnp";
@@ -205,7 +214,10 @@ pub fn extension_version_outdated(current: &str, bundled: Option<&str>) -> bool 
 
 /// Whether a connected extension has to be updated: it speaks an older
 /// protocol, reports no capabilities (a build before they were reported) or
-/// is older than the bundled copy.
+/// is older than the bundled copy, or advertises chat control without the
+/// page guard used by the native chat tools, or side-panel chat without retry
+/// replacement and disconnection updates. This also refreshes copies with the
+/// same package version but the older capability set.
 pub fn extension_requires_update(
     protocol: i64,
     capabilities: &[String],
@@ -214,6 +226,12 @@ pub fn extension_requires_update(
 ) -> bool {
     protocol < REQUIRED_PROTOCOL
         || capabilities.is_empty()
+        || (capabilities
+            .iter()
+            .any(|c| matches!(c.as_str(), "chat_turn" | "chatgpt_turn"))
+            && !capabilities.iter().any(|c| c == "chat_page_guard"))
+        || (capabilities.iter().any(|c| c == "side_panel")
+            && !capabilities.iter().any(|c| c == "side_panel_updates"))
         || extension_version_outdated(version, bundled_version)
 }
 
@@ -331,5 +349,23 @@ mod tests {
         // Versions that cannot be ordered count when they differ.
         assert!(extension_requires_update(2, &caps, "dev", Some("0.5.0")));
         assert!(!valid_version("01.2.3") && !valid_version("1.2") && valid_version("0.5.0"));
+    }
+
+    #[test]
+    fn chat_control_without_a_page_guard_requires_reload_even_at_the_same_version() {
+        for chat in ["chat_turn", "chatgpt_turn"] {
+            let mut caps = vec!["tab_scope".into(), chat.into()];
+            assert!(extension_requires_update(2, &caps, "0.5.1", Some("0.5.1")));
+            caps.push("chat_page_guard".into());
+            assert!(!extension_requires_update(2, &caps, "0.5.1", Some("0.5.1")));
+        }
+    }
+
+    #[test]
+    fn side_panel_without_stream_updates_requires_reload_even_at_the_same_version() {
+        let mut caps = vec!["tab_scope".into(), "side_panel".into()];
+        assert!(extension_requires_update(2, &caps, "0.5.1", Some("0.5.1")));
+        caps.push("side_panel_updates".into());
+        assert!(!extension_requires_update(2, &caps, "0.5.1", Some("0.5.1")));
     }
 }

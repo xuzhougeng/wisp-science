@@ -8,6 +8,8 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+mod native;
+
 const LATEST: &str = "https://api.github.com/repos/xuzhougeng/wisp-science/releases/latest";
 const RELEASES: &str = "https://github.com/xuzhougeng/wisp-science/releases";
 /// As much of the release notes as is passed on.

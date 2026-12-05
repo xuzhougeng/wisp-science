@@ -40,6 +40,8 @@ pub(crate) fn init(cx: &mut App) {
 #[derive(IntoElement, Clone)]
 struct TextViewElement {
     excerpt_marks: super::ExcerptMarks,
+    excerpt_locator: Option<super::excerpts::ExcerptLocator>,
+    raw: SharedString,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
     link_handler: LinkHandler,
@@ -52,6 +54,15 @@ impl RenderOnce for TextViewElement {
                 .size_full()
                 .map(|this| match &mut state.parsed_result {
                     Some(Ok(content)) => {
+                        // A streaming update may still be parsing. Never
+                        // report coordinates from the previous document.
+                        let locator = (content.source == self.raw)
+                            .then_some(self.excerpt_locator)
+                            .flatten();
+                        if content.node_cx.excerpt_locator != locator {
+                            content.root_node.locate_excerpt(locator.as_ref());
+                            content.node_cx.excerpt_locator = locator;
+                        }
                         if !content.node_cx.excerpt_marks.same(&self.excerpt_marks) {
                             content.root_node.mark_excerpts(&self.excerpt_marks);
                             content.node_cx.excerpt_marks = self.excerpt_marks;
@@ -82,6 +93,7 @@ pub(crate) type CodeBlockActionsFn =
 
 type LinkCallback = dyn Fn(&str, &mut Window, &mut App) + Send + Sync;
 type SelectionCallback = dyn Fn(&str, &mut Window, &mut App);
+type ExcerptCallback = dyn Fn(Option<Point<Pixels>>, &mut Window, &mut App);
 #[derive(Clone, Default)]
 pub(super) struct LinkHandler(Option<Arc<LinkCallback>>);
 
@@ -113,6 +125,8 @@ impl LinkHandler {
 #[derive(Clone)]
 pub struct TextView {
     excerpt_marks: super::ExcerptMarks,
+    excerpt_locator: Option<super::excerpts::ExcerptLocator>,
+    excerpt_callback: Option<std::rc::Rc<ExcerptCallback>>,
     id: ElementId,
     init_state: Option<InitState>,
     raw: SharedString,
@@ -127,6 +141,7 @@ pub struct TextView {
 
 #[derive(PartialEq)]
 pub(crate) struct ParsedContent {
+    source: SharedString,
     pub(crate) root_node: node::Node,
     pub(crate) node_cx: node::NodeContext,
 }
@@ -453,6 +468,8 @@ impl TextView {
             init_state: Some(init_state),
             raw: markdown.clone(),
             excerpt_marks: Default::default(),
+            excerpt_locator: None,
+            excerpt_callback: None,
             style: StyleRefinement::default(),
             state,
             selectable: false,
@@ -489,6 +506,8 @@ impl TextView {
             state,
             raw: html,
             excerpt_marks: Default::default(),
+            excerpt_locator: None,
+            excerpt_callback: None,
             selectable: false,
             scrollable: false,
             code_block_actions: None,
@@ -551,6 +570,20 @@ impl TextView {
     /// Mark saved passages on the rendered text across links, formatting and blocks.
     pub fn excerpt_marks(mut self, marks: super::ExcerptMarks) -> Self {
         self.excerpt_marks = marks;
+        self
+    }
+
+    /// Locate the first occurrence in rendered text, including across blocks.
+    /// Reports its first character in window coordinates after layout; `None`
+    /// means it cannot be located. The host should stop requesting once handled
+    /// and defer any scroll/state mutation until the frame has finished.
+    pub fn locate_excerpt(
+        mut self,
+        passage: impl Into<SharedString>,
+        callback: impl Fn(Option<Point<Pixels>>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.excerpt_locator = Some(super::excerpts::ExcerptLocator::new(passage.into()));
+        self.excerpt_callback = Some(std::rc::Rc::new(callback));
         self
     }
 
@@ -711,6 +744,8 @@ impl Element for TextView {
             })
             .child(TextViewElement {
                 excerpt_marks: self.excerpt_marks.clone(),
+                excerpt_locator: self.excerpt_locator.clone(),
+                raw: self.raw.clone(),
                 link_handler: self.link_handler.clone(),
                 list_state: if self.scrollable {
                     Some(list_state.clone())
@@ -762,6 +797,17 @@ impl Element for TextView {
             .push(self.state.clone());
         request_layout.paint(window, cx);
         GlobalState::global_mut(cx).text_view_state_stack.pop();
+
+        if let (Some(locator), Some(callback)) = (&self.excerpt_locator, &self.excerpt_callback) {
+            let ready = match &self.state.read(cx).parsed_result {
+                Some(Ok(content)) => content.source == self.raw,
+                Some(Err(_)) => true,
+                None => false,
+            };
+            if ready {
+                callback(locator.position(), window, cx);
+            }
+        }
 
         if self.selectable {
             let is_selecting = self.state.read(cx).is_selecting;
@@ -848,7 +894,7 @@ impl Element for TextView {
 
 fn parse_content(
     type_: TextViewType,
-    text: &str,
+    text: &SharedString,
     style: TextViewStyle,
     highlight_theme: &HighlightTheme,
     code_block_actions: &Option<Arc<CodeBlockActionsFn>>,
@@ -865,7 +911,11 @@ fn parse_content(
         }
         TextViewType::Html => super::format::html::parse(text, &mut node_cx),
     };
-    res.map(move |root_node| ParsedContent { root_node, node_cx })
+    res.map(move |root_node| ParsedContent {
+        source: text.clone(),
+        root_node,
+        node_cx,
+    })
 }
 
 fn selection_bounds(
@@ -896,6 +946,215 @@ fn selection_bounds(
 mod tests {
     use super::*;
     use gpui::{Bounds, point, px, size};
+
+    #[gpui::test]
+    fn native_math_excerpt_positions_follow_wraps_display_blocks_and_hard_breaks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        struct MathView {
+            source: SharedString,
+            target: SharedString,
+            width: f32,
+            reported: Rc<RefCell<Option<Option<Point<Pixels>>>>>,
+        }
+        impl gpui::Render for MathView {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let reported = self.reported.clone();
+                div().w(px(self.width)).child(
+                    TextView::markdown("math-locate", self.source.clone(), window, cx)
+                        .locate_excerpt(self.target.clone(), move |position, _, _| {
+                            *reported.borrow_mut() = Some(position);
+                        }),
+                )
+            }
+        }
+        cx.update(|cx| crate::init(cx));
+        let cx = cx.add_empty_window();
+        let result = Rc::new(RefCell::new(None));
+        let mut locate = |source: &str, target: &str, width| {
+            *result.borrow_mut() = None;
+            let reported = result.clone();
+            cx.draw(
+                point(px(20.), px(40.)),
+                size(px(width), px(100.)),
+                |_, cx| {
+                    gpui::AnyView::from(cx.new(|_| MathView {
+                        source: source.to_owned().into(),
+                        target: target.to_owned().into(),
+                        width,
+                        reported,
+                    }))
+                    .into_any_element()
+                },
+            );
+            result
+                .borrow()
+                .expect("layout callback")
+                .expect("located formula/text")
+        };
+        let source = r"before $\dfrac{a}{b}$ **after** and more text";
+        let wide = locate(source, "after", 500.);
+        let narrow = locate(source, "after", 90.);
+        assert!(
+            narrow.y > wide.y,
+            "native formula participates in paragraph wrapping"
+        );
+        let formula = locate(source, r"\dfrac{a}{b}", 500.);
+        assert!(formula.x > px(20.) && formula.x < wide.x);
+        let tall = locate(
+            r"before $\dfrac{\dfrac{a}{b}}{\dfrac{c}{d}}$ after",
+            "after",
+            500.,
+        );
+        assert!(
+            tall.y > wide.y,
+            "a taller formula moves adjacent text to its shared baseline"
+        );
+        let block = r"before $$\dfrac{a}{b}$$ after";
+        let display = locate(block, r"\dfrac{a}{b}", 500.);
+        assert!(display.x > px(100.), "display formula is centered");
+        assert!(locate(block, "after", 500.).y > display.y);
+        let soft = locate("before $x$\nafter", "after", 500.);
+        let hard = locate("before $x$  \nafter", "after", 500.);
+        assert!(hard.y > soft.y, "explicit line breaks remain hard breaks");
+        let table = locate("| value |\n|---|\n| $x^2$ tail |", "tail", 300.);
+        assert!(table.y > px(40.));
+    }
+
+    #[gpui::test]
+    fn excerpt_coordinates_use_the_wrapped_layout_even_below_the_viewport(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        struct PassageView {
+            source: SharedString,
+            width: f32,
+            reported: Rc<RefCell<Option<Option<Point<Pixels>>>>>,
+        }
+        impl gpui::Render for PassageView {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let reported = self.reported.clone();
+                div().w(px(self.width)).child(
+                    TextView::markdown("locate-test", self.source.clone(), window, cx)
+                        .locate_excerpt("Target result", move |position, _, _| {
+                            *reported.borrow_mut() = Some(position)
+                        }),
+                )
+            }
+        }
+        cx.update(|cx| crate::init(cx));
+        let cx = cx.add_empty_window();
+        let result = Rc::new(RefCell::new(None));
+        let source: SharedString = format!(
+            "{}\n\n**Target** [result](https://example.org)",
+            "a paragraph with many words to wrap ".repeat(100)
+        )
+        .into();
+        let mut positions = Vec::new();
+        for width in [600., 180.] {
+            *result.borrow_mut() = None;
+            let reported = result.clone();
+            cx.draw(
+                point(px(20.), px(40.)),
+                size(px(width), px(100.)),
+                |_, cx| {
+                    gpui::AnyView::from(cx.new(|_| PassageView {
+                        source: source.clone(),
+                        width,
+                        reported,
+                    }))
+                    .into_any_element()
+                },
+            );
+            let position = result
+                .borrow()
+                .expect("callback after layout")
+                .expect("located passage");
+            assert!(
+                position.y > px(140.),
+                "target must be measured below the 100px viewport"
+            );
+            positions.push(position);
+        }
+        assert!(
+            positions[1].y > positions[0].y,
+            "narrower wrapping moves the actual line down"
+        );
+    }
+
+    #[gpui::test]
+    fn native_math_selection_copies_tex_with_adjacent_prose_and_hard_breaks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        struct SelectView {
+            width: f32,
+            state: Rc<RefCell<Option<Entity<TextViewState>>>>,
+        }
+        impl gpui::Render for SelectView {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let text = TextView::markdown(
+                    "math-copy",
+                    "**before** $\\dfrac{a}{b}$ after  \nnext",
+                    window,
+                    cx,
+                )
+                .selectable(true);
+                *self.state.borrow_mut() = Some(text.state.clone());
+                div().w(px(self.width)).child(text)
+            }
+        }
+        cx.update(|cx| crate::init(cx));
+        let cx = cx.add_empty_window();
+        for width in [500., 90.] {
+            let recorded = Rc::new(RefCell::new(None));
+            let view = cx.update(|_, cx| {
+                cx.new(|_| SelectView {
+                    width,
+                    state: recorded.clone(),
+                })
+            });
+            let draw = |cx: &mut gpui::VisualTestContext| {
+                cx.draw(
+                    point(px(20.), px(40.)),
+                    size(px(width), px(400.)),
+                    |_, _| gpui::AnyView::from(view.clone()).into_any_element(),
+                );
+            };
+            draw(cx);
+            let state = recorded.borrow().as_ref().unwrap().clone();
+            cx.update(|_, cx| {
+                state.update(cx, |state, _| {
+                    state.selection_positions = (
+                        Some(point(px(-1.), px(-1.))),
+                        Some(point(
+                            state.bounds.size.width + px(1.),
+                            state.bounds.size.height + px(1.),
+                        )),
+                    );
+                })
+            });
+            draw(cx);
+            let selected = cx.update(|_, cx| state.read(cx).selection_text().unwrap());
+            assert_eq!(
+                selected.trim_end_matches('\n'),
+                "before \\dfrac{a}{b} after\nnext"
+            );
+        }
+    }
 
     #[test]
     fn test_text_view_state_selection_bounds() {

@@ -101,8 +101,9 @@ impl Server {
     ) -> Option<wisp_dto::native_conversations::ExplorationState> {
         let rows = self.explorations(project).await.ok()?;
         let state = wisp_dto::native_conversations::ExplorationState::for_session(&rows, session);
-        (state.summary.is_some() || state.candidate_count > 0 || state.source_frozen)
-            .then_some(state)
+        // Other conversations also need the round's source: native ones
+        // cannot start another round, and ACP ones cannot enforce its lock.
+        (state.summary.is_some() || state.round_source_frame_id.is_some()).then_some(state)
     }
 
     /// Starts an exploration from the answer to `turn` (the latest when
@@ -206,29 +207,19 @@ impl Server {
             .create_exploration(&checkpoint.id, name)
             .await
             .map_err(|error| anyhow!(error))?;
-        // The conversation's own choices come along: its model, full access.
-        for key in [
-            crate::desktop::model_choice_key,
-            crate::desktop::full_access_key,
-        ] {
-            if let Some(value) = store.get_setting(&key(source)).await? {
-                store
-                    .set_setting(&key(&exploration.frame_id), &value)
-                    .await?;
-            }
+        // Model selection is durable; permissions are an independent live copy.
+        if let Some(value) = store
+            .get_setting(&crate::desktop::model_choice_key(source))
+            .await?
+        {
+            store
+                .set_setting(
+                    &crate::desktop::model_choice_key(&exploration.frame_id),
+                    &value,
+                )
+                .await?;
         }
-        let allowed = self
-            .session(source)
-            .live
-            .lock()
-            .unwrap()
-            .allowed_tools
-            .clone();
-        self.session(&exploration.frame_id)
-            .live
-            .lock()
-            .unwrap()
-            .allowed_tools = allowed;
+        self.copy_session_permissions(source, &exploration.frame_id);
         Ok(StartedExploration {
             id: exploration.id,
             session: exploration.frame_id,

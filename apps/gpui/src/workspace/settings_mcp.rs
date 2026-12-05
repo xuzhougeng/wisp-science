@@ -23,6 +23,67 @@ use crate::{
 };
 
 impl Workspace {
+    fn sign_in_mcp(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mcp_sign_ins.contains_key(&id) {
+            return;
+        }
+        let attempt = uuid::Uuid::new_v4().to_string();
+        self.mcp_sign_ins.insert(id.clone(), attempt.clone());
+        self.settings_error = None;
+        let reply = self.backend.begin_mcp_oauth(id.clone(), attempt.clone());
+        let backend = self.backend.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let finish = this
+                .update_in(cx, |this, window, cx| {
+                    if this.mcp_sign_ins.get(&id) != Some(&attempt) {
+                        return None;
+                    }
+                    match result {
+                        Ok(flow) => {
+                            cx.open_url(&flow.authorization_url);
+                            Some(this.backend.finish_mcp_oauth(id.clone(), attempt.clone()))
+                        }
+                        Err(error) => {
+                            this.mcp_sign_ins.remove(&id);
+                            this.settings_error = Some(error);
+                            this.load_mcp_servers(window, cx);
+                            cx.notify();
+                            None
+                        }
+                    }
+                })
+                .ok()
+                .flatten();
+            let Some(finish) = finish else {
+                let _ = receive(backend.cancel_mcp_oauth(id, attempt)).await;
+                return;
+            };
+            let result = receive(finish).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.mcp_sign_ins.get(&id) != Some(&attempt) {
+                    return;
+                }
+                this.mcp_sign_ins.remove(&id);
+                this.mcp_tested.remove(&id);
+                if let Err(error) = result {
+                    this.settings_error = Some(error);
+                }
+                this.load_mcp_servers(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_mcp_sign_in(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(attempt) = self.mcp_sign_ins.remove(&id) {
+            let reply = self.backend.cancel_mcp_oauth(id, attempt);
+            self.change_mcp(reply, |_, _, _| {}, window, cx);
+        }
+    }
+
     pub(super) fn load_mcp_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.mcp_servers();
         cx.spawn_in(window, async move |this, cx| {
@@ -70,6 +131,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let route = row.map(|row| row.server.proxy.clone()).unwrap_or_default();
+        let cwd = row
+            .map(|row| settings::mcp_working_folder(&row.server.transport))
+            .unwrap_or_default();
         let (id, name, http, target, pairs) = match row {
             Some(row) => {
                 let http = matches!(row.server.transport, McpTransport::Http { .. });
@@ -89,12 +153,14 @@ impl Workspace {
         };
         self.mcp_editing = id;
         self.mcp_http = http;
+        self.mcp_oauth = row.is_some_and(|row| row.server.oauth);
         self.layers.close(Layer::ConfirmRemoveMcp);
         self.layers.open(Layer::McpForm);
         self.settings_error = None;
         for (field, value) in [
             (&self.mcp_name, name),
             (&self.mcp_target, target),
+            (&self.mcp_cwd, cwd),
             (&self.mcp_token, String::new()),
             (&self.mcp_pairs, pairs),
             (&self.mcp_route, route),
@@ -114,11 +180,7 @@ impl Workspace {
         let transport = if self.mcp_http {
             McpTransport::Http { url: target }
         } else {
-            let mut words = settings::split_command(&target).into_iter();
-            McpTransport::Stdio {
-                command: words.next().unwrap_or_default(),
-                args: words.collect(),
-            }
+            settings::mcp_stdio_transport(&target, &self.mcp_cwd.read(cx).value())
         };
         // An empty token field leaves a saved token alone.
         let token = self.mcp_token.read(cx).value().trim().to_string();
@@ -135,23 +197,23 @@ impl Workspace {
             false => (Some(pairs), Some(Vec::new())),
         };
         let input = McpServerInput {
+            oauth: Some(self.mcp_http && self.mcp_oauth),
             id: self.mcp_editing.clone(),
             name: self.mcp_name.read(cx).value().to_string(),
             transport,
-            token: (self.mcp_http && !token.is_empty()).then_some(token),
+            token: (self.mcp_http && !self.mcp_oauth && !token.is_empty()).then_some(token),
             env,
             headers,
-            // A program has no route of its own.
-            proxy: Some(match self.mcp_http {
-                true => self.mcp_route.read(cx).value().to_string(),
-                false => String::new(),
-            }),
+            proxy: Some(self.mcp_route.read(cx).value().to_string()),
         };
         let reply = self.backend.save_mcp_server(input);
         self.change_mcp(
             reply,
             |this, window, cx| {
                 // Only on success: a refused server keeps the form open.
+                if let Some(id) = &this.mcp_editing {
+                    this.mcp_sign_ins.remove(id);
+                }
                 this.layers.close(Layer::McpForm);
                 this.mcp_editing = None;
                 this.mcp_token
@@ -188,6 +250,7 @@ impl Workspace {
         self.change_mcp(
             reply,
             move |this, _, _| {
+                this.mcp_sign_ins.remove(&id);
                 this.layers.close(Layer::ConfirmRemoveMcp);
                 this.mcp_editing = None;
                 this.mcp_tested.remove(&id);
@@ -267,6 +330,11 @@ impl Workspace {
                     cx,
                 ))
                 .child(setting(
+                    tr("OAuth sign-in"), tr("Use your system browser; credentials stay in the system keychain."),
+                    switch("mcp-oauth-mode", self.mcp_oauth, tr("OAuth sign-in"))
+                        .on_change(cx.listener(|this, _, _, cx| { this.mcp_oauth = !this.mcp_oauth; cx.notify(); })), cx,
+                ))
+                .when(!self.mcp_oauth, |form| form.child(setting(
                     tr("Token"),
                     tr("If the server asks for one; kept in the system keychain."),
                     field(
@@ -279,7 +347,7 @@ impl Workspace {
                         false,
                     ),
                     cx,
-                ))
+                )))
                 .child(setting(
                     tr("Headers"),
                     tr("One per line as Name: value."),
@@ -293,20 +361,6 @@ impl Workspace {
                         true,
                     ),
                     cx,
-                ))
-                .child(setting(
-                    tr("Route"),
-                    tr("Empty follows the connector route in Network."),
-                    field(
-                        "mcp-route-field",
-                        &self.mcp_route,
-                        tr(
-                            "Route: a proxy for this server alone, or none to connect directly. Empty \
-                             follows the connector route in Settings, Network.",
-                        ),
-                        false,
-                    ),
-                    cx,
                 ));
         } else {
             form = form
@@ -314,6 +368,12 @@ impl Workspace {
                     tr("Command"),
                     tr("Command, with what it is given. Put words with spaces in quotes."),
                     field("mcp-target-field", &self.mcp_target, "", false),
+                    cx,
+                ))
+                .child(setting(
+                    tr("Working folder"),
+                    tr("Optional folder for this program. Spaces need no quotes; leave empty to use the app's working folder."),
+                    field("mcp-cwd-field", &self.mcp_cwd, "", false),
                     cx,
                 ))
                 .child(setting(
@@ -343,6 +403,20 @@ impl Workspace {
                     .pt_2(),
                 );
         }
+        form = form.child(setting(
+            tr("Route"),
+            tr("Empty follows the connector route in Network."),
+            field(
+                "mcp-route-field",
+                &self.mcp_route,
+                tr(
+                    "Route: a proxy for this server alone, or none to connect directly. Empty \
+                     follows the connector route in Settings, Network.",
+                ),
+                false,
+            ),
+            cx,
+        ));
         form.child(
             div()
                 .h_flex()
@@ -384,6 +458,60 @@ impl Workspace {
         .when(!enabled, |record| record.opacity(0.6));
         let mut about = div().v_flex().gap_1();
         let mut said = false;
+        if row.server.oauth {
+            said = true;
+            let pending = self.mcp_sign_ins.contains_key(&id);
+            about = about.child(div().text_xs().text_color(muted).child(tr(if pending {
+                "Complete sign-in in your browser, or cancel here."
+            } else if row.oauth_ready {
+                "Signed in with OAuth"
+            } else {
+                "Sign in to use this server"
+            })));
+            let login = id.clone();
+            record = if pending {
+                record.action(
+                    Button::new(SharedString::from(format!("mcp-oauth-cancel-{id}")))
+                        .label(tr("Cancel sign-in"))
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.cancel_mcp_sign_in(login.clone(), window, cx)
+                        })),
+                )
+            } else {
+                record.action(
+                    Button::new(SharedString::from(format!("mcp-oauth-start-{id}")))
+                        .label(tr("Sign in"))
+                        .small()
+                        .disabled(!enabled)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.sign_in_mcp(login.clone(), window, cx)
+                        })),
+                )
+            };
+            if row.oauth_ready && !pending {
+                let logout = id.clone();
+                record = record.action(
+                    Button::new(SharedString::from(format!("mcp-oauth-forget-{id}")))
+                        .label(tr("Sign out"))
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let reply = this.backend.forget_mcp_oauth(logout.clone());
+                            let id = logout.clone();
+                            this.change_mcp(
+                                reply,
+                                move |this, _, _| {
+                                    this.mcp_tested.remove(&id);
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+        }
         // Brought over without a value the keychain would not give.
         if !row.unset.is_empty() {
             said = true;

@@ -10,7 +10,7 @@ description = "Wisp's cross-platform GPUI desktop migration"
 [workspace]
 
 [features]
-window-benchmark = ["dep:wisp-llm", "dep:wisp-store", "dep:raw-window-handle", "dep:windows-sys"]
+window-benchmark = ["dep:wisp-llm", "dep:wisp-store", "dep:windows-sys"]
 
 [dependencies]
 anyhow = "1"
@@ -39,21 +39,32 @@ serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 url = "2"
+unicode-linebreak = "0.1"
 uuid = { version = "1", features = ["v4"] }
 # The screen of a terminal drawn in the window: what a shell's output
 # leaves on it, cell by cell, with colours and the cursor.
 vt100 = "0.18"
 wisp-dto = { path = "../../crates/wisp-dto" }
+wisp-app = { path = "../../crates/wisp-app", features = ["svg", "native-chemistry"] }
 wisp-llm = { path = "../../crates/wisp-llm", optional = true }
 wisp-store = { path = "../../crates/wisp-store", optional = true }
 # Where a release package's skills and workers are: src/resources.rs.
 wisp-paths = { path = "../../crates/wisp-paths" }
-wisp-server = { path = "../../crates/wisp-server" }
+wisp-server = { path = "../../crates/wisp-server", features = ["svg"] }
 wisp-sync = { path = "../../crates/wisp-sync" }
 
+# Native accessibility preferences; keep these in the renderer workspace.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Match GPUI's existing portal client and its executor backend.
+ashpd = { version = "0.11.1", default-features = false, features = ["async-std"] }
+
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = { version = "0.6", optional = true }
-windows = { version = "0.61", features = ["Data_Xml_Dom", "UI_Notifications"] }
+raw-window-handle = "0.6"
+windows = { version = "0.61", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Media_Audio", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 # Published gpui-component 0.5.1 gives no gap between a text view's

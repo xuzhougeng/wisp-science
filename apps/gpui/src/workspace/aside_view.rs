@@ -46,12 +46,25 @@ impl Workspace {
         }
     }
 
-    fn selected_file_passage(
+    pub(super) fn selected_file_passage(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(String, String)> {
         let path = self.files.preview_path.clone()?;
+        if self.preview_rendered_selectable() {
+            let selected = self.selected_rendered_file();
+            self.file_notice = selected
+                .is_none()
+                .then(|| tr("Select a passage of the text first.").into());
+            cx.notify();
+            return selected;
+        }
+        // A menu opened in source mode must not read a hidden input after a
+        // switch back to the scientific/table view.
+        if !self.preview_text_selectable() {
+            return None;
+        }
         // UTF-16 offsets, as the input gives them.
         let selected = self.file_view.update(cx, |input, cx| {
             let range = input.selected_text_range(false, window, cx)?.range;
@@ -237,10 +250,10 @@ impl Workspace {
             // The passages from earlier it was given, as the answer cites them.
             if !entry.sources.is_empty() {
                 let mut sources = div().v_flex().gap_1().child(surfaces::panel_section(
-                    crate::i18n::fill(tr("Earlier passages ({})"), &[&entry.sources.len()]),
+                    crate::i18n::fill(tr("Evidence ({})"), &[&entry.sources.len()]),
                     cx,
                 ));
-                for source in &entry.sources {
+                for (index, source) in entry.sources.iter().enumerate() {
                     sources = sources.child(
                         div()
                             .v_flex()
@@ -251,7 +264,7 @@ impl Workspace {
                                 div()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(aside::source_line(source)),
+                                    .child(aside::source_line(index, source)),
                             )
                             .child(div().text_xs().line_clamp(3).child(source.excerpt.clone())),
                     );

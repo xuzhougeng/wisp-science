@@ -1421,6 +1421,8 @@ pub(crate) async fn dispatch(broker: &Broker, request: &Request) -> Result<Value
                 error_kind: None,
                 // The WebView shows a recovery from its own event stream.
                 stream_recovery: None,
+                stream_recovered_after: None,
+                review_transition_cursor: None,
                 acp_state: if frozen || args.before_seq.is_some() || binding.is_none() {
                     None
                 } else {
@@ -1836,6 +1838,7 @@ mod tests {
             session_id: "assistant-session".into(),
             before_seq: None,
             compaction_rows: false,
+            review_transition_rows: false,
         };
         assert!(super::validate_session_review(&args, false).is_ok());
         assert!(super::validate_session_review(&args, true).is_err());

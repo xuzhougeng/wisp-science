@@ -15,6 +15,77 @@ use crate::{
     i18n::{fill, tr},
 };
 
+/// An idle reminder is checked once on opening a conversation, and a user's
+/// dismissal lasts for this window's lifetime, just like the legacy prompt.
+#[derive(Default)]
+pub struct IdlePrompt {
+    checked: bool,
+    hours: Option<u64>,
+    dismissed: std::collections::HashSet<String>,
+}
+
+impl IdlePrompt {
+    pub fn select(&mut self) {
+        self.checked = false;
+        self.hours = None;
+    }
+    pub fn begin(&mut self, session: &str, eligible: bool) -> bool {
+        if !eligible || self.checked || self.dismissed.contains(session) {
+            return false;
+        }
+        self.checked = true;
+        true
+    }
+    pub fn accept(&mut self, hours: Option<u64>) {
+        self.hours = hours.filter(|hours| *hours > 0);
+    }
+    pub fn receive(&mut self, session: &str, hours: Option<u64>) {
+        if !self.dismissed.contains(session) {
+            self.accept(hours);
+        }
+    }
+    pub fn dismiss(&mut self, session: &str) {
+        self.hours = None;
+        self.checked = true;
+        self.dismissed.insert(session.to_owned());
+    }
+    pub fn visible(&self, eligible: bool) -> Option<u64> {
+        eligible.then_some(self.hours).flatten()
+    }
+}
+
+/// The arguments to /compact, matching the existing desktop: no arguments
+/// means regular pruning, an instruction (optionally after --semantic) asks
+/// for a semantic checkpoint. The dialog still requires Start compaction.
+pub fn request(rest: &str) -> Option<(Kind, String)> {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Some((Kind::Regular, String::new()));
+    }
+    let instruction = match rest.strip_prefix("--semantic") {
+        Some(tail) if tail.is_empty() || tail.starts_with(char::is_whitespace) => tail.trim(),
+        Some(_) => return None,
+        None => rest,
+    };
+    Some((Kind::Semantic, instruction.to_owned()))
+}
+
+pub fn refusal(running: bool, read_only: bool, acp: bool) -> Option<&'static str> {
+    if acp {
+        Some(tr(
+            "This ACP agent manages its own context; use its advertised commands to compact it",
+        ))
+    } else if read_only {
+        Some(tr("This conversation is read-only"))
+    } else if running {
+        Some(tr(
+            "A turn is running in this conversation; compact it when the turn has ended",
+        ))
+    } else {
+        None
+    }
+}
+
 /// The compaction a transcript row stands for, when it is one.
 pub fn card(row: &Item) -> Option<ContextCompactionDto> {
     (row.role == "compaction")
@@ -180,6 +251,59 @@ pub fn recovery_offered(snapshot: &Snapshot, read_only: bool, paused: bool) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_compaction_is_refused_for_acp_read_only_or_running_conversations() {
+        assert!(refusal(false, false, false).is_none());
+        assert!(refusal(false, false, true).unwrap().contains("ACP"));
+        assert!(refusal(false, true, false).unwrap().contains("read-only"));
+        assert!(
+            refusal(true, false, false)
+                .unwrap()
+                .contains("turn is running")
+        );
+    }
+
+    #[test]
+    fn compact_arguments_keep_semantic_instructions_and_require_a_whole_flag() {
+        assert_eq!(request("  "), Some((Kind::Regular, String::new())));
+        assert_eq!(
+            request(" --semantic "),
+            Some((Kind::Semantic, String::new()))
+        );
+        assert_eq!(
+            request("--semantic\n 保留 QC 阈值与路径 "),
+            Some((Kind::Semantic, "保留 QC 阈值与路径".into()))
+        );
+        assert_eq!(
+            request("preserve /data/counts.tsv"),
+            Some((Kind::Semantic, "preserve /data/counts.tsv".into()))
+        );
+        assert_eq!(request("--semantic2"), None);
+    }
+
+    #[test]
+    fn idle_reminders_are_checked_once_and_dismissal_survives_reopening() {
+        let mut prompt = IdlePrompt::default();
+        assert!(!prompt.begin("a", false));
+        assert!(prompt.begin("a", true));
+        assert!(!prompt.begin("a", true));
+        prompt.receive("a", Some(24));
+        assert_eq!(prompt.visible(true), Some(24));
+        assert_eq!(prompt.visible(false), None);
+        prompt.dismiss("a");
+        prompt.receive("a", Some(24)); // A request already in flight cannot reopen it.
+        assert_eq!(prompt.visible(true), None);
+        prompt.select();
+        assert!(!prompt.begin("a", true));
+        assert!(prompt.begin("b", true));
+        prompt.receive("b", Some(24));
+        prompt.select();
+        assert_eq!(prompt.visible(true), None);
+        assert!(prompt.begin("b", true));
+        prompt.receive("b", Some(0));
+        assert_eq!(prompt.visible(true), None);
+    }
 
     fn failed(kind: Option<&str>) -> Snapshot {
         serde_json::from_value(serde_json::json!({

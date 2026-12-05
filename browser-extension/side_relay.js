@@ -106,7 +106,9 @@ function createSideRelay(chrome, deps) {
     });
   }
 
-  return { attach: attach, broadcast: broadcast };
+  return { attach: attach, broadcast: broadcast, disconnected: function () {
+    broadcast({ type: "side_disconnected" });
+  } };
 }
 
 if (typeof self !== "undefined") {

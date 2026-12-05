@@ -204,15 +204,23 @@ impl Server {
     /// approves what it is waiting on. Returns whether it answered one.
     async fn assistant_full_access(&self, on: bool) -> Result<bool> {
         let (project, frame) = self.open_assistant().await?;
-        let mut options = self.stored_options(&frame).await?;
-        options.full_access = on;
-        self.set_conversation_options(&project, &frame, options)
-            .await?;
-        if on {
-            self.answer_assistant(true).await
-        } else {
-            Ok(false)
-        }
+        let pending = !self
+            .session(&frame)
+            .live
+            .lock()
+            .unwrap()
+            .approvals
+            .is_empty();
+        self.set_session_permission(&project, &frame, on).await?;
+        Ok(on
+            && pending
+            && self
+                .session(&frame)
+                .live
+                .lock()
+                .unwrap()
+                .approvals
+                .is_empty())
     }
 
     fn assistant_approvals(&self) -> String {

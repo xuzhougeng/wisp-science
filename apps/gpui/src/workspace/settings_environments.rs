@@ -25,6 +25,7 @@ use crate::{
 impl Workspace {
     pub(super) fn load_environments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_toolchain(window, cx);
+        self.refresh_local_environment(window, cx);
         self.tool_paths_saved = false;
         let reply = self.backend.tool_paths();
         self.show_tool_paths(reply, window, cx);
@@ -40,6 +41,33 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    pub(super) fn load_local_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_toolchain(window, cx);
+        self.refresh_local_environment(window, cx);
+    }
+
+    /// Refresh availability without replacing any paths being edited in Settings.
+    pub(super) fn refresh_local_environment(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ticket = self.tool_discovery.begin();
+        let reply = self.backend.detect_local_environment();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tool_discovery.finish(ticket, result) {
+                    this.tool_discovery
+                        .update_choices(&mut this.toolchain_choice, this.toolchain_choice_touched);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Shows the paths the host kept, each in a field with what the search
@@ -61,7 +89,7 @@ impl Workspace {
                                 let hint = path
                                     .found
                                     .clone()
-                                    .unwrap_or_else(|| tr("Not found on the search path").into());
+                                    .unwrap_or_else(|| tr("No installed tool detected").into());
                                 let value = path.saved.clone();
                                 let field = cx.new(|cx| {
                                     let mut input = InputState::new(window, cx).placeholder(hint);
@@ -87,6 +115,9 @@ impl Workspace {
             .map(|(path, field)| (path.key.to_owned(), field.read(cx).value().to_string()))
             .collect();
         self.settings_error = None;
+        // An older detection response must not restore availability from
+        // before this path edit, even while saving is in flight.
+        self.tool_discovery.begin();
         let reply = self.backend.set_tool_paths(paths);
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
@@ -100,6 +131,7 @@ impl Workspace {
                     }
                     Err(error) => this.settings_error = Some(error),
                 }
+                this.refresh_local_environment(window, cx);
                 cx.notify();
             });
         })
@@ -115,10 +147,9 @@ impl Workspace {
         let mut card = div()
             .v_flex()
             .child(surfaces::settings_heading(tr("Where the tools are"), cx))
-            .child(surfaces::settings_note_help(tr("Leave a path empty to use the one on the search path."),
+            .child(surfaces::settings_note_help(tr("Leave a path empty to discover an installed tool."),
                 tr(
-                    "The full path of each program on this computer. Empty looks for it on the \
-                     search path, shown as the hint. A path is checked to be a file; nothing is run.",
+                    "Discovery checks PATH, common installation folders and Wisp's tools. Saved paths take priority. Nothing is run.",
                 ),
                 cx,
             ));
@@ -153,16 +184,19 @@ impl Workspace {
     /// Reads the managed tools' state, and keeps reading it every half
     /// second while an install runs and the page is open.
     fn follow_toolchain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.toolchain_following {
+        let Some(ticket) = self.toolchain_watch.begin() else {
             return;
-        }
-        self.toolchain_following = true;
+        };
         let backend = self.backend.clone();
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let result = receive(backend.toolchain()).await;
                 let keep = this
-                    .update(cx, |this, cx| {
+                    .update_in(cx, |this, window, cx| {
+                        if !this.toolchain_watch.accepts(ticket) {
+                            return false;
+                        }
+                        let was_running = this.toolchain.as_ref().is_some_and(toolchain::running);
                         let running = match result {
                             Ok(status) => {
                                 let running = toolchain::running(&status);
@@ -170,18 +204,22 @@ impl Workspace {
                                 running
                             }
                             Err(error) => {
+                                if this.layers.contains(Layer::Onboarding) {
+                                    this.onboarding_error = Some(error.clone());
+                                }
                                 this.settings_error = Some(error);
                                 false
                             }
                         };
+                        if was_running && !running {
+                            this.refresh_local_environment(window, cx);
+                        }
                         cx.notify();
                         let open = (this.layers.contains(Layer::Settings)
                             && this.settings_section == settings::Section::Environments)
                             || this.layers.contains(Layer::Onboarding);
                         let keep = running && open;
-                        if !keep {
-                            this.toolchain_following = false;
-                        }
+                        this.toolchain_watch.finish(ticket, keep);
                         keep
                     })
                     .unwrap_or(false);
@@ -197,27 +235,42 @@ impl Workspace {
     }
 
     pub(super) fn install_toolchain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tool_discovery.ready() || self.toolchain.as_ref().is_some_and(toolchain::running) {
+            return;
+        }
         let tools = self
             .toolchain_choice
             .iter()
+            .filter(|id| self.tool_discovery.missing(id))
             .map(|id| (*id).to_owned())
-            .collect();
+            .collect::<Vec<_>>();
+        if tools.is_empty() || !self.toolchain_watch.start_install() {
+            return;
+        }
         let reply = self.backend.install_toolchain(tools);
         self.settings_error = None;
+        self.onboarding_error = None;
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.toolchain_watch.starting = false;
                 match result {
                     Ok(status) => {
                         this.toolchain = Some(status);
-                        this.follow_toolchain(window, cx);
                     }
-                    Err(error) => this.settings_error = Some(error),
+                    Err(error) => {
+                        if this.layers.contains(Layer::Onboarding) {
+                            this.onboarding_error = Some(error.clone());
+                        }
+                        this.settings_error = Some(error);
+                    }
                 }
+                this.follow_toolchain(window, cx);
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn cancel_toolchain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,10 +295,34 @@ impl Workspace {
         let Some(status) = &self.toolchain else {
             return card.child(surfaces::settings_note(tr("Loading…"), cx));
         };
-        let mut card = card.child(surfaces::settings_note(
-            toolchain::installed_line(status),
-            cx,
-        ));
+        let mut card = card
+            .child(surfaces::settings_note(
+                toolchain::installed_line(status),
+                cx,
+            ))
+            .child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().text_sm().child(self.tool_discovery.line()))
+                    .child(
+                        surfaces::outlined_action(
+                            "toolchain-recheck",
+                            "refresh",
+                            tr("Recheck"),
+                            cx,
+                        )
+                        .disabled(
+                            self.tool_discovery.loading
+                                || self.toolchain_watch.starting
+                                || toolchain::running(status),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.refresh_local_environment(window, cx)
+                        })),
+                    ),
+            );
         if toolchain::running(status) {
             card =
                 card.child(
@@ -270,6 +347,9 @@ impl Workspace {
         } else {
             let mut choices = div().h_flex().flex_wrap().gap_1().flex_1().min_w_0();
             for id in toolchain::CHOICES {
+                if !self.tool_discovery.missing(id) {
+                    continue;
+                }
                 let on = self.toolchain_choice.contains(&id);
                 choices = choices.child(
                     surfaces::choice_chip(
@@ -289,6 +369,7 @@ impl Workspace {
                     ))
                     .child(toolchain::tool_name(id))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toolchain_choice_touched = true;
                         if let Some(at) = this.toolchain_choice.iter().position(|c| *c == id) {
                             this.toolchain_choice.remove(at);
                         } else {
@@ -310,7 +391,7 @@ impl Workspace {
                              administrator rights, and your shell and PATH are left alone. Downloads \
                              follow the Code requests route and mirrors in Network.",
                         ))
-                        .disabled(self.toolchain_choice.is_empty())
+                        .disabled(self.toolchain_watch.starting || !self.tool_discovery.ready() || self.toolchain_choice.is_empty())
                         .on_click(
                             cx.listener(|this, _, window, cx| this.install_toolchain(window, cx)),
                         ),

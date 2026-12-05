@@ -216,6 +216,7 @@ impl Workspace {
                         this.schedule_deleting = None;
                         this.schedule_note = note.map(|note| tr(note).to_owned());
                         this.load_schedules(window, cx);
+                        this.load_timer(window, cx);
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -478,7 +479,9 @@ impl Workspace {
                         ))
                     })
                     .child(history),
-            );
+            )
+            .children(row.needs_transfer.then(|| div().text_xs().text_color(muted)
+                .child(tr("Close the legacy desktop before moving this timer. Its paused state and history are kept; the next run is about one interval from now."))));
         let mut actions = div().h_flex().gap_1().flex_shrink_0();
         if asking {
             actions = actions
@@ -508,9 +511,17 @@ impl Workspace {
         } else {
             let enabled = row.enabled;
             let (run, toggle, delete) = (id.clone(), id.clone(), id.clone());
+            let transfer = id.clone();
             actions = actions
+                .children(row.needs_transfer.then(|| Button::new(SharedString::from(format!("schedule-transfer-{id}")))
+                    .label(tr("Move to GPUI")).small().primary()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let reply = this.backend.transfer_conversation_timer(transfer.clone());
+                        this.change_schedules(reply, Some("Timer moved to GPUI."), window, cx);
+                    }))))
                 .child(
                     super::surfaces::icon_action(SharedString::from(format!("schedule-run-{id}")), "play", tr("Run now"), super::surfaces::IconTone::Faded, cx)
+                        .disabled(row.needs_transfer)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let reply = this.backend.run_schedule_now(run.clone());
                             this.change_schedules(
@@ -527,6 +538,7 @@ impl Workspace {
                         enabled,
                         tr("Run this task on its schedule"),
                     )
+                    .disabled(row.needs_transfer)
                     .on_change(cx.listener(move |this, _, window, cx| {
                         let reply = this.backend.set_schedule_enabled(toggle.clone(), !enabled);
                         this.change_schedules(reply, None, window, cx)

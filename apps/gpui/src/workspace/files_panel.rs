@@ -10,13 +10,12 @@ use gpui_component::{
     ActiveTheme, Disableable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     input::InputState,
-    text::TextView,
 };
 
 use super::{
     Workspace,
     favorites_view::image_format,
-    shell::{error_banner, glyph, icon_button},
+    shell::{error_banner, glyph},
     surfaces,
 };
 use crate::{
@@ -33,6 +32,8 @@ impl Workspace {
             // stays where it is.
             if !self.preview_in_centre() {
                 self.files.close_preview();
+                self.file_rich_preview = None;
+                self.file_workbook = None;
             }
             self.restore_focus(window, cx);
         } else {
@@ -134,13 +135,31 @@ impl Workspace {
             }
             // A passage selected in the text can be asked about aside, as
             // the WebView quotes a selection into its side chat.
-            if self.preview_text_selectable() {
+            if self.preview_text_selectable() || self.preview_rendered_selectable() {
                 if self.state.session.is_some() && self.read_only().is_none() {
                     menu = menu.child(item(
                         "file-quote-chat",
                         "quote",
                         "Add to chat",
                         Box::new(|this, window, cx| this.quote_file_into_chat(window, cx)),
+                        cx,
+                    ));
+                    menu = menu.child(item(
+                        "file-quick-action",
+                        "file-play",
+                        "Quick actions on selected text",
+                        Box::new(|this, window, cx| {
+                            if let Some((path, text)) = this.selected_file_passage(window, cx) {
+                                this.open_passage_quick_actions(
+                                    wisp_dto::QuickActionSelection {
+                                        selection: text,
+                                        source_path: Some(path),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
                         cx,
                     ));
                 }
@@ -510,6 +529,8 @@ impl Workspace {
     ) {
         self.layers.close(Layer::FilePreview);
         self.files.close_preview();
+        self.file_rich_preview = None;
+        self.file_workbook = None;
         self.files
             .look_in(&files::parent(&path).unwrap_or_default());
         self.layers.open(Layer::FilesPanel);
@@ -695,12 +716,15 @@ impl Workspace {
             self.layers.open(Layer::FilePreview);
         }
         self.file_image = None;
+        self.file_rich_preview = None;
+        self.file_workbook = None;
         self.file_document = None;
         self.docx_review = None;
         self.file_pages = None;
         self.file_sequences = None;
         self.file_structure = None;
         self.file_problem = None;
+        self.document_passage = None;
         self.file_as_text = false;
         // A PDF's first pages are drawn, off the window's thread.
         if crate::pdf_pages::is_pdf(&path) {
@@ -726,9 +750,56 @@ impl Workspace {
             })
             .detach();
         }
+        if wisp_app::workbook::is_workbook(&path) {
+            let reply = self
+                .backend
+                .workbook_preview(ticket.project.clone(), path.clone());
+            let book_ticket = ticket.clone();
+            let wanted = path.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = receive(reply).await;
+                let _ = this.update(cx, |this, cx| {
+                    if !this.files.current(&book_ticket)
+                        || this.files.preview_path.as_deref() != Some(wanted.as_str())
+                    {
+                        return;
+                    }
+                    this.file_workbook =
+                        Some((wanted, super::workbook_view::Reader::new(result, cx)));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if wisp_app::document_preview::is_supported(&path) {
+            let reply = self
+                .backend
+                .rich_file_preview(ticket.project.clone(), path.clone());
+            let wanted = path.clone();
+            let document_ticket = ticket.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = receive(reply).await;
+                let _ = this.update(cx, |this, cx| {
+                    if !this.files.current(&document_ticket)
+                        || this.files.preview_path.as_deref() != Some(wanted.as_str())
+                    {
+                        return;
+                    }
+                    this.file_rich_preview = Some((
+                        wanted,
+                        super::notebook_reader::Reader::from_parts(result, cx),
+                    ));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         // A document is turned into text by the host, beside the preview
         // that tells its size.
-        if files::is_document(&path) {
+        if files::is_document(&path)
+            && !wisp_app::workbook::is_workbook(&path)
+            && !wisp_app::document_preview::is_supported(&path)
+        {
             let reply = self
                 .backend
                 .document_preview(ticket.project.clone(), path.clone());
@@ -759,11 +830,14 @@ impl Workspace {
                 .backend
                 .project_image(ticket.project.clone(), path.clone());
             let wanted = path.clone();
+            let image_ticket = ticket.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let result = receive(reply).await;
                 let _ = this.update(cx, |this, cx| {
                     // Another file, or none, is being looked at by now.
-                    if this.files.preview_path.as_deref() != Some(wanted.as_str()) {
+                    if !this.files.current(&image_ticket)
+                        || this.files.preview_path.as_deref() != Some(wanted.as_str())
+                    {
                         return;
                     }
                     match result {
@@ -771,7 +845,7 @@ impl Workspace {
                             this.file_image = image_format(Some(&kind)).map(|format| {
                                 (
                                     wanted,
-                                    std::sync::Arc::new(Image::from_bytes(format, bytes)),
+                                    crate::picture_image::Picture::open(format, bytes, cx),
                                 )
                             });
                             if this.file_image.is_none() {
@@ -801,14 +875,73 @@ impl Workspace {
                 if let Some(content) = &this.files.preview {
                     if files::preview_mode(content) == PreviewMode::Text {
                         let text = content.text.clone().unwrap_or_default();
+                        if wisp_app::notebook::is_notebook(&content.path) {
+                            this.file_rich_preview = Some((
+                                content.path.clone(),
+                                super::notebook_reader::Reader::open(
+                                    wisp_dto::notebook_preview::DocumentSource::Project {
+                                        project: ticket.project.clone(),
+                                        path: content.path.clone(),
+                                    },
+                                    text.clone(),
+                                    content.truncated,
+                                    &this.backend,
+                                    cx,
+                                ),
+                            ));
+                        }
+                        if files::html_page(content) {
+                            this.file_rich_preview = Some((
+                                content.path.clone(),
+                                super::notebook_reader::Reader::open_html(
+                                    wisp_dto::notebook_preview::DocumentSource::Project {
+                                        project: ticket.project.clone(),
+                                        path: content.path.clone(),
+                                    },
+                                    text.clone(),
+                                    content.truncated,
+                                    &this.backend,
+                                    cx,
+                                ),
+                            ));
+                        }
+                        this.file_workbook =
+                            files::table_preview(&content.path, &text, content.truncated).map(
+                                |table| {
+                                    (
+                                        content.path.clone(),
+                                        super::workbook_view::Reader::from_table(
+                                            files::file_name(&content.path),
+                                            table,
+                                            content.truncated,
+                                            cx,
+                                        ),
+                                    )
+                                },
+                            );
                         // An alignment or FASTA file is read once, not at
                         // every frame.
-                        this.file_sequences = crate::sequences::parse(&content.path, &text)
-                            .map(|read| (content.path.clone(), std::sync::Arc::new(read)));
-                        this.sequence_page = 0;
-                        this.file_structure = crate::molecules::parse(&content.path, &text)
-                            .map(|read| (content.path.clone(), std::sync::Arc::new(read)));
-                        this.structure_turn = (0.0, 0.0);
+                        this.file_sequences =
+                            crate::sequences::preview(&content.path, &text, content.truncated).map(
+                                |read| {
+                                    (
+                                        content.path.clone(),
+                                        super::sequence_reader::Reader::new(read, cx),
+                                    )
+                                },
+                            );
+                        this.file_structure = super::molecule_reader::supported(&content.path)
+                            .then(|| {
+                                (
+                                    content.path.clone(),
+                                    super::molecule_reader::Reader::open(
+                                        content.path.clone(),
+                                        text.clone(),
+                                        content.truncated,
+                                        cx,
+                                    ),
+                                )
+                            });
                         // An R or Python script loaded whole is edited
                         // where it is shown; anything else is only read.
                         match files::editable(content) {
@@ -838,8 +971,11 @@ impl Workspace {
             self.file_edit = None;
             self.files.close_preview();
             self.file_image = None;
+            self.file_rich_preview = None;
+            self.file_workbook = None;
             self.file_problem = None;
             self.file_origin = None;
+            self.document_passage = None;
             self.file_as_text = false;
             // A note about the previewed file is not about the list.
             self.file_notice = None;
@@ -954,6 +1090,53 @@ impl Workspace {
     }
 
     fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.bind_local_text_selection(window, cx);
+        if let (Some(ticket), Some((path, reader))) =
+            (self.files.preview_ticket(), &self.file_sequences)
+        {
+            if ticket.path == *path {
+                self.bind_sequence_reader(
+                    reader.clone(),
+                    self.document_owner(crate::document_selection::Preview::Project(ticket)),
+                    cx,
+                );
+            }
+        }
+
+        if let (Some(ticket), Some((path, Ok(reader)))) =
+            (self.files.preview_ticket(), &self.file_pages)
+        {
+            if ticket.path == *path {
+                self.bind_pdf_reader(
+                    reader.clone(),
+                    self.document_owner(crate::document_selection::Preview::Project(ticket)),
+                    cx,
+                );
+            }
+        }
+
+        if let (Some(ticket), Some((path, reader))) =
+            (self.files.preview_ticket(), &self.file_workbook)
+        {
+            if ticket.path == *path {
+                self.bind_workbook_reader(
+                    reader.clone(),
+                    self.document_owner(crate::document_selection::Preview::Project(ticket)),
+                    cx,
+                );
+            }
+        }
+        if let (Some(ticket), Some((path, reader))) =
+            (self.files.preview_ticket(), &self.file_rich_preview)
+        {
+            if ticket.path == *path {
+                self.bind_document_reader(
+                    reader.clone(),
+                    self.document_owner(crate::document_selection::Preview::Project(ticket)),
+                    cx,
+                );
+            }
+        }
         let message = |text: &'static str| surfaces::panel_empty(text, cx).into_any_element();
         if let Some((path, image)) = self
             .file_image
@@ -989,6 +1172,34 @@ impl Workspace {
                 if crate::pdf_pages::is_pdf(&content.path) && !self.file_as_text =>
             {
                 self.render_pdf_pages(&content.path, cx)
+            }
+            PreviewMode::Binary if wisp_app::workbook::is_workbook(&content.path) => {
+                match self
+                    .file_workbook
+                    .as_ref()
+                    .filter(|(path, _)| *path == content.path)
+                {
+                    Some((_, book)) => div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(book.clone())
+                        .into_any_element(),
+                    None => message(tr("Loading workbook…")),
+                }
+            }
+            PreviewMode::Binary if wisp_app::document_preview::is_supported(&content.path) => {
+                match self
+                    .file_rich_preview
+                    .as_ref()
+                    .filter(|(path, _)| *path == content.path)
+                {
+                    Some((_, reader)) => div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(reader.clone())
+                        .into_any_element(),
+                    None => message(tr("Loading preview…")),
+                }
             }
             PreviewMode::Binary if files::is_document(&content.path) => {
                 match self
@@ -1031,7 +1242,8 @@ impl Workspace {
                                             .xsmall()
                                             .ghost()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.file_as_text = false;
+                                                this.document_passage = None;
+                this.file_as_text = false;
                                                 cx.notify();
                                             })),
                                     )
@@ -1046,11 +1258,35 @@ impl Workspace {
                                     cx,
                                 )
                                 .selectable(true)
+                                .on_selection(self.local_document_listener(cx))
                                 .scrollable(true),
                             ),
                         )
                         .into_any_element(),
                 }
+            }
+            PreviewMode::Binary if files::is_video(&content.path) => {
+                let path = self.preview_on_disk();
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .p_3()
+                    .child(surfaces::settings_note(
+                        tr("Play this video with the system's media player."),
+                        cx,
+                    ))
+                    .when_some(path, |view, path| {
+                        view.child(
+                            surfaces::outlined_action(
+                                "file-play-video",
+                                "video",
+                                tr("Open in system player"),
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                        )
+                    })
+                    .into_any_element()
             }
             PreviewMode::Binary => message(tr("This file is not text. Preview is not available.")),
             PreviewMode::Markdown => div()
@@ -1065,37 +1301,46 @@ impl Workspace {
                         cx,
                     )
                     .selectable(true)
+                    .on_selection(self.local_document_listener(cx))
                     .scrollable(true),
                 )
                 .into_any_element(),
             PreviewMode::Text => {
-                let text = content.text.as_deref().unwrap_or_default();
                 if let Some((_, read)) = self
                     .file_sequences
                     .as_ref()
                     .filter(|(path, _)| *path == content.path)
                 {
-                    return self.render_sequences(read.clone(), cx);
+                    return self.render_sequences(read.clone(), &self.file_view, cx);
                 }
                 if let Some((_, read)) = self
                     .file_structure
                     .as_ref()
                     .filter(|(path, _)| *path == content.path)
                 {
-                    return self.render_structure(read.clone(), cx);
+                    return self.render_structure(read.clone(), &self.file_view, cx);
                 }
-                if files::html_page(content) {
-                    return self.render_html(&content.path, text, window, cx);
+                if let Some((_, book)) = self
+                    .file_rich_preview
+                    .as_ref()
+                    .filter(|(path, _)| path == &content.path)
+                {
+                    return if files::is_html(&content.path) {
+                        self.render_html(book, &self.file_view, cx)
+                    } else {
+                        self.render_notebook(book, &self.file_view, cx)
+                    };
                 }
-                if let Some(book) = files::notebook(&content.path, text) {
-                    return self.render_notebook(&content.path, book, window, cx);
-                }
-                match files::table(&content.path, text) {
-                    Some(table) => self.render_table(&table, &self.file_view, cx),
-                    None if self.live_edit().is_some() => {
-                        self.render_file_editor(cx).into_any_element()
-                    }
-                    None => self.render_text_preview(),
+                if let Some((_, table)) = self
+                    .file_workbook
+                    .as_ref()
+                    .filter(|(path, _)| path == &content.path)
+                {
+                    self.render_table(table.clone(), &self.file_view, cx)
+                } else if self.live_edit().is_some() {
+                    self.render_file_editor(cx).into_any_element()
+                } else {
+                    self.render_text_preview()
                 }
             }
         };
@@ -1123,14 +1368,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// An HTML file as a page, the way a document is laid out, with a
-    /// switch to its source. Nothing in it runs or is fetched: scripts and
-    /// styles are left out, and the app has no network client for pictures.
-    fn render_html(
+    /// A native HTML page and its original source share the same preview lifetime.
+    pub(super) fn render_html(
         &self,
-        path: &str,
-        text: &str,
-        window: &mut Window,
+        page: &Entity<super::notebook_reader::Reader>,
+        text: &Entity<InputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let switch = Button::new("file-html-switch")
@@ -1142,41 +1384,26 @@ impl Workspace {
             .xsmall()
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
+                this.document_passage = None;
                 this.file_as_text = !this.file_as_text;
                 cx.notify();
             }));
-        let bar = div()
-            .h_flex()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr(
-                        "The page's text, headings, lists, tables and links; its scripts do not run and its styles and pictures are not loaded.",
-                    )),
-            )
-            .child(switch);
+        let bar=div().h_flex().gap_2().px_3().py_1().child(
+            div().flex_1().text_xs().text_color(cx.theme().muted_foreground)
+                .child(tr("Native page preview with embedded, file and HTTP images. Scripts, interactive controls and styles are not supported.")),
+        ).child(switch);
         let body = if self.file_as_text {
-            self.render_text_preview()
-        } else {
             div()
                 .flex_1()
                 .min_h_0()
-                .p_3()
-                .child(
-                    TextView::html(
-                        SharedString::from(format!("file-html-{path}")),
-                        text.to_owned(),
-                        window,
-                        cx,
-                    )
-                    .selectable(true)
-                    .scrollable(true),
-                )
+                .child(surfaces::input(text, cx).disabled(true).h_full())
+                .into_any_element()
+        } else {
+            div()
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(page.clone())
                 .into_any_element()
         };
         div()
@@ -1188,16 +1415,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A molecule as its atoms and bonds, or a structure as the trace of
-    /// its chains, drawn flat and turned by dragging; with a switch to its
-    /// text.
-    fn render_structure(
+    /// The native model reader has the same source switch for local/SSH files.
+    pub(super) fn render_structure(
         &self,
-        read: std::sync::Arc<crate::molecules::Structure>,
+        reader: Entity<super::molecule_reader::Reader>,
+        input: &Entity<gpui_component::input::InputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use crate::molecules;
-        let muted = cx.theme().muted_foreground;
         let switch = Button::new("file-structure-switch")
             .label(if self.file_as_text {
                 tr("Show the drawing")
@@ -1207,214 +1431,34 @@ impl Workspace {
             .xsmall()
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
+                this.document_passage = None;
                 this.file_as_text = !this.file_as_text;
                 cx.notify();
             }));
-        if self.file_as_text {
-            return div()
-                .v_flex()
-                .flex_1()
-                .min_h_0()
-                .child(div().h_flex().px_3().py_1().child(switch))
-                .child(self.render_text_preview())
-                .into_any_element();
-        }
-        let (yaw, pitch) = self.structure_turn;
-        let bond_colour = cx.theme().foreground.opacity(0.7);
-        let dot = cx.theme().foreground;
-        let drawing = read.clone();
-        let shown = read.clone();
-        let picture = canvas(
-            move |bounds, _, _| {
-                molecules::project(
-                    &drawing,
-                    yaw,
-                    pitch,
-                    f32::from(bounds.size.width),
-                    f32::from(bounds.size.height),
-                )
-            },
-            move |bounds, points, window, _| {
-                let at = |index: usize| {
-                    let (x, y, _) = points[index];
-                    point(bounds.origin.x + px(x), bounds.origin.y + px(y))
-                };
-                // Bonds of one colour go in one path: a chain each when
-                // traced, all together for a small molecule.
-                let mut groups: Vec<(String, PathBuilder)> = Vec::new();
-                // The inner line of an aromatic bond, drawn lighter.
-                let mut aromatic = PathBuilder::stroke(px(1.));
-                let mut any_aromatic = false;
-                for (bond, &(first, second)) in shown.bonds.iter().enumerate() {
-                    let chain = if shown.trace {
-                        shown.atoms[first].chain.clone()
-                    } else {
-                        String::new()
-                    };
-                    let index = match groups.iter().position(|(kept, _)| *kept == chain) {
-                        Some(index) => index,
-                        None => {
-                            groups.push((
-                                chain,
-                                PathBuilder::stroke(px(if shown.trace { 2. } else { 1.5 })),
-                            ));
-                            groups.len() - 1
-                        }
-                    };
-                    let path = &mut groups[index].1;
-                    let (from, to) = (at(first), at(second));
-                    let order = match shown.trace {
-                        true => 1,
-                        false => shown.orders.get(bond).copied().unwrap_or(1),
-                    };
-                    // Across the bond, for the lines of a double or triple
-                    // one.
-                    let (dx, dy) = (f32::from(to.x - from.x), f32::from(to.y - from.y));
-                    let length = (dx * dx + dy * dy).sqrt().max(0.001);
-                    let (nx, ny) = (-dy / length, dx / length);
-                    let offsets: &[f32] = match order {
-                        2 => &[-1.8, 1.8],
-                        3 => &[-2.8, 0.0, 2.8],
-                        _ => &[0.0],
-                    };
-                    for offset in offsets {
-                        path.move_to(point(from.x + px(nx * offset), from.y + px(ny * offset)));
-                        path.line_to(point(to.x + px(nx * offset), to.y + px(ny * offset)));
-                    }
-                    if order == 4 {
-                        any_aromatic = true;
-                        let along = |part: f32| {
-                            point(
-                                from.x + px(dx * part + nx * 3.0),
-                                from.y + px(dy * part + ny * 3.0),
-                            )
-                        };
-                        aromatic.move_to(along(0.2));
-                        aromatic.line_to(along(0.8));
-                    }
-                }
-                if any_aromatic {
-                    if let Ok(path) = aromatic.build() {
-                        window.paint_path(path, bond_colour.opacity(0.5));
-                    }
-                }
-                for (number, (_, path)) in groups.into_iter().enumerate() {
-                    let colour = if shown.trace {
-                        hsla((number as f32 * 0.17) % 1.0, 0.6, 0.5, 1.0)
-                    } else {
-                        bond_colour
-                    };
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, colour);
-                    }
-                }
-                if shown.trace {
-                    return;
-                }
-                // The far atoms first, so the near ones cover them.
-                let mut order: Vec<usize> = (0..shown.atoms.len()).collect();
-                order.sort_by(|a, b| points[*a].2.total_cmp(&points[*b].2));
-                for index in order {
-                    let atom = &shown.atoms[index];
-                    let (colour, radius) = match molecules::element_colour(&atom.element) {
-                        Some((hue, lightness)) => (hsla(hue, 0.7, lightness, 1.0), 4.),
-                        None => (dot, 2.),
-                    };
-                    let centre = at(index);
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(centre.x - px(radius), centre.y - px(radius)),
-                                size(px(radius * 2.), px(radius * 2.)),
-                            ),
-                            colour,
-                        )
-                        .corner_radii(px(radius)),
-                    );
-                }
-            },
-        )
-        .size_full();
+        let body = if self.file_as_text {
+            super::surfaces::input(input, cx)
+                .disabled(true)
+                .h_full()
+                .into_any_element()
+        } else {
+            reader.into_any_element()
+        };
         div()
             .v_flex()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(molecules::note(&read)),
-                    )
-                    .child(
-                        Button::new("file-structure-reset")
-                            .label(tr("Face on"))
-                            .xsmall()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.structure_turn = (0.0, 0.0);
-                                cx.notify();
-                            })),
-                    )
-                    .child(switch),
-            )
-            .child(
-                div()
-                    .id("file-structure")
-                    .flex_1()
-                    .min_h_0()
-                    .m_3()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .cursor_grab()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, _| {
-                            this.structure_drag = Some(event.position);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            this.structure_drag = None;
-                            return;
-                        }
-                        if let Some(last) = this.structure_drag {
-                            let (yaw, pitch) = this.structure_turn;
-                            this.structure_turn = (
-                                yaw + f32::from(event.position.x - last.x) * 0.01,
-                                (pitch + f32::from(event.position.y - last.y) * 0.01)
-                                    .clamp(-1.5, 1.5),
-                            );
-                            cx.notify();
-                        }
-                        this.structure_drag = Some(event.position);
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, _| this.structure_drag = None),
-                    )
-                    .child(picture),
-            )
+            .child(div().h_flex().px_3().py_1().child(switch))
+            .child(body)
             .into_any_element()
     }
 
-    /// An alignment or FASTA file as rows of residues coloured by kind,
-    /// a hundred columns at a time, with a switch to its text.
-    fn render_sequences(
+    /// The same selectable sequence reader is used by local and SSH previews.
+    pub(super) fn render_sequences(
         &self,
-        read: std::sync::Arc<crate::sequences::Alignment>,
+        reader: Entity<super::sequence_reader::Reader>,
+        input: &Entity<gpui_component::input::InputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use crate::sequences::{self, Residue};
-        const PAGE: usize = 100;
-        let muted = cx.theme().muted_foreground;
         let switch = Button::new("file-sequences-switch")
             .label(if self.file_as_text {
                 tr("Show as sequences")
@@ -1424,127 +1468,24 @@ impl Workspace {
             .xsmall()
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
+                this.document_passage = None;
                 this.file_as_text = !this.file_as_text;
                 cx.notify();
             }));
-        if self.file_as_text {
-            return div()
-                .v_flex()
-                .flex_1()
-                .min_h_0()
-                .child(div().h_flex().px_3().py_1().child(switch))
-                .child(self.render_text_preview())
-                .into_any_element();
-        }
-        let shown = read.rows.iter().map(String::len).max().unwrap_or(0);
-        let pages = shown.div_ceil(PAGE).max(1);
-        let page = self.sequence_page.min(pages - 1);
-        let (from, to) = (page * PAGE, ((page + 1) * PAGE).min(shown));
-        // Translucent, so the letters read on light and dark alike.
-        let colour = |kind: Residue| -> Option<Hsla> {
-            let hue = match kind {
-                Residue::Hydrophobic | Residue::Cytosine => 0.6,
-                Residue::Aromatic => 0.5,
-                Residue::Positive | Residue::Thymine => 0.0,
-                Residue::Negative => 0.83,
-                Residue::Polar | Residue::Adenine => 0.33,
-                Residue::Glycine | Residue::Guanine => 0.08,
-                Residue::Proline => 0.15,
-                Residue::Cysteine => 0.92,
-                Residue::Gap | Residue::Other => return None,
-            };
-            Some(hsla(hue, 0.65, 0.55, 0.35))
+        let body = if self.file_as_text {
+            super::surfaces::input(input, cx)
+                .disabled(true)
+                .h_full()
+                .into_any_element()
+        } else {
+            reader.into_any_element()
         };
-        let mut bar = div()
-            .h_flex()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(sequences::note(&read)),
-            )
-            .child(switch);
-        if pages > 1 {
-            bar = bar
-                .child(
-                    icon_button("file-sequences-back", "chevron-left", "Earlier columns")
-                        .disabled(page == 0)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sequence_page = this.sequence_page.saturating_sub(1);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(crate::i18n::fill(tr("Columns {}–{}"), &[&(from + 1), &to])),
-                )
-                .child(
-                    icon_button("file-sequences-next", "chevron-right", "Later columns")
-                        .disabled(page + 1 >= pages)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sequence_page = (page + 1).min(pages - 1);
-                            cx.notify();
-                        })),
-                );
-        }
-        let mut names = div().v_flex().flex_shrink_0().w(px(120.)).pr_2();
-        let mut rows = div().v_flex();
-        for (name, row) in read.names.iter().zip(&read.rows) {
-            names = names.child(
-                div()
-                    .h(px(18.))
-                    .truncate()
-                    .text_color(muted)
-                    .child(name.clone()),
-            );
-            let part = row
-                .get(from.min(row.len())..to.min(row.len()))
-                .unwrap_or_default()
-                .to_owned();
-            let highlights: Vec<_> = sequences::runs(&part, read.nucleic)
-                .into_iter()
-                .filter_map(|(range, kind)| {
-                    colour(kind).map(|background| {
-                        (
-                            range,
-                            HighlightStyle {
-                                background_color: Some(background),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                })
-                .collect();
-            rows = rows.child(
-                div()
-                    .h(px(18.))
-                    .whitespace_nowrap()
-                    .child(StyledText::new(part).with_highlights(highlights)),
-            );
-        }
         div()
             .v_flex()
             .flex_1()
             .min_h_0()
-            .child(bar)
-            .child(
-                div()
-                    .id("file-sequences")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .px_3()
-                    .py_2()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .child(div().h_flex().items_start().child(names).child(rows)),
-            )
+            .child(div().h_flex().px_3().py_1().child(switch))
+            .child(body)
             .into_any_element()
     }
 
@@ -1555,6 +1496,7 @@ impl Workspace {
             .xsmall()
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
+                this.document_passage = None;
                 this.file_as_text = true;
                 cx.notify();
             }));
@@ -1582,11 +1524,10 @@ impl Workspace {
     }
 
     /// A notebook as its cells and outputs, with a switch to its text.
-    fn render_notebook(
+    pub(super) fn render_notebook(
         &self,
-        path: &str,
-        book: String,
-        window: &mut Window,
+        book: &Entity<super::notebook_reader::Reader>,
+        text: &Entity<InputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let bar = div().h_flex().px_3().py_1().child(
@@ -1599,27 +1540,23 @@ impl Workspace {
                 .xsmall()
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.document_passage = None;
                     this.file_as_text = !this.file_as_text;
                     cx.notify();
                 })),
         );
         let body = if self.file_as_text {
-            self.render_text_preview()
-        } else {
             div()
                 .flex_1()
                 .min_h_0()
-                .p_3()
-                .child(
-                    surfaces::markdown(
-                        SharedString::from(format!("notebook-{path}")),
-                        book,
-                        window,
-                        cx,
-                    )
-                    .selectable(true)
-                    .scrollable(true),
-                )
+                .child(surfaces::input(text, cx).disabled(true).h_full())
+                .into_any_element()
+        } else {
+            div()
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(book.clone())
                 .into_any_element()
         };
         div()
@@ -1631,17 +1568,14 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A delimited file as a grid, with a switch to its text, which
-    /// `text` holds: a project file's or a host's.
+    /// CSV/TSV uses the same native range/cell reader as workbook previews.
     pub(super) fn render_table(
         &self,
-        table: &files::Table,
+        reader: Entity<super::workbook_view::Reader>,
         text: &Entity<InputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
-        let mut bar = div().h_flex().gap_3().px_3().py_1().child(
+        let bar = div().h_flex().gap_3().px_3().py_1().child(
             Button::new("file-table-switch")
                 .label(if self.file_as_text {
                     tr("Show as a table")
@@ -1651,89 +1585,64 @@ impl Workspace {
                 .xsmall()
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.document_passage = None;
                     this.file_as_text = !this.file_as_text;
                     cx.notify();
                 })),
         );
-        if self.file_as_text {
-            return div()
-                .v_flex()
-                .flex_1()
-                .min_h_0()
-                .child(bar)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(super::surfaces::input(text, cx).disabled(true).h_full()),
-                )
-                .into_any_element();
-        }
-        if let Some(note) = files::table_note(table) {
-            bar = bar.child(div().text_xs().text_color(muted).child(note));
-        }
-        let muted_ink = muted;
-        let line = |cells: &[String], head: bool| {
-            let mut row = div().h_flex().border_b_1().border_color(border);
-            for cell in cells {
-                let mut cell = div()
-                    .w(px(150.))
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .truncate()
-                    .text_xs()
-                    .child(cell.lines().next().unwrap_or_default().to_owned());
-                // The head is said with faded ink, not weight.
-                if head {
-                    cell = cell.text_color(muted_ink);
-                }
-                row = row.child(cell);
-            }
-            row
+        let body = if self.file_as_text {
+            super::surfaces::input(text, cx)
+                .disabled(true)
+                .h_full()
+                .into_any_element()
+        } else {
+            reader.into_any_element()
         };
-        let mut grid = div()
-            .id("file-table")
-            .flex_1()
-            .min_h_0()
-            .overflow_scroll()
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(line(&table.header, true));
-        for row in &table.rows {
-            grid = grid.child(line(row, false));
-        }
         div()
             .v_flex()
             .flex_1()
             .min_h_0()
             .child(bar)
-            .child(grid)
+            .child(body)
             .into_any_element()
     }
 
-    /// Whether the preview shows the file's text in the text field, where a
-    /// passage can be selected and read back: plain text, a script in the
-    /// editor, or a table shown as text. Rendered Markdown, pages, notebooks
-    /// and the viewers keep their selection to themselves.
-    fn preview_text_selectable(&self) -> bool {
+    /// Rendered readers supply passages through their current preview owner,
+    /// rather than reading the hidden source input.
+    pub(super) fn preview_rendered_selectable(&self) -> bool {
         let Some(content) = &self.files.preview else {
             return false;
         };
-        if files::preview_mode(content) != PreviewMode::Text || files::html_page(content) {
-            return false;
+        match files::preview_mode(content) {
+            PreviewMode::Markdown => true,
+            PreviewMode::Binary => {
+                files::is_document(&content.path) || wisp_app::workbook::is_workbook(&content.path)
+            }
+            PreviewMode::Text => {
+                !self.file_as_text
+                    && (files::html_page(content)
+                        || wisp_app::notebook::is_notebook(&content.path)
+                        || self
+                            .file_sequences
+                            .as_ref()
+                            .is_some_and(|(path, _)| path == &content.path)
+                        || self
+                            .file_workbook
+                            .as_ref()
+                            .is_some_and(|(path, _)| path == &content.path))
+            }
         }
-        let path = content.path.as_str();
-        let shown = |other: Option<&String>| other.is_some_and(|other| other == path);
-        if shown(self.file_sequences.as_ref().map(|(at, _)| at))
+    }
+
+    pub(super) fn preview_text_selectable(&self) -> bool {
+        let Some(content) = &self.files.preview else {
+            return false;
+        };
+        let shown = |other: Option<&String>| other.is_some_and(|other| other == &content.path);
+        let rendered = shown(self.file_sequences.as_ref().map(|(at, _)| at))
             || shown(self.file_structure.as_ref().map(|(at, _)| at))
-        {
-            return false;
-        }
-        let text = content.text.as_deref().unwrap_or_default();
-        if files::notebook(path, text).is_some() {
-            return false;
-        }
-        files::table(path, text).is_none() || self.file_as_text
+            || shown(self.file_workbook.as_ref().map(|(at, _)| at));
+        files::text_preview_selectable(content, self.file_as_text, rendered)
     }
 
     /// Looks up which tool call wrote the file being previewed.
@@ -1942,7 +1851,23 @@ impl Workspace {
             self.render_picture_bar(cx)
                 .map(IntoElement::into_any_element),
         );
-        parts.push(self.render_preview(window, cx));
+        parts.extend(
+            self.document_actions(false, cx)
+                .map(IntoElement::into_any_element),
+        );
+        parts.push(
+            div()
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.button == MouseButton::Right {
+                        this.open_document_selection_actions(false, cx);
+                    }
+                }))
+                .child(self.render_preview(window, cx))
+                .into_any_element(),
+        );
         parts
     }
 

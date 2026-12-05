@@ -175,6 +175,24 @@ pub fn provenance_open(row: &wisp_dto::native_conversations::Item) -> bool {
     row.ok != Some(true)
 }
 
+/// Resolve the owner again when an artifact action runs. A row rendered in a
+/// previous project, or removed by a refresh, must not navigate this window.
+pub fn artifact_provenance_session<'a>(
+    rendered_project: &str,
+    current_project: Option<&str>,
+    artifacts: &'a [ArtifactRow],
+    id: &str,
+) -> Option<&'a str> {
+    if current_project != Some(rendered_project) {
+        return None;
+    }
+    artifacts
+        .iter()
+        .find(|artifact| artifact.id == id)
+        .map(|artifact| artifact.session_id.as_str())
+        .filter(|session| !session.trim().is_empty())
+}
+
 /// One kept version of an artifact, in a line: which, how large, when.
 pub fn version_line(version: &wisp_server::desktop::ArtifactVersionRow, now: i64) -> String {
     let mut parts = vec![crate::i18n::fill(tr("Version {}"), &[&version.number])];
@@ -371,6 +389,61 @@ mod tests {
         assert!(provenance_open(&rows[3]));
         assert!(provenance_open(&rows[5]));
         assert!(PanelTab::ALL.contains(&PanelTab::Provenance));
+    }
+
+    #[test]
+    fn artifact_provenance_follows_the_owner_even_without_a_project_file() {
+        let artifact = ArtifactRow {
+            id: "figure".into(),
+            name: "plot.png".into(),
+            kind: "image/png".into(),
+            path: None,
+            created_at: 0,
+            size_bytes: None,
+            session_id: "older-conversation".into(),
+            session_title: "Earlier research".into(),
+        };
+        let rows = [artifact];
+        // Project-wide artifacts can belong to another conversation and need
+        // not still have a local file. Neither the name nor the path is an ID.
+        assert_eq!(
+            artifact_provenance_session("project", Some("project"), &rows, "figure"),
+            Some("older-conversation")
+        );
+        assert_eq!(
+            artifact_provenance_session("project", Some("project"), &rows, "plot.png"),
+            None
+        );
+    }
+
+    #[test]
+    fn artifact_provenance_refuses_stale_project_rows_and_missing_owners() {
+        let rows = [ArtifactRow {
+            id: "figure".into(),
+            name: "plot.png".into(),
+            kind: "image/png".into(),
+            path: Some("plot.png".into()),
+            created_at: 0,
+            size_bytes: None,
+            session_id: "owner".into(),
+            session_title: String::new(),
+        }];
+        for project in [None, Some("another-project")] {
+            assert_eq!(
+                artifact_provenance_session("project", project, &rows, "figure"),
+                None
+            );
+        }
+        assert_eq!(
+            artifact_provenance_session("project", Some("project"), &[], "figure"),
+            None
+        );
+        let mut rows = rows;
+        rows[0].session_id = "  ".into();
+        assert_eq!(
+            artifact_provenance_session("project", Some("project"), &rows, "figure"),
+            None
+        );
     }
     use serde_json::json;
 

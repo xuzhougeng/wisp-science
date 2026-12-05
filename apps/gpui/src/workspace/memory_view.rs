@@ -1,11 +1,11 @@
 //! The side panel's Memory tab: one switch, the habits the model is shown in
-//! every project, and this project's notes, which it can search. The editor
+//! every project, and the selected project's searchable notes. The editor
 //! and the delete question are layers inside the panel; the question before
 //! Clear all is a dialog over the window.
 use crate::i18n::tr;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable, StyledExt,
+    ActiveTheme, Disableable, Selectable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
 };
 
@@ -24,21 +24,133 @@ use crate::{
 };
 
 impl Workspace {
-    /// Reads what is remembered. Only the answer for the project that is
-    /// still open, to the latest request, is shown.
+    fn memory_project_name(&self) -> String {
+        self.memory_browse
+            .project()
+            .map(|id| {
+                self.projects
+                    .iter()
+                    .find(|project| project.id == id)
+                    .map(|project| project.name.clone())
+                    .unwrap_or_else(|| id.into())
+            })
+            .unwrap_or_else(|| tr("Choose a project").into())
+    }
+
+    /// Changing the memory browser does not change the conversation or where
+    /// its model can search. Editors and questions belong to the old choice.
+    fn choose_memory_project(
+        &mut self,
+        project: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layers.close(Layer::MemoryProjectMenu);
+        if self.memory_browse.project() != Some(project.as_str()) {
+            self.memory_browse.select(Some(project));
+            self.memory = None;
+            self.memory_target = None;
+            self.memory_suggested = None;
+            self.memory_suggesting = false;
+            self.error = None;
+            self.notice = None;
+            for layer in [
+                Layer::MemoryEditor,
+                Layer::ConfirmDeleteMemory,
+                Layer::ConfirmClearMemory,
+            ] {
+                self.layers.close(layer);
+            }
+            self.load_memory(window, cx);
+        } else if self.memory.is_none() {
+            self.error = None;
+            self.load_memory(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Leaving the tab also invalidates note reads that could otherwise reopen
+    /// an editor later. The selected project stays for the next visit.
+    pub(super) fn leave_memory(&mut self) {
+        self.memory_browse.cancel_edit();
+        self.memory_target = None;
+        self.memory_suggesting = false;
+        for layer in [
+            Layer::MemoryEditor,
+            Layer::MemoryProjectMenu,
+            Layer::ConfirmDeleteMemory,
+            Layer::ConfirmClearMemory,
+        ] {
+            self.layers.close(layer);
+        }
+    }
+
+    fn memory_project_picker(&self, cx: &mut Context<Self>) -> Div {
+        let open = self.layers.contains(Layer::MemoryProjectMenu);
+        let mut picker = div().v_flex().gap_1().mx_3().child(
+            Button::new("memory-project")
+                .label(self.memory_project_name())
+                .icon(glyph("folder"))
+                .small()
+                .selected(open)
+                .disabled(self.pending)
+                .tooltip(tr("Choose whose project notes to view or edit"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if !this.layers.close(Layer::MemoryProjectMenu) {
+                        this.memory_browse.cancel_edit();
+                        this.layers.open(Layer::MemoryProjectMenu);
+                        this.load_projects(window, cx);
+                    }
+                    cx.notify();
+                })),
+        );
+        if open {
+            let mut choices = div()
+                .id("memory-projects")
+                .v_flex()
+                .max_h(px(240.))
+                .overflow_y_scroll();
+            for project in &self.projects {
+                let id = project.id.clone();
+                choices = choices.child(
+                    Self::menu_row(
+                        SharedString::from(format!("memory-project-{id}")),
+                        project.name.clone(),
+                        project.workspace_dir.clone(),
+                        self.memory_browse.project() == Some(id.as_str()),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_memory_project(id.clone(), window, cx);
+                    })),
+                );
+            }
+            picker = picker.child(choices);
+        }
+        picker.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr(
+                    "Browsing memory does not change the open conversation's project.",
+                )),
+        )
+    }
+
+    /// Reads only the selected project's notes; a later selection or request
+    /// invalidates this result, including a trip away and back to the same id.
     pub(super) fn load_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.state.project.clone() else {
+        let Some(project) = self.memory_browse.project().map(str::to_owned) else {
             return;
         };
-        self.memory_request += 1;
-        let request = self.memory_request;
+        let request = self.memory_browse.load();
         let reply = self.backend.memory(project.clone());
         let tidy = self.backend.memory_tidy();
         self.show_memory_tidy(tidy, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update(cx, |this, cx| {
-                if this.state.project.as_ref() != Some(&project) || this.memory_request != request {
+                if !this.memory_browse.accepts_list(&request) {
                     return;
                 }
                 match result {
@@ -220,7 +332,7 @@ impl Workspace {
     }
 
     /// Runs one change to memory and reads it again. `then` runs only if the
-    /// same project is still open.
+    /// same editor in the same selected project is still open.
     fn change_memory<T: 'static>(
         &mut self,
         reply: Reply<T>,
@@ -230,17 +342,20 @@ impl Workspace {
     ) {
         self.pending = true;
         self.error = None;
-        let project = self.state.project.clone();
+        let editing = self.memory_browse.edit();
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.pending = false;
-                if this.state.project != project {
+                if !this.memory_browse.current(&editing.scope) {
+                    cx.notify();
                     return;
                 }
                 match result {
                     Ok(_) => {
-                        then(this, window, cx);
+                        if this.memory_browse.accepts_edit(&editing) {
+                            then(this, window, cx);
+                        }
                         this.load_memory(window, cx);
                     }
                     Err(error) => this.error = Some(error),
@@ -269,7 +384,10 @@ impl Workspace {
                 session: Some(session),
                 turn,
             }),
-        ) = (self.state.project.clone(), self.memory_target.clone())
+        ) = (
+            self.memory_browse.scope().project,
+            self.memory_target.clone(),
+        )
         else {
             return;
         };
@@ -277,11 +395,15 @@ impl Workspace {
             return;
         }
         self.memory_suggesting = true;
+        let editing = self.memory_browse.edit();
         self.error = None;
         let reply = self.backend.suggest_memory(project, session.clone(), turn);
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.memory_browse.accepts_edit(&editing) {
+                    return;
+                }
                 this.memory_suggesting = false;
                 // Only into the editor it was asked from.
                 let still = matches!(
@@ -317,6 +439,9 @@ impl Workspace {
             return;
         };
         let session = self.state.session.clone();
+        if let Some(project) = self.state.project.clone() {
+            self.choose_memory_project(project, window, cx);
+        }
         self.show_panel_tab(PanelTab::Memory, window, cx);
         self.open_memory_editor(
             Target::Remember {
@@ -405,8 +530,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.memory_browse.begin_edit();
+        self.memory_suggesting = false;
         self.memory_target = Some(target);
         self.memory_suggested = None;
+        self.layers.close(Layer::MemoryProjectMenu);
         self.layers.close(Layer::ConfirmDeleteMemory);
         self.layers.open(Layer::MemoryEditor);
         self.memory_text.update(cx, |input, cx| {
@@ -430,15 +558,22 @@ impl Workspace {
 
     /// Reads a note in full, then opens the editor on it.
     fn edit_note(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.state.project.clone() else {
+        let Some(project) = self.memory_browse.scope().project else {
             return;
         };
+        let editing = self.memory_browse.begin_edit();
         self.error = None;
+        self.layers.close(Layer::MemoryProjectMenu);
+        self.layers.close(Layer::ConfirmDeleteMemory);
+        self.memory_target = None;
         let reply = self.backend.memory_note(project.clone(), name.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.state.project.as_ref() != Some(&project) {
+                if !this.memory_browse.accepts_edit(&editing)
+                    || !this.layers.is_top(Layer::FilesPanel)
+                    || this.panel_tab != PanelTab::Memory
+                {
                     return;
                 }
                 match result {
@@ -463,6 +598,9 @@ impl Workspace {
         };
         let session = self.state.session.clone();
         let turn = crate::controls::turn_of(&self.rows, index);
+        if let Some(project) = self.state.project.clone() {
+            self.choose_memory_project(project, window, cx);
+        }
         self.show_panel_tab(PanelTab::Memory, window, cx);
         self.open_memory_editor(Target::Remember { session, turn }, text, window, cx);
     }
@@ -473,17 +611,22 @@ impl Workspace {
         if self.pending || !self.layers.contains(Layer::MemoryEditor) {
             return;
         }
-        let (Some(project), Some(target)) =
-            (self.state.project.clone(), self.memory_target.clone())
-        else {
+        let (Some(project), Some(target)) = (
+            self.memory_browse.scope().project,
+            self.memory_target.clone(),
+        ) else {
             return;
         };
         let text = self.memory_text.read(cx).value().to_string();
         // Only on success: a refused entry keeps the editor and its text.
         let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.memory_browse.cancel_edit();
+            let focused = this.layers.is_top(Layer::MemoryEditor);
             this.layers.close(Layer::MemoryEditor);
             this.memory_target = None;
-            this.focus_composer(window, cx);
+            if focused {
+                this.focus_composer(window, cx);
+            }
         };
         match target {
             Target::Remember { session, .. } => {
@@ -507,6 +650,8 @@ impl Workspace {
 
     fn close_memory_layer(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         if self.layers.close(layer) {
+            self.memory_browse.cancel_edit();
+            self.memory_suggesting = false;
             self.memory_target = None;
             self.focus_composer(window, cx);
             cx.notify();
@@ -514,6 +659,7 @@ impl Workspace {
     }
 
     fn ask_delete_memory(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.memory_browse.cancel_edit();
         self.memory_target = Some(target);
         self.layers.open(Layer::ConfirmDeleteMemory);
         cx.notify();
@@ -523,9 +669,10 @@ impl Workspace {
         if !self.layers.contains(Layer::ConfirmDeleteMemory) {
             return;
         }
-        let (Some(project), Some(target)) =
-            (self.state.project.clone(), self.memory_target.clone())
-        else {
+        let (Some(project), Some(target)) = (
+            self.memory_browse.scope().project,
+            self.memory_target.clone(),
+        ) else {
             return;
         };
         let done = |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
@@ -552,6 +699,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|view| !view.notes.is_empty())
         {
+            self.memory_browse.cancel_edit();
             self.layers.open(Layer::ConfirmClearMemory);
             cx.notify();
         }
@@ -563,7 +711,8 @@ impl Workspace {
         if self.pending || !self.layers.contains(Layer::ConfirmClearMemory) {
             return;
         }
-        let Some(project) = self.state.project.clone() else {
+        let scope = self.memory_browse.scope();
+        let Some(project) = scope.project.clone() else {
             return;
         };
         self.pending = true;
@@ -573,7 +722,8 @@ impl Workspace {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.pending = false;
-                if this.state.project.as_ref() != Some(&project) {
+                if !this.memory_browse.current(&scope) {
+                    cx.notify();
                     return;
                 }
                 this.layers.close(Layer::ConfirmClearMemory);
@@ -610,6 +760,12 @@ impl Workspace {
             "clear-memory",
             DialogWidth::Narrow,
             tr("Clear this project's notes?"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(self.memory_project_name()),
         )
         .child(div().text_sm().child(memory::clear_question(notes.len())))
         .child(names)
@@ -713,6 +869,13 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(surfaces::panel_header(target.title(), None, cx))
+            .child(surfaces::panel_note(
+                match target {
+                    Target::Habit(_) => tr("Shown to the model in every project.").into(),
+                    _ => crate::i18n::fill(tr("Project: {}"), &[&self.memory_project_name()]),
+                },
+                cx,
+            ))
             .child(editor)
     }
 
@@ -737,10 +900,11 @@ impl Workspace {
         }
         if asking {
             let what = match target {
-                Target::Note(_) => {
-                    tr("Delete this day's note? The file is removed from the project.")
-                }
-                _ => tr("Delete this habit? It stops applying in every project."),
+                Target::Note(_) => crate::i18n::fill(
+                    tr("Delete this day's note from {}?"),
+                    &[&self.memory_project_name()],
+                ),
+                _ => tr("Delete this habit? It stops applying in every project.").into(),
             };
             return card
                 .child(div().text_xs().text_color(cx.theme().danger).child(what))
@@ -825,6 +989,7 @@ impl Workspace {
         if let Some(error) = &self.error {
             list = list.child(div().px_3().child(error_banner(error, cx)));
         }
+        list = list.child(self.memory_project_picker(cx));
         let Some(view) = &self.memory else {
             return list
                 .child(surfaces::panel_empty(tr("Loading…"), cx))
@@ -897,14 +1062,18 @@ impl Workspace {
         let today = view.today.clone();
         list = list
             .child(
-                surfaces::panel_header(tr("This project's notes"), count(view.notes.len()), cx)
-                    .child(
-                        icon_button("note-new", "note-plus", "Open today's note").on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.edit_note(today.clone(), window, cx)
-                            }),
-                        ),
+                surfaces::panel_header(
+                    crate::i18n::fill(tr("Notes · {}"), &[&self.memory_project_name()]),
+                    count(view.notes.len()),
+                    cx,
+                )
+                .child(
+                    icon_button("note-new", "note-plus", "Open today's note").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.edit_note(today.clone(), window, cx)
+                        }),
                     ),
+                ),
             )
             .child(surfaces::panel_note(
                 tr("One per day, in .wisp/memory. The model searches them when it needs to."),

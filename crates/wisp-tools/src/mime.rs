@@ -37,6 +37,23 @@ pub fn mime_for_path(path: &Path) -> &'static str {
         Some("fasta" | "fa") => "text/x-fasta",
         Some("pdb") | Some("mol2") | Some("cif") => "chemical/x-pdb",
         Some("sdf" | "mol") => "chemical/x-mdl-molfile",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn generated_video_mime_is_preserved_for_artifacts() {
+        assert_eq!(
+            super::mime_for_path(std::path::Path::new("media/clip.mp4")),
+            "video/mp4"
+        );
+        assert_eq!(
+            super::mime_for_path(std::path::Path::new("clip.webm")),
+            "video/webm"
+        );
     }
 }

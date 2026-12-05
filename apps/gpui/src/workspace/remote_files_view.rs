@@ -153,10 +153,18 @@ impl Workspace {
         let Some(browse) = self.remote.as_mut().filter(|browse| browse.alias == alias) else {
             return;
         };
-        browse.look = Some(RemoteLook::new(alias.clone(), path.clone(), listed));
+        let look = RemoteLook::new(alias.clone(), path.clone(), listed);
+        let request = look.request;
+        browse.look = Some(look);
         self.remote_image = None;
         self.remote_pdf = None;
+        self.remote_rich_preview = None;
+        self.remote_workbook = None;
+        self.remote_sequences = None;
+        self.remote_structure = None;
         self.reset_picture(false);
+        self.document_passage = None;
+        self.remote_text_selection.get_mut().bind(None);
         self.file_as_text = false;
         self.layers.open(Layer::RemotePreview);
         let reply = self
@@ -170,7 +178,7 @@ impl Workspace {
                     .remote
                     .as_mut()
                     .and_then(|browse| browse.look.as_mut())
-                    .filter(|look| look.alias == alias && look.path == path)
+                    .filter(|look| look.request == request)
                 else {
                     return;
                 };
@@ -178,12 +186,69 @@ impl Workspace {
                     Ok(file) => {
                         look.answered(&file);
                         match file.body {
+                            wisp_server::desktop::RemoteFileBody::RichDocument(parts) => {
+                                this.remote_rich_preview =
+                                    Some(super::notebook_reader::Reader::from_parts(Ok(parts), cx));
+                            }
+                            wisp_server::desktop::RemoteFileBody::Workbook(book) => {
+                                this.remote_workbook =
+                                    Some(super::workbook_view::Reader::new(Ok(book), cx));
+                            }
                             wisp_server::desktop::RemoteFileBody::Pdf(bytes) => {
                                 this.remote_pdf = Some(super::pdf_reader::Reader::open(bytes, cx));
                             }
-                            wisp_server::desktop::RemoteFileBody::Text { text, .. } => this
-                                .remote_text
-                                .update(cx, |input, cx| input.set_value(text, window, cx)),
+                            wisp_server::desktop::RemoteFileBody::Text { text, truncated } => {
+                                this.remote_workbook =
+                                    files::table_preview(&path, &text, truncated).map(|table| {
+                                        super::workbook_view::Reader::from_table(
+                                            files::file_name(&path),
+                                            table,
+                                            truncated,
+                                            cx,
+                                        )
+                                    });
+
+                                this.remote_sequences =
+                                    crate::sequences::preview(&path, &text, truncated)
+                                        .map(|read| super::sequence_reader::Reader::new(read, cx));
+                                this.remote_structure = super::molecule_reader::supported(&path)
+                                    .then(|| {
+                                        super::molecule_reader::Reader::open(
+                                            path.clone(),
+                                            text.clone(),
+                                            truncated,
+                                            cx,
+                                        )
+                                    });
+                                if wisp_app::notebook::is_notebook(&path) {
+                                    this.remote_rich_preview =
+                                        Some(super::notebook_reader::Reader::open(
+                                            wisp_dto::notebook_preview::DocumentSource::Ssh {
+                                                alias: alias.clone(),
+                                                path: path.clone(),
+                                            },
+                                            text.clone(),
+                                            truncated,
+                                            &this.backend,
+                                            cx,
+                                        ));
+                                }
+                                if files::is_html(&path) && !truncated {
+                                    this.remote_rich_preview =
+                                        Some(super::notebook_reader::Reader::open_html(
+                                            wisp_dto::notebook_preview::DocumentSource::Ssh {
+                                                alias: alias.clone(),
+                                                path: path.clone(),
+                                            },
+                                            text.clone(),
+                                            truncated,
+                                            &this.backend,
+                                            cx,
+                                        ));
+                                }
+                                this.remote_text
+                                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                            }
                             wisp_server::desktop::RemoteFileBody::Picture {
                                 content_type,
                                 bytes,
@@ -191,7 +256,7 @@ impl Workspace {
                                 Some(format) => {
                                     this.remote_image = Some((
                                         remote_key(&alias, &path),
-                                        std::sync::Arc::new(Image::from_bytes(format, bytes)),
+                                        crate::picture_image::Picture::open(format, bytes, cx),
                                     ))
                                 }
                                 None => {
@@ -215,11 +280,17 @@ impl Workspace {
 
     /// Back from a host's file to its folder. Its bytes go with it.
     pub(super) fn close_remote_look(&mut self) {
+        self.document_passage = None;
+        self.remote_text_selection.get_mut().bind(None);
         if let Some(browse) = self.remote.as_mut() {
             browse.look = None;
         }
         self.remote_image = None;
         self.remote_pdf = None;
+        self.remote_rich_preview = None;
+        self.remote_workbook = None;
+        self.remote_sequences = None;
+        self.remote_structure = None;
         self.layers.close(Layer::RemotePreview);
     }
 
@@ -357,6 +428,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let owner = self.document_owner(crate::document_selection::Preview::Ssh {
+            request: look.request,
+            alias: look.alias.clone(),
+            path: look.path.clone(),
+        });
+        if let Some(reader) = &self.remote_rich_preview {
+            self.bind_document_reader(reader.clone(), owner.clone(), cx);
+        }
+        if let Some(reader) = &self.remote_pdf {
+            self.bind_pdf_reader(reader.clone(), owner.clone(), cx);
+        }
+        if let Some(reader) = &self.remote_sequences {
+            self.bind_sequence_reader(reader.clone(), owner.clone(), cx);
+        }
+        if let Some(reader) = &self.remote_workbook {
+            self.bind_workbook_reader(reader.clone(), owner.clone(), cx);
+        }
         let muted = cx.theme().muted_foreground;
         let name = files::file_name(&look.path).to_owned();
         let note = look.note();
@@ -380,6 +468,7 @@ impl Workspace {
                     }),
                 ),
             );
+        let mut raw_text = false;
         let body = match (&look.shown, look.message()) {
             (None, _) => surfaces::panel_empty(tr("Loading preview…"), cx).into_any_element(),
             (Some(Err(_)), Some(message)) => surfaces::panel_empty(crate::i18n::host(&message), cx)
@@ -399,6 +488,18 @@ impl Workspace {
                     }
                 }
             }
+            (Some(Ok(RemoteShown::RichDocument)), None) => div()
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(self.remote_rich_preview.clone())
+                .into_any_element(),
+            (Some(Ok(RemoteShown::Workbook)), None) => div()
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(self.remote_workbook.clone())
+                .into_any_element(),
             (Some(Ok(RemoteShown::Pdf)), None) => div()
                 .v_flex()
                 .flex_1()
@@ -409,7 +510,22 @@ impl Workspace {
                 Some(Ok(shown @ (RemoteShown::Document(text) | RemoteShown::Text { text, .. }))),
                 None,
             ) => {
-                if matches!(shown, RemoteShown::Document(_))
+                if let Some(reader) = &self.remote_sequences {
+                    raw_text = self.file_as_text;
+                    self.render_sequences(reader.clone(), &self.remote_text, cx)
+                } else if let Some(reader) = &self.remote_structure {
+                    raw_text = self.file_as_text;
+                    self.render_structure(reader.clone(), &self.remote_text, cx)
+                } else if let Some(book) = self.remote_rich_preview.as_ref().filter(|_| {
+                    wisp_app::notebook::is_notebook(&look.path) || files::is_html(&look.path)
+                }) {
+                    raw_text = self.file_as_text;
+                    if files::is_html(&look.path) {
+                        self.render_html(book, &self.remote_text, cx)
+                    } else {
+                        self.render_notebook(book, &self.remote_text, cx)
+                    }
+                } else if matches!(shown, RemoteShown::Document(_))
                     || files::shows_as_markdown(&look.path, text)
                 {
                     div()
@@ -427,12 +543,15 @@ impl Workspace {
                                 cx,
                             )
                             .selectable(true)
+                            .on_selection(self.document_selection_listener(owner.clone(), cx))
                             .scrollable(true),
                         )
                         .into_any_element()
-                } else if let Some(table) = files::table(&look.path, text) {
-                    self.render_table(&table, &self.remote_text, cx)
+                } else if let Some(table) = &self.remote_workbook {
+                    raw_text = self.file_as_text;
+                    self.render_table(table.clone(), &self.remote_text, cx)
                 } else {
+                    raw_text = true;
                     div()
                         .flex_1()
                         .min_h_0()
@@ -447,6 +566,7 @@ impl Workspace {
             // Every other answer has a message.
             (Some(_), None) => div().into_any_element(),
         };
+        self.bind_remote_text_selection(raw_text.then_some(owner), window, cx);
         div()
             .v_flex()
             .flex_1()
@@ -463,7 +583,19 @@ impl Workspace {
                         &[&look.alias, &look.path],
                     )),
             )
-            .child(body)
+            .children(self.document_actions(true, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .v_flex()
+                    .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        if event.button == MouseButton::Right {
+                            this.open_document_selection_actions(true, cx);
+                        }
+                    }))
+                    .child(body),
+            )
     }
 
     /// The chosen host's folder, when one is being looked at.

@@ -196,8 +196,10 @@ pub fn tool_icon(item: &Item) -> &'static str {
         || matches!(kind, "search" | "fetch")
     {
         "search"
-    } else if matches!(name, "explore" | "map_items" | "task" | "Task")
-        || name.contains("agent")
+    } else if matches!(
+        name,
+        "explore" | "map_items" | "task" | "Task" | "run_selected_workflow"
+    ) || name.contains("agent")
         || name.contains("delegate")
         || name.contains("swarm")
     {
@@ -707,6 +709,7 @@ mod tests {
         assert_eq!(tool_icon(&named("pubmed_search_articles")), "search");
         assert_eq!(tool_icon(&named("explore")), "swarm");
         assert_eq!(tool_icon(&named("delegate_to_agents")), "swarm");
+        assert_eq!(tool_icon(&named("run_selected_workflow")), "swarm");
         assert_eq!(tool_icon(&named("update_plan")), "wrench");
         // An ACP agent's call is known by its kind.
         assert_eq!(

@@ -1,5 +1,38 @@
 //! Match saved passages against rendered text, including selections spanning blocks.
+use gpui::{Pixels, Point, SharedString};
+use std::sync::Mutex;
 use std::{ops::Range, sync::Arc};
+
+/// One render's explicit request to locate a passage. Layout, rather than
+/// character counts or Markdown offsets, supplies its window coordinates.
+#[derive(Clone, Debug)]
+pub(super) struct ExcerptLocator {
+    pub passage: SharedString,
+    position: Arc<Mutex<Option<Point<Pixels>>>>,
+}
+
+impl PartialEq for ExcerptLocator {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.position, &other.position)
+    }
+}
+
+impl ExcerptLocator {
+    pub fn new(passage: SharedString) -> Self {
+        Self {
+            passage,
+            position: Arc::default(),
+        }
+    }
+
+    pub fn record(&self, position: Point<Pixels>) {
+        *self.position.lock().unwrap() = Some(position);
+    }
+
+    pub fn position(&self) -> Option<Point<Pixels>> {
+        *self.position.lock().unwrap()
+    }
+}
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct ExcerptMarks(Option<Arc<[String]>>);
@@ -9,6 +42,13 @@ fn squash(text: &str) -> String {
 }
 
 impl ExcerptMarks {
+    /// First visible byte of the first match, across any number of runs.
+    pub(super) fn first(&self, runs: &[&str]) -> Option<(usize, usize)> {
+        self.ranges(runs)
+            .iter()
+            .enumerate()
+            .find_map(|(run, ranges)| ranges.first().map(|range| (run, range.start)))
+    }
     pub fn new<'a>(excerpts: impl IntoIterator<Item = &'a str>) -> Self {
         let mut words: Vec<_> = excerpts
             .into_iter()
@@ -99,5 +139,14 @@ mod tests {
         );
         assert!(ExcerptMarks::new([" "]).same(&ExcerptMarks::default()));
         assert!(marks.same(&marks.clone()));
+    }
+
+    #[test]
+    fn excerpt_locations_choose_the_first_utf8_match_across_rendered_runs() {
+        let marks = ExcerptMarks::new(["根 β\nend"]);
+        let runs = ["before", "前缀 根 ", "β", " end", "根βend"];
+        assert_eq!(marks.first(&runs), Some((1, "前缀 ".len())));
+        assert_eq!(ExcerptMarks::new(["missing"]).first(&runs), None);
+        assert_eq!(ExcerptMarks::new([" \n"]).first(&runs), None);
     }
 }

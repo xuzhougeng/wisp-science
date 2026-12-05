@@ -8,7 +8,10 @@
 //! Which turns are chosen, what is quoted and what is kept; the dialog is
 //! drawn in `workspace::reuse_view`.
 use crate::i18n::{fill, tr};
-use wisp_dto::{SessionExcerpt, SessionSearchInfo, native_conversations::Item};
+use wisp_dto::{
+    SessionExcerpt,
+    native_conversations::{Item, ReuseDestination, ReuseDestinations},
+};
 use wisp_server::desktop::TurnRef;
 
 /// The first turn of a range being chosen, in one conversation.
@@ -170,33 +173,72 @@ pub fn memory_text(excerpt: &SessionExcerpt, draft: &str) -> String {
     )
 }
 
-/// The conversations of `project` a quote can be put in, newest first as
-/// listed, whose title has `query` in it: not the source, not a subagent's
-/// (`dispatched`), which takes no messages from the user, and not an
-/// archived one, which is read-only.
-pub fn destinations<'a>(
-    listed: &'a [SessionSearchInfo],
-    project: &str,
-    source: &str,
-    dispatched: impl Fn(&str) -> bool,
-    query: &str,
-) -> Vec<&'a SessionSearchInfo> {
-    let query = query.trim().to_lowercase();
-    listed
-        .iter()
-        .filter(|row| {
-            row.project_id == project
-                && row.id != source
-                && !row.shelved
-                && !dispatched(&row.id)
-                && (query.is_empty() || row.title.to_lowercase().contains(&query))
-        })
-        .collect()
+/// One dialog's independently searched list. Only a successful response moves
+/// the page count forward; retrying a failure asks for the same next page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DestinationList {
+    pub rows: Vec<ReuseDestination>,
+    pub more: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    query: String,
+    pages: usize,
+    request: u64,
+}
+
+impl DestinationList {
+    pub fn load(&mut self, query: &str, more: bool) -> Option<(u64, usize)> {
+        let query = query.trim();
+        if more && (self.loading || !self.more) {
+            return None;
+        }
+        if self.query != query {
+            self.query = query.to_owned();
+            self.rows.clear();
+            self.pages = 0;
+            self.more = false;
+        }
+        self.loading = true;
+        self.error = None;
+        self.request += 1;
+        Some((
+            self.request,
+            if more {
+                self.pages + 1
+            } else {
+                self.pages.max(1)
+            },
+        ))
+    }
+
+    pub fn receive(
+        &mut self,
+        request: u64,
+        pages: usize,
+        reply: Result<ReuseDestinations, String>,
+    ) -> bool {
+        if request != self.request || !self.loading {
+            return false;
+        }
+        self.loading = false;
+        match reply {
+            Ok(list) => {
+                self.rows = list.rows;
+                self.more = list.more;
+                self.pages = pages;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        true
+    }
 }
 
 /// The dialog, for one excerpt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dialog {
+    /// Keeps delayed replies out of a reopened dialog for the same turns.
+    pub id: uuid::Uuid,
+    pub destinations: DestinationList,
     pub excerpt: SessionExcerpt,
     /// The turns, as the host is asked for an experience from them.
     pub first: TurnRef,
@@ -219,6 +261,8 @@ pub struct Dialog {
 impl Dialog {
     pub fn open(excerpt: SessionExcerpt, first: TurnRef, last: TurnRef) -> Self {
         Self {
+            id: uuid::Uuid::new_v4(),
+            destinations: Default::default(),
             excerpt,
             first,
             last,
@@ -417,37 +461,6 @@ mod tests {
     }
 
     #[test]
-    fn a_quote_goes_to_a_writable_conversation_of_the_project_other_than_the_source() {
-        let row = |id: &str, project: &str, title: &str, shelved: bool| SessionSearchInfo {
-            id: id.into(),
-            project_id: project.into(),
-            project_name: String::new(),
-            title: title.into(),
-            ts: 0,
-            activity_at: 0,
-            status: String::new(),
-            shelved,
-        };
-        let listed = [
-            row("s", "p", "Source", false),
-            row("a", "p", "QC of counts", false),
-            row("b", "p", "Old counts", true),
-            row("c", "q", "Counts elsewhere", false),
-            row("d", "p", "Subagent counts", false),
-            row("e", "p", "Plots", false),
-        ];
-        let ids = |query: &str| {
-            destinations(&listed, "p", "s", |id| id == "d", query)
-                .into_iter()
-                .map(|row| row.id.as_str())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids(""), ["a", "e"]);
-        assert_eq!(ids("  COUNTS "), ["a"]);
-        assert!(ids("nothing").is_empty());
-    }
-
-    #[test]
     fn a_draft_is_asked_for_one_at_a_time_and_only_the_latest_fills_the_field() {
         let turn = TurnRef {
             from_end: 0,
@@ -478,5 +491,59 @@ mod tests {
         dialog.busy = true;
         assert!(dialog.generate().is_none());
         assert!(!dialog.can_attach("draft") && !dialog.can_save("draft"));
+    }
+
+    #[test]
+    fn destination_pages_retry_without_skipping_and_ignore_old_search_results() {
+        let page = |ids: &[&str], more| ReuseDestinations {
+            rows: ids
+                .iter()
+                .map(|id| ReuseDestination {
+                    id: (*id).into(),
+                    title: (*id).into(),
+                })
+                .collect(),
+            more,
+        };
+        let mut list = DestinationList::default();
+        let (first, pages) = list.load("", false).unwrap();
+        assert_eq!(pages, 1);
+        assert!(list.receive(first, pages, Ok(page(&["recent"], true))));
+        let (second, pages) = list.load("", true).unwrap();
+        assert_eq!(pages, 2);
+        assert!(list.load("", true).is_none());
+        assert!(list.receive(second, pages, Err("offline".into())));
+        assert_eq!(list.rows[0].id, "recent");
+        let (retry, pages) = list.load("", true).unwrap();
+        assert_eq!(pages, 2);
+        assert!(list.receive(retry, pages, Ok(page(&["recent", "older"], false))));
+        assert_eq!(list.rows.len(), 2);
+        assert!(list.load("", true).is_none());
+        let (old, _) = list.load("older", false).unwrap();
+        let (new, pages) = list.load("  another title  ", false).unwrap();
+        assert_eq!(pages, 1);
+        assert!(list.rows.is_empty());
+        assert!(!list.receive(old, 1, Ok(page(&["older"], false))));
+        assert!(list.loading);
+        assert!(list.receive(new, pages, Ok(page(&["matched"], false))));
+        assert!(!list.receive(new, pages, Ok(page(&["duplicate reply"], false))));
+        assert_eq!(list.rows[0].id, "matched");
+    }
+
+    #[test]
+    fn reopening_the_same_turns_uses_a_distinct_reply_identity() {
+        let turn = TurnRef {
+            from_end: 0,
+            text: "q".into(),
+        };
+        let mut first = Dialog::open(excerpt("same", 0, 0), turn.clone(), turn.clone());
+        let mut reopened = Dialog::open(excerpt("same", 0, 0), turn.clone(), turn);
+        assert_ne!(first.id, reopened.id);
+        assert_eq!(first.generate(), reopened.generate());
+        assert_eq!(
+            first.destinations.load("", false),
+            reopened.destinations.load("", false)
+        );
+        // Tickets alone repeat; UI callbacks also require the dialog identity.
     }
 }

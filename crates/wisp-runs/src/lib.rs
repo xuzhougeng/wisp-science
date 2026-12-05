@@ -8,6 +8,7 @@ pub mod background;
 pub mod browser;
 pub mod context_probe;
 pub mod exploration_isolation;
+pub mod external_history;
 pub mod harvest;
 pub mod mime;
 pub mod openssh;

@@ -93,6 +93,7 @@ pub(crate) struct ContextRuntimeLauncher {
     runner: Arc<dyn RunCommandRunner>,
     ready: ReadyGate,
     spawn: Arc<dyn SpawnWorker>,
+    local_envs: Vec<(String, String)>,
 }
 
 impl ContextRuntimeLauncher {
@@ -111,7 +112,65 @@ impl ContextRuntimeLauncher {
             runner,
             ready: ssh_hosts::require_managed_ssh_ready,
             spawn: Arc::new(ProcessSpawn),
+            local_envs: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_local_envs(mut self, envs: Vec<(String, String)>) -> Self {
+        self.local_envs = envs;
+        self
+    }
+
+    /// Saved local paths (including imported probe results) override managed
+    /// discovery, just as on the legacy host. Read them at each launch so a
+    /// restart uses an edit without disturbing another live interpreter.
+    async fn launch_local(&self, key: &RuntimeKey, root: &Path) -> Result<LaunchedRuntime> {
+        let context = self.store.get_execution_context(LOCAL_CONTEXT_ID).await?;
+        let interpreter = context
+            .as_ref()
+            .map(|context| local_override(context, key.language))
+            .transpose()?
+            .flatten();
+        let Some(mut interpreter) = interpreter else {
+            return self.local.launch(key, root).await;
+        };
+        let context = context.expect("an override has a context");
+        let (worker, language, shared) = match key.language {
+            RuntimeLanguage::Python => (&self.python_worker, "python", InterpreterLanguage::Python),
+            RuntimeLanguage::R => (&self.r_worker, "r", InterpreterLanguage::R),
+        };
+        if !worker.is_file() {
+            bail!(
+                "{language} runtime worker not found at {}",
+                worker.display()
+            );
+        }
+        interpreter = local_program(&interpreter)
+            .ok_or_else(|| anyhow!("{language} interpreter not found at {interpreter}"))?
+            .to_string_lossy()
+            .into_owned();
+        if key.language == RuntimeLanguage::R {
+            interpreter = wisp_runtime::direct_rscript(Path::new(&interpreter))
+                .to_string_lossy()
+                .into_owned();
+        }
+        let mut envs = wisp_runtime::conda_prefix_envs(Path::new(&interpreter));
+        // Preserve the existing credential boundary: local Python only.
+        if key.language == RuntimeLanguage::Python {
+            envs.extend(self.local_envs.clone());
+        }
+        let command = runtime_launch::build_attached_command(
+            &context,
+            shared,
+            &interpreter,
+            worker,
+            None,
+            root,
+        )
+        .map_err(anyhow::Error::msg)?;
+        self.spawn
+            .spawn(&command, &envs, language, interpreter, false)
+            .await
     }
 
     #[cfg(test)]
@@ -126,7 +185,7 @@ impl ContextRuntimeLauncher {
 impl RuntimeLauncher for ContextRuntimeLauncher {
     async fn launch(&self, key: &RuntimeKey, project_root: &Path) -> Result<LaunchedRuntime> {
         if key.context_id == LOCAL_CONTEXT_ID {
-            return self.local.launch(key, project_root).await;
+            return self.launch_local(key, project_root).await;
         }
         let context = self
             .store
@@ -221,6 +280,55 @@ impl RuntimeLauncher for ContextRuntimeLauncher {
     }
 }
 
+/// The shared configuration tool accepts a path or a bare command. Resolve
+/// exactly that command on PATH, never another Python/R as a fallback.
+pub(crate) fn local_program(interpreter: &str) -> Option<PathBuf> {
+    local_program_with(interpreter, |command| which::which(command).ok())
+}
+
+fn local_program_with(
+    interpreter: &str,
+    lookup: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let path = Path::new(interpreter);
+    if path.is_file() {
+        return std::path::absolute(path).ok();
+    }
+    if !interpreter.is_empty() && !interpreter.contains(['/', '\\']) && !path.is_absolute() {
+        return lookup(interpreter).filter(|path| path.is_file());
+    }
+    None
+}
+
+pub(crate) fn local_override(
+    context: &wisp_store::ExecutionContext,
+    language: RuntimeLanguage,
+) -> Result<Option<String>> {
+    let config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&context.config_json)?;
+    let found: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&context.capabilities_json)?;
+    let keys = match language {
+        RuntimeLanguage::Python => ["python_executable", "python_path"],
+        RuntimeLanguage::R => ["rscript_executable", "rscript_path"],
+    };
+    let configured = keys
+        .iter()
+        .filter_map(|key| config.get(*key))
+        .chain(found.get(keys[0]))
+        .any(|value| {
+            !value.is_null() && value.as_str().is_none_or(|value| !value.trim().is_empty())
+        });
+    if !configured {
+        return Ok(None);
+    }
+    match language {
+        RuntimeLanguage::Python => runtime_launch::resolve_python_interpreter(context, || None),
+        RuntimeLanguage::R => runtime_launch::resolve_r_interpreter(context, || None),
+    }
+    .map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,18 +388,22 @@ mod tests {
 
     /// Keeps the command it was given and starts nothing.
     #[derive(Default)]
-    struct Recorded(Mutex<Vec<(AttachedCommand, &'static str, String)>>);
+    struct Recorded(
+        Mutex<Vec<(AttachedCommand, &'static str, String)>>,
+        Mutex<Vec<Vec<(String, String)>>>,
+    );
 
     #[async_trait]
     impl SpawnWorker for Recorded {
         async fn spawn(
             &self,
             command: &AttachedCommand,
-            _: &[(String, String)],
+            envs: &[(String, String)],
             language: &'static str,
             interpreter: String,
             _: bool,
         ) -> Result<LaunchedRuntime> {
+            self.1.lock().unwrap().push(envs.to_vec());
             self.0
                 .lock()
                 .unwrap()
@@ -321,8 +433,257 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn local_program_resolves_only_the_configured_path_or_command() {
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("custom python");
+        std::fs::write(&program, "fixture").unwrap();
+        let lookup = |name: &str| (name == "custom-python").then(|| program.clone());
+        assert_eq!(
+            local_program_with("custom-python", lookup),
+            Some(program.clone())
+        );
+        assert_eq!(
+            local_program_with(&program.to_string_lossy(), |_| panic!(
+                "absolute paths do not search PATH"
+            )),
+            Some(program.clone())
+        );
+        assert!(local_program_with("missing", lookup).is_none());
+        assert!(local_program_with("/missing/custom-python", |_| panic!(
+            "missing paths must not fall back"
+        ))
+        .is_none());
+        assert!(local_program_with("custom-python --option", lookup).is_none());
+    }
+
+    #[tokio::test]
+    async fn local_interpreter_overrides_apply_on_restart_and_clear_to_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = wisp_store::Store::open(&temp.path().join("settings.sqlite"))
+            .await
+            .unwrap();
+        let worker = temp.path().join("worker.py");
+        let r_worker = temp.path().join("worker.R");
+        let python = temp.path().join("chosen python");
+        let replacement = temp.path().join("another python");
+        let rscript = temp.path().join("chosen Rscript");
+        for path in [&worker, &r_worker, &python, &replacement, &rscript] {
+            std::fs::write(path, "fixture").unwrap();
+        }
+        let runner = Arc::new(FakeRunner {
+            exits: Mutex::default(),
+            commands: Mutex::default(),
+        });
+        let fallback = Arc::new(Local(Mutex::default()));
+        let spawned = Arc::new(Recorded::default());
+        let launcher = ContextRuntimeLauncher::new(
+            fallback.clone(),
+            store.clone(),
+            worker.clone(),
+            r_worker.clone(),
+            runner.clone(),
+        )
+        .with_local_envs(vec![("WISP_TEST_KEY".into(), "fixture-only".into())])
+        .with_seams(not_checked, spawned.clone());
+        let manager = wisp_runtime::RuntimeManager::new(Arc::new(launcher));
+        let root = temp.path().to_path_buf();
+        let key = RuntimeKey::python("project", "local");
+        wisp_runs::runtime_launch::save_interpreter_config(
+            &store,
+            "local",
+            &python.to_string_lossy(),
+            &rscript.to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        let first = manager.start(key.clone(), root.clone()).await.unwrap();
+        assert_eq!(
+            first.interpreter.as_deref(),
+            Some(python.to_string_lossy().as_ref())
+        );
+        wisp_runs::runtime_launch::save_runtime_interpreter(
+            &store,
+            "local",
+            InterpreterLanguage::Python,
+            &replacement.to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        let kept = manager.start(key.clone(), root.clone()).await.unwrap();
+        assert_eq!(kept.runtime_id, first.runtime_id);
+        let changed = manager.restart(key.clone(), root.clone()).await.unwrap();
+        assert_eq!(
+            changed.interpreter.as_deref(),
+            Some(replacement.to_string_lossy().as_ref())
+        );
+        assert!(changed.generation > first.generation);
+        let r_key = RuntimeKey::r("project", "local");
+        manager.start(r_key.clone(), root.clone()).await.unwrap();
+        {
+            let calls = spawned.0.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert_eq!(calls[0].0.program, python);
+            assert_eq!(calls[0].0.args, vec![worker.into_os_string()]);
+            assert_eq!(calls[0].0.cwd.as_ref(), Some(&root));
+            assert_eq!(calls[2].0.program, rscript);
+            assert_eq!(
+                calls[2].0.args,
+                vec!["--vanilla".into(), r_worker.into_os_string()]
+            );
+        }
+        let supplied = spawned.1.lock().unwrap().clone();
+        assert!(supplied[..2]
+            .iter()
+            .all(|envs| envs.contains(&("WISP_TEST_KEY".into(), "fixture-only".into()))));
+        assert!(!supplied[2].iter().any(|(name, _)| name == "WISP_TEST_KEY"));
+        // A missing explicit path must fail, without silently choosing a
+        // different interpreter; clearing it intentionally restores discovery.
+        wisp_runs::runtime_launch::save_runtime_interpreter(
+            &store,
+            "local",
+            InterpreterLanguage::Python,
+            &root.join("gone").to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        assert!(manager.restart(key.clone(), root.clone()).await.is_err());
+        assert!(fallback.0.lock().unwrap().is_empty());
+        wisp_runs::runtime_launch::save_runtime_interpreter(
+            &store,
+            "local",
+            InterpreterLanguage::Python,
+            "",
+        )
+        .await
+        .unwrap();
+        manager.restart(key.clone(), root).await.unwrap();
+        assert_eq!(*fallback.0.lock().unwrap(), vec!["local"]);
+        assert!(runner.commands.lock().unwrap().is_empty());
+        manager.stop(&key).await;
+        manager.stop(&r_key).await;
+    }
+
     fn not_checked(context: &wisp_store::ExecutionContext) -> Result<(), String> {
         Err(format!("no successful probe yet for {}", context.id))
+    }
+
+    #[tokio::test]
+    async fn wsl_interpreter_path_edits_apply_on_restart_and_clearing_restores_detection() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = wisp_store::Store::open(&temp.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let mut context =
+            wisp_store::ExecutionContext::new("wsl:Ubuntu-Lab", "Ubuntu Lab").unwrap();
+        context.config_json = serde_json::json!({"distro":"Ubuntu Lab"}).to_string();
+        context.capabilities_json = serde_json::json!({"python_executable":"/usr/bin/python3", "rscript_executable":"/usr/bin/Rscript", "r_jsonlite":true}).to_string();
+        store.upsert_execution_context(&context).await.unwrap();
+        let worker = temp.path().join("worker.py");
+        let r_worker = temp.path().join("worker.R");
+        std::fs::write(&worker, "fake worker, never run").unwrap();
+        std::fs::write(&r_worker, "fake worker, never run").unwrap();
+        let runner = Arc::new(FakeRunner {
+            exits: Mutex::new([0; 6].into()),
+            commands: Mutex::default(),
+        });
+        let spawned = Arc::new(Recorded::default());
+        let launcher = ContextRuntimeLauncher::new(
+            Arc::new(Local(Mutex::default())),
+            store.clone(),
+            worker,
+            r_worker,
+            runner.clone(),
+        )
+        .with_seams(not_checked, spawned.clone());
+        let manager = wisp_runtime::RuntimeManager::new(Arc::new(launcher));
+        let root = temp.path().join("project with spaces");
+        let keys = [
+            RuntimeKey::python("project", &context.id),
+            RuntimeKey::r("project", &context.id),
+        ];
+        if !cfg!(windows) {
+            assert!(manager
+                .start(keys[0].clone(), root)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("require Windows"));
+            assert!(spawned.0.lock().unwrap().is_empty());
+            assert!(runner.commands.lock().unwrap().is_empty());
+            manager.shutdown_all().await;
+            return;
+        }
+        for key in &keys {
+            manager.start(key.clone(), root.clone()).await.unwrap();
+        }
+        wisp_runs::runtime_launch::save_interpreter_config(
+            &store,
+            &context.id,
+            "/opt/lab env/bin/python",
+            "/opt/lab env/bin/Rscript",
+        )
+        .await
+        .unwrap();
+        assert!(manager.list().iter().all(|row| row
+            .interpreter
+            .as_deref()
+            .unwrap()
+            .starts_with("/usr/bin/")));
+        for key in &keys {
+            manager.restart(key.clone(), root.clone()).await.unwrap();
+        }
+        assert!(manager.list().iter().all(|row| row
+            .interpreter
+            .as_deref()
+            .unwrap()
+            .starts_with("/opt/lab env/bin/")));
+        wisp_runs::runtime_launch::save_interpreter_config(&store, &context.id, "", "")
+            .await
+            .unwrap();
+        for key in &keys {
+            manager.restart(key.clone(), root.clone()).await.unwrap();
+        }
+        assert!(manager.list().iter().all(|row| row
+            .interpreter
+            .as_deref()
+            .unwrap()
+            .starts_with("/usr/bin/")));
+        {
+            let recorded = spawned.0.lock().unwrap();
+            assert_eq!(recorded.len(), 6);
+            assert_eq!(
+                recorded
+                    .iter()
+                    .map(|(_, _, path)| path.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "/usr/bin/python3",
+                    "/usr/bin/Rscript",
+                    "/opt/lab env/bin/python",
+                    "/opt/lab env/bin/Rscript",
+                    "/usr/bin/python3",
+                    "/usr/bin/Rscript"
+                ]
+            );
+            for (command, _, path) in recorded.iter() {
+                assert_eq!(command.program, Path::new("wsl.exe"));
+                assert!(command.args.iter().any(|arg| arg == "Ubuntu Lab"));
+                assert!(command.args.iter().any(|arg| arg == root.as_os_str()));
+                assert!(
+                    command
+                        .args
+                        .last()
+                        .unwrap()
+                        .to_string_lossy()
+                        .contains(path),
+                    "{:?}",
+                    command.args
+                );
+            }
+        }
+        assert_eq!(runner.commands.lock().unwrap().len(), 6);
+        manager.shutdown_all().await;
     }
 
     #[tokio::test]

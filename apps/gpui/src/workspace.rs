@@ -10,6 +10,7 @@ mod centre_view;
 mod compact_view;
 mod conversation_actions;
 mod demos_view;
+mod document_selection_view;
 mod docx_review_view;
 mod explore_view;
 mod favorites_view;
@@ -30,6 +31,8 @@ mod memory_view;
 mod memos_view;
 mod merge_view;
 mod model_view_dialog;
+mod molecule_reader;
+mod notebook_reader;
 mod notebook_view;
 mod notices_view;
 mod onboarding_view;
@@ -52,6 +55,7 @@ mod run_cards_view;
 mod run_review_view;
 mod runtime_console_view;
 mod schedules_view;
+mod sequence_reader;
 mod settings_acp;
 mod settings_browser;
 mod settings_channels;
@@ -62,6 +66,7 @@ mod settings_experts;
 mod settings_hooks;
 mod settings_lab;
 mod settings_mcp;
+mod settings_media;
 mod settings_network;
 mod settings_plugins;
 mod settings_quick;
@@ -79,13 +84,16 @@ mod stream_recovery_view;
 mod surfaces;
 mod tabs_view;
 mod terminal_view;
+mod timer_view;
 mod trajectory_view;
 mod transcript_links;
 mod transfer_view;
 mod transfers_view;
+mod updates_view;
 mod webview_import_view;
 #[cfg(feature = "window-benchmark")]
 pub(crate) mod window_benchmark;
+mod workbook_view;
 
 use crate::i18n::tr;
 use std::{
@@ -143,6 +151,7 @@ use crate::{
 };
 
 pub struct Workspace {
+    browser_window: String,
     backend: Backend,
     state: WorkspaceState,
     /// Home page or one project, under whatever layers are open.
@@ -175,6 +184,7 @@ pub struct Workspace {
     slash_skills: Vec<wisp_dto::native_conversations::ReferenceOption>,
     /// Options, usage and remembered approvals of the open conversation.
     status: Option<ConversationStatus>,
+    session_permission_pending: Option<crate::state::Selection>,
     /// Counts snapshot polls, so the status is refreshed about once a second.
     status_tick: u8,
     /// The artifact whose versions are shown, and the versions read.
@@ -198,6 +208,8 @@ pub struct Workspace {
     /// Where the research archive dialog stands.
     archive: Option<archive_view::ArchiveView>,
     archive_error: Option<String>,
+    archive_task: archive::Task,
+    archive_working: bool,
     /// Bringing the open branch back, and its summary's field.
     merge: Option<merge_view::MergeView>,
     merge_error: Option<String>,
@@ -208,6 +220,11 @@ pub struct Workspace {
     /// Title, report, and the name and text of the script shown.
     archive_fields: [Entity<InputState>; 4],
     model_view: Option<wisp_server::desktop::ModelView>,
+    model_view_request: crate::model_view::Request,
+    model_view_placement: crate::model_view::Placement,
+    model_view_anchor: std::rc::Rc<std::cell::Cell<Option<crate::model_view::Geometry>>>,
+    model_view_drag: Option<model_view_dialog::MovingPanel>,
+    model_view_press: Option<Point<Pixels>>,
     model_view_error: Option<String>,
     /// The rows opened to show their whole text.
     model_view_open: HashSet<usize>,
@@ -216,6 +233,8 @@ pub struct Workspace {
     model_view_kind: Option<crate::model_view::Sent>,
     /// The kind of compaction the compact dialog has chosen.
     compact_kind: crate::compaction::Kind,
+    compact_instruction: Entity<InputState>,
+    idle_compact: crate::compaction::IdlePrompt,
     /// A compaction asked for there is running.
     compacting: bool,
     /// Why the compaction asked for there failed.
@@ -236,6 +255,7 @@ pub struct Workspace {
     reuse_selection: Option<crate::reuse::Selection>,
     /// The chosen turns are being read for the dialog.
     reuse_loading: bool,
+    reuse_request: u64,
     /// The dialog over the chosen turns, and why its last step failed.
     reuse: Option<crate::reuse::Dialog>,
     reuse_error: Option<String>,
@@ -246,6 +266,8 @@ pub struct Workspace {
     review_turn: Option<wisp_server::desktop::TurnRef>,
     /// The review the dialog is showing or waiting for.
     review: Option<crate::review::Asked>,
+    review_request: crate::review::Request,
+    review_transitions: crate::review::LiveTransitions,
     trajectory: Option<wisp_dto::TrajectorySnapshotDto>,
     trajectory_error: Option<String>,
     /// The steps opened to show their whole text: (turn, step).
@@ -266,6 +288,8 @@ pub struct Workspace {
     journey: Option<wisp_dto::ResearchJourney>,
     journey_request: u64,
     journey_search: Entity<InputState>,
+    journey_browse: crate::journey::Browse,
+    journey_previews: HashMap<String, Option<Result<journey_view::OutputPreview, String>>>,
     /// The local day whose recap is being drafted, by its midnight.
     recap_drafting: Option<i64>,
     /// The journey's Relationships view: shown in place of the days, the
@@ -275,8 +299,7 @@ pub struct Workspace {
     journey_graph: Option<wisp_dto::ResearchGraph>,
     journey_graph_drawn: bool,
     journey_edge: Option<wisp_dto::ResearchEdge>,
-    /// The output whose source is shown beside the days, and that source
-    /// once read.
+    /// The selected record or output, and an output's source once read.
     journey_output: Option<wisp_dto::ResearchJourneyEntry>,
     journey_source: Option<Result<wisp_server::desktop::JourneySource, String>>,
     /// The run whose record is open over the page, and the record once read.
@@ -364,7 +387,7 @@ pub struct Workspace {
     /// The finding a reason is being given for, and the reason.
     paper_waiving: Option<String>,
     paper_waiver_field: Entity<InputState>,
-    journal_fields: [Entity<InputState>; 2],
+    journal_fields: [Entity<InputState>; 3],
     /// The recap being changed, by id.
     recap_editing: Option<String>,
     /// Its headline, then what was done, found, in the way and next, one
@@ -413,6 +436,8 @@ pub struct Workspace {
     snapshot_preview: Option<Result<snapshot_view::Preview, String>>,
     /// The document tab whose menu is open, by its path.
     centre_menu: Option<String>,
+    /// Identifies the current drag ghost so late cleanup cannot end a new drag.
+    centre_drag: Option<EntityId>,
     /// How wide the split centre was when last drawn, for its widths.
     centre_width: std::rc::Rc<std::cell::Cell<Option<f32>>>,
     /// The side panel's width as last drawn, for how many tabs its strip
@@ -468,6 +493,9 @@ pub struct Workspace {
     timer: Option<wisp_server::desktop::ScheduleRow>,
     /// A change to the timer is on its way to the host.
     timer_busy: bool,
+    timer_editor: crate::schedules::TimerEditor,
+    timer_fields: [Entity<InputState>; 2],
+    timer_load: u64,
     /// The message the rewind question is about.
     rewind_turn: Option<TurnRef>,
     /// Keys of the sections that are folded.
@@ -488,9 +516,15 @@ pub struct Workspace {
     /// while that dialog is open.
     sharing: Option<crate::share::Sharing>,
     share_keywords: Entity<InputState>,
+    share_width: Entity<InputState>,
     selected_passage: Option<String>,
+    selection_popup: crate::settings::SelectionPopup,
+    general_loads: crate::settings::PreferenceLoads,
+    document_passage: Option<crate::document_selection::Passage>,
     /// Something that went as asked and is worth a line.
     notice: Option<String>,
+    /// Completion of a background run in the conversation on screen.
+    run_notice: Option<crate::run_cards::Completion>,
     /// The project's memos; `None` until they were read.
     memos: Option<Vec<ProjectMemo>>,
     /// Only the latest memo request may fill the list.
@@ -505,8 +539,8 @@ pub struct Workspace {
     memo_search: Entity<InputState>,
     /// What is remembered, as the Memory tab shows it; `None` until read.
     memory: Option<MemoryView>,
-    /// Only the latest memory request may fill the tab.
-    memory_request: u64,
+    /// Memory's selected project and the reads/edits that still belong to it.
+    memory_browse: crate::memory::Browse,
     /// What the memory editor is writing, or the delete question is about.
     memory_target: Option<crate::memory::Target>,
     /// The model is drafting a memory, and where it said to keep the last draft.
@@ -526,12 +560,14 @@ pub struct Workspace {
     notify_tone: &'static str,
     /// The check for a newer version, once one was asked for.
     update: Option<crate::settings::Update>,
+    update_confirmation: Option<crate::app_updates::Confirmation>,
     /// Look for a newer version when the app starts.
     update_at_start: bool,
     /// A newer version the check at start found, until it is put away.
     update_banner: Option<wisp_server::desktop::UpdateCheck>,
     /// What the app opens on.
     launch: crate::settings::Launch,
+    resume_project: bool,
     /// Which key sends the composer's text.
     send_key: crate::settings::SendKey,
     /// Whether the project's sidebar is put away, for more room.
@@ -547,10 +583,13 @@ pub struct Workspace {
     /// The model profile sub-agents work on; empty is the conversation's.
     subagent_model: String,
     reader_model: String,
+    archive_model: String,
+    archive_model_request: u64,
     /// The model profile that describes pictures for a model that cannot
     /// see; empty is the first saved one that can.
     picture_model: String,
     steps_input: Entity<InputState>,
+    compact_idle_input: Entity<InputState>,
     /// Where the local environment's executables are, each with the field
     /// its path is typed into.
     tool_paths: Vec<(wisp_server::desktop::ToolPath, Entity<InputState>)>,
@@ -584,7 +623,9 @@ pub struct Workspace {
     /// chosen to install, and whether the page is following an install.
     toolchain: Option<wisp_dto::ToolchainStatus>,
     toolchain_choice: Vec<&'static str>,
-    toolchain_following: bool,
+    toolchain_choice_touched: bool,
+    tool_discovery: crate::toolchain::Discovery,
+    toolchain_watch: crate::toolchain::Watch,
     /// The first-run guide: its step, the key typed on the model step,
     /// whether the key is being saved, and why it was refused.
     onboarding_step: usize,
@@ -621,10 +662,15 @@ pub struct Workspace {
     /// The user's MCP servers; `None` until read.
     /// Requests kept under a name, for the composer's menu.
     quick_actions: Vec<wisp_server::desktop::QuickAction>,
+    quick_passage: Option<crate::quick_actions::Passage>,
+    quick_submissions: crate::quick_actions::Submissions,
     /// The action in the form or the remove question; empty is a new one.
     quick_editing: Option<String>,
-    /// Name, request.
-    quick_fields: [Entity<InputState>; 2],
+    /// Name, request, description.
+    quick_fields: [Entity<InputState>; 3],
+    quick_icon: String,
+    quick_enabled: bool,
+    quick_library_requests: crate::quick_actions::LibraryRequests,
     /// The workflow the action being written starts; empty for none.
     quick_workflow: String,
     /// The workspace folder for the next start, on the General page.
@@ -655,6 +701,7 @@ pub struct Workspace {
     /// What the last save or test said.
     decision_note: Option<String>,
     decision_testing: bool,
+    media_editor: settings_media::Editor,
     /// The browser tools as the host has them; `None` until it answered.
     browser: Option<wisp_server::desktop::BrowserSettings>,
     /// Blocked host and why, preferred host and why.
@@ -669,15 +716,18 @@ pub struct Workspace {
     workflows: Vec<wisp_server::desktop::Workflow>,
     /// The workflow in the form or the remove question; empty is a new one.
     workflow_editing: Option<String>,
-    /// Name, goal.
-    workflow_fields: [Entity<InputState>; 3],
+    /// Name, goal, context and library description.
+    workflow_fields: [Entity<InputState>; 4],
     /// What a workflow written from skills is for.
     workflow_request: Entity<InputState>,
     /// The skills that can be turned into a workflow, and those picked.
     workflow_skills: Vec<wisp_server::desktop::SkillRow>,
     workflow_skill_picks: Vec<String>,
     /// A workflow is being written from skills.
-    workflow_converting: bool,
+    workflow_conversion: crate::workflows::SkillConversion,
+    workflow_conversion_model: Option<String>,
+    workflow_provenance: Option<wisp_dto::WorkflowConversionProvenance>,
+    workflow_source_open: Option<String>,
     /// The terminals drawn at the foot of the conversation.
     terminal: terminal_view::TerminalDock,
     /// The tasks of the workflow in the form.
@@ -846,6 +896,9 @@ pub struct Workspace {
     dismissed_runs: HashSet<String>,
     /// Runs the user moved to the background here, until a snapshot says so.
     backgrounded_runs: HashSet<String>,
+    /// Run environment snapshots expanded in this conversation.
+    run_environments: HashSet<String>,
+    run_details: crate::run_cards::Details,
     /// The latest work over many items the open conversation ran.
     swarm: Option<wisp_dto::SwarmProgress>,
     dismissed_swarms: HashMap<String, String>,
@@ -871,8 +924,12 @@ pub struct Workspace {
     mcp_editing: Option<String>,
     /// The form is for a server over HTTP rather than a local program.
     mcp_http: bool,
+    mcp_oauth: bool,
+    /// The id is generated before discovery, so Cancel also stops discovery.
+    mcp_sign_ins: HashMap<String, String>,
     mcp_name: Entity<InputState>,
     mcp_target: Entity<InputState>,
+    mcp_cwd: Entity<InputState>,
     mcp_token: Entity<InputState>,
     /// The server's headers or environment variables, a line each.
     mcp_pairs: Entity<InputState>,
@@ -896,6 +953,7 @@ pub struct Workspace {
     saved: Vec<LibraryItem>,
     excerpt_marks: gpui_component::text::ExcerptMarks,
     pending_reveal: Option<String>,
+    precise_reveal: Option<(i64, String)>,
     reveal_request: u64,
     saved_request: u64,
     /// The Favorites page's list; `None` until it was read.
@@ -928,8 +986,10 @@ pub struct Workspace {
     /// Only the latest request may fill `reply_artifacts`.
     reply_artifacts_request: u64,
     /// The picture being previewed in the Files panel, with its path.
-    file_image: Option<(String, std::sync::Arc<Image>)>,
+    file_image: Option<(String, crate::picture_image::Picture)>,
     /// The document being previewed, turned into text, with its path.
+    file_rich_preview: Option<(String, Entity<notebook_reader::Reader>)>,
+    file_workbook: Option<(String, Entity<workbook_view::Reader>)>,
     file_document: Option<(String, Result<String, String>)>,
     docx_review: Option<Entity<docx_review_view::Review>>,
     /// The PDF being previewed, its first pages drawn, with its path and
@@ -938,13 +998,9 @@ pub struct Workspace {
     file_pages: Option<(String, Result<Entity<pdf_reader::Reader>, String>)>,
     /// The alignment or FASTA file being previewed, read once, and the
     /// page of columns shown.
-    file_sequences: Option<(String, std::sync::Arc<crate::sequences::Alignment>)>,
-    sequence_page: usize,
-    /// The molecule or structure being previewed, read once; how far it is
-    /// turned (yaw, pitch); and where a drag that turns it last was.
-    file_structure: Option<(String, std::sync::Arc<crate::molecules::Structure>)>,
-    structure_turn: (f32, f32),
-    structure_drag: Option<Point<Pixels>>,
+    file_sequences: Option<(String, Entity<sequence_reader::Reader>)>,
+    /// A preview-owned native molecular model, shared by project/SSH readers.
+    file_structure: Option<(String, Entity<molecule_reader::Reader>)>,
     /// How the previewed picture is zoomed and scrolled; back to the
     /// preview's width for each picture opened, as in the WebView.
     picture: crate::picture::View,
@@ -1001,10 +1057,16 @@ pub struct Workspace {
     file_view: Entity<InputState>,
     /// The text of a host's file being looked at, read only.
     remote_text: Entity<InputState>,
+    remote_text_selection: std::cell::RefCell<crate::document_selection::RawSelection>,
+    file_text_selection: std::cell::RefCell<crate::document_selection::RawSelection>,
     remote_folder: Entity<InputState>,
     remote_folder_request: u64,
     /// The picture of a host's file being looked at, by its key.
-    remote_image: Option<(String, std::sync::Arc<Image>)>,
+    remote_image: Option<(String, crate::picture_image::Picture)>,
+    remote_rich_preview: Option<Entity<notebook_reader::Reader>>,
+    remote_workbook: Option<Entity<workbook_view::Reader>>,
+    remote_sequences: Option<Entity<sequence_reader::Reader>>,
+    remote_structure: Option<Entity<molecule_reader::Reader>>,
     remote_pdf: Option<Entity<pdf_reader::Reader>>,
     /// The script being edited in the preview, when the previewed file is
     /// one that can be.
@@ -1070,6 +1132,8 @@ pub struct Workspace {
 /// notification and sound chosen in Settings, unless its conversation is on
 /// screen in the focused window: one notification for the whole app,
 /// however many windows are open.
+/// Every window showing that conversation also gets an inline status, even
+/// when system notifications and sound are disabled.
 fn tell_run_ended(ended: &wisp_server::desktop::BackgroundRunEnded, cx: &mut App) {
     let mut on_screen = false;
     let mut teller = None;
@@ -1077,12 +1141,31 @@ fn tell_run_ended(ended: &wisp_server::desktop::BackgroundRunEnded, cx: &mut App
         let seen = handle.update(cx, |root, window, cx| {
             let root = root.downcast::<gpui_component::Root>().ok()?;
             let workspace = root.read(cx).view().clone().downcast::<Workspace>().ok()?;
-            Some((window.is_window_active(), workspace))
+            let completion = {
+                let shown = workspace.read(cx);
+                (shown.screen == Screen::Project)
+                    .then(|| {
+                        crate::run_cards::completion(
+                            ended,
+                            shown.state.project.as_deref(),
+                            shown.state.session.as_deref(),
+                        )
+                    })
+                    .flatten()
+            };
+            let showing = completion.is_some();
+            if let Some(completion) = completion {
+                workspace.update(cx, |this, cx| {
+                    this.run_notice = Some(completion);
+                    cx.notify();
+                });
+            }
+            Some((window.is_window_active() && showing, workspace))
         });
         let Ok(Some((active, workspace))) = seen else {
             continue;
         };
-        on_screen |= active && workspace.read(cx).shows(&ended.session);
+        on_screen |= active;
         teller.get_or_insert(workspace);
     }
     let Some(teller) = teller else {
@@ -1166,6 +1249,16 @@ impl Workspace {
                 .searchable(false)
         });
         let steps_input = cx.new(|cx| InputState::new(window, cx));
+        let compact_idle_input = cx.new(|cx| InputState::new(window, cx));
+        let timer_fields = [
+            cx.new(|cx| InputState::new(window, cx).placeholder("30m")),
+            cx.new(|cx| InputState::new(window, cx).multi_line(true)),
+        ];
+        let compact_instruction = cx.new(|cx| {
+            InputState::new(window, cx).multi_line(true).placeholder(tr(
+                "For example: preserve the unresolved QC blockers and exact file paths.",
+            ))
+        });
         let mcp_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Lab notebook")));
         let env_fields = ["gpu", "10.0.0.8", "", "22", "~/.ssh/id_ed25519", "", ""]
             .map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
@@ -1197,6 +1290,9 @@ impl Workspace {
         let file_name_input = cx.new(|cx| InputState::new(window, cx));
         let share_keywords = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr("Keywords to hide, separated by commas"))
+        });
+        let share_width = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("Width in pixels (320–2400; default 840)"))
         });
         let custom_credential_fields = [
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Name, for you"))),
@@ -1240,8 +1336,10 @@ impl Workspace {
         let journal_fields = [
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("The reads are clean"))),
             cx.new(|cx| InputState::new(window, cx).multi_line(true)),
+            cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD")),
         ];
         let mcp_target = cx.new(|cx| InputState::new(window, cx));
+        let mcp_cwd = cx.new(|cx| InputState::new(window, cx));
         let schedule_fields = [
             cx.new(|cx| InputState::new(window, cx)),
             cx.new(|cx| InputState::new(window, cx).multi_line(true)),
@@ -1272,6 +1370,7 @@ impl Workspace {
         ];
         let workflow_fields = [
             cx.new(|cx| InputState::new(window, cx)),
+            cx.new(|cx| InputState::new(window, cx).multi_line(true)),
             cx.new(|cx| InputState::new(window, cx).multi_line(true)),
             cx.new(|cx| InputState::new(window, cx).multi_line(true)),
         ];
@@ -1321,15 +1420,17 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx)),
             cx.new(|cx| InputState::new(window, cx).masked(true)),
         ];
+        let media_editor = settings_media::Editor::new(window, cx);
         let pet_folder =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("A folder holding pet.json")));
         let pet_view = {
             let workspace = cx.entity().downgrade();
-            cx.new(|_| pet_view::PetView::new(workspace))
+            cx.new(|cx| pet_view::PetView::new(workspace, cx))
         };
         let quick_fields = [
             cx.new(|cx| InputState::new(window, cx)),
             cx.new(|cx| InputState::new(window, cx).multi_line(true)),
+            cx.new(|cx| InputState::new(window, cx)),
         ];
         let hook_fields = [
             cx.new(|cx| InputState::new(window, cx).placeholder("write|edit")),
@@ -1495,8 +1596,9 @@ impl Workspace {
                     cx.notify();
                 }
             }),
-            cx.subscribe_in(&journey_search, window, |_, _, event, _, cx| {
+            cx.subscribe_in(&journey_search, window, |this, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
+                    this.load_journey_preview(cx);
                     cx.notify();
                 }
             }),
@@ -1555,9 +1657,9 @@ impl Workspace {
                 }
             }),
             // The destinations follow the search.
-            cx.subscribe_in(&reuse_fields[2], window, |_, _, event, _, cx| {
+            cx.subscribe_in(&reuse_fields[2], window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    cx.notify();
+                    this.load_reuse_destinations(false, window, cx);
                 }
             }),
             // The feedback button follows what is written; Return sends it.
@@ -1583,8 +1685,22 @@ impl Workspace {
                     _ => {}
                 },
             ),
+            cx.subscribe_in(&font_fields[0], window, |this, _, event, _, _| {
+                if matches!(event, InputEvent::Change) {
+                    this.general_loads.invalidate("appearance");
+                }
+            }),
+            cx.subscribe_in(&font_fields[1], window, |this, _, event, _, _| {
+                if matches!(event, InputEvent::Change) {
+                    this.general_loads.invalidate("appearance");
+                }
+            }),
+            cx.observe(&remote_text, |this, input, cx| {
+                this.remote_text_selected(input, cx);
+            }),
             // Each change to an edited script is kept as its draft.
             cx.observe(&file_view, |this, input, cx| {
+                this.local_text_selected(input.clone(), cx);
                 if let Some(edit) = &mut this.file_edit {
                     let input = input.read(cx);
                     let lines = crate::files::selected_script_lines(
@@ -1667,6 +1783,11 @@ impl Workspace {
                     this.save_steps(window, cx);
                 }
             }),
+            cx.subscribe_in(&compact_idle_input, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_compact_idle_hours(window, cx);
+                }
+            }),
             cx.subscribe_in(&favorites_search, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.load_favorites(window, cx);
@@ -1692,15 +1813,56 @@ impl Workspace {
                 if window.window_handle() != handle {
                     return;
                 }
+                if crate::app_updates::frozen(cx) {
+                    if !crate::app_updates::may_quit(cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 let key = &event.keystroke.key;
                 let held = event.keystroke.modifiers;
+                if !is_escape(key, held.modified())
+                    && weak
+                        .read_with(cx, |this, _| this.layers.contains(Layer::AppUpdate))
+                        .unwrap_or(false)
+                {
+                    // Keep native button navigation; workspace shortcuts must
+                    // not open another surface behind this modal dialog.
+                    return;
+                }
                 // A terminal with focus keeps Escape, and Ctrl chords off
                 // macOS, for its shell: an inner surface consuming them
                 // before the window does.
-                let in_terminal = weak
-                    .read_with(cx, |this, _| this.terminal.focus.is_focused(window))
-                    .unwrap_or(false);
+                let (in_terminal, foreground_escape) = weak
+                    .read_with(cx, |this, cx| {
+                        (
+                            this.terminal.focus.is_focused(window),
+                            (this.centre_drag.is_some() && cx.has_active_drag())
+                                || this
+                                    .layers
+                                    .top_of(&[
+                                        Layer::MemoryProjectMenu,
+                                        Layer::AppUpdate,
+                                        Layer::ModelView,
+                                        Layer::ModelViewDrag,
+                                        Layer::ConversationTimer,
+                                        Layer::ResearchArchive,
+                                        Layer::ArchiveStatus,
+                                        Layer::ConfirmDiscardArchive,
+                                        Layer::CompactContext,
+                                        Layer::Handoff,
+                                        Layer::ConfirmInstallUpdate,
+                                        Layer::ConfirmRemoveMedia,
+                                        Layer::MemoryEditor,
+                                        Layer::ConfirmDeleteMemory,
+                                        Layer::ConfirmClearMemory,
+                                    ])
+                                    .is_some(),
+                        )
+                    })
+                    .unwrap_or_default();
                 if in_terminal
+                    && !(is_escape(key, held.modified()) && foreground_escape)
                     && crate::layers::terminal_keeps(key, held.control, cfg!(target_os = "macos"))
                 {
                     return;
@@ -1753,9 +1915,19 @@ impl Workspace {
             cx.observe_window_appearance(window, |this, window, cx| {
                 crate::theme::apply(this.appearance, window, cx)
             }),
-            cx.observe_window_activation(window, |this, window, cx| this.mark_seen(window, cx)),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.mark_seen(window, cx);
+                if window.is_window_active() {
+                    this.backend.browser_panel_window(
+                        &this.browser_window,
+                        this.state.project.clone(),
+                        true,
+                    );
+                }
+            }),
         ];
         let mut view = Self {
+            browser_window: uuid::Uuid::new_v4().to_string(),
             backend,
             state: WorkspaceState::default(),
             screen: Screen::default(),
@@ -1768,6 +1940,7 @@ impl Workspace {
             chips: HashMap::new(),
             sent_references: HashMap::new(),
             status: None,
+            session_permission_pending: None,
             composer_before: String::new(),
             slash_typed: None,
             slash_quiet: false,
@@ -1792,6 +1965,8 @@ impl Workspace {
             capabilities_error: None,
             archive: None,
             archive_error: None,
+            archive_task: Default::default(),
+            archive_working: false,
             merge: None,
             merge_error: None,
             merge_summary,
@@ -1799,10 +1974,17 @@ impl Workspace {
             webview_imports: Default::default(),
             archive_fields,
             model_view: None,
+            model_view_request: Default::default(),
+            model_view_placement: Default::default(),
+            model_view_anchor: Default::default(),
+            model_view_drag: None,
+            model_view_press: None,
             model_view_error: None,
             model_view_open: HashSet::new(),
             model_view_kind: None,
             compact_kind: Default::default(),
+            compact_instruction,
+            idle_compact: Default::default(),
             compacting: false,
             compact_error: None,
             compact_resume: None,
@@ -1812,10 +1994,13 @@ impl Workspace {
             handoff_fields,
             reuse_selection: None,
             reuse_loading: false,
+            reuse_request: 0,
             reuse: None,
             reuse_error: None,
             reuse_fields,
             review: None,
+            review_request: Default::default(),
+            review_transitions: Default::default(),
             review_turn: None,
             trajectory: None,
             trajectory_error: None,
@@ -1829,6 +2014,8 @@ impl Workspace {
             journey: None,
             journey_request: 0,
             journey_search,
+            journey_browse: Default::default(),
+            journey_previews: HashMap::new(),
             recap_drafting: None,
             journey_graph_shown: false,
             journey_graph: None,
@@ -1907,6 +2094,7 @@ impl Workspace {
             centre: Default::default(),
             snapshot_preview: None,
             centre_menu: None,
+            centre_drag: None,
             centre_width: std::rc::Rc::default(),
             panel_width: std::rc::Rc::default(),
             remote: None,
@@ -1931,6 +2119,9 @@ impl Workspace {
             dispatched: HashMap::new(),
             timer: None,
             timer_busy: false,
+            timer_editor: Default::default(),
+            timer_fields,
+            timer_load: 0,
             rewind_turn: None,
             collapsed: HashSet::new(),
             picks: Picks::default(),
@@ -1941,8 +2132,13 @@ impl Workspace {
             transfer_preview: None,
             sharing: None,
             share_keywords,
+            share_width,
             selected_passage: None,
+            selection_popup: Default::default(),
+            general_loads: Default::default(),
+            document_passage: None,
             notice: None,
+            run_notice: None,
             memos: None,
             memos_request: 0,
             memo_target: None,
@@ -1950,7 +2146,7 @@ impl Workspace {
             memo_body,
             memo_search,
             memory: None,
-            memory_request: 0,
+            memory_browse: Default::default(),
             memory_target: None,
             memory_suggesting: false,
             memory_suggested: None,
@@ -1958,13 +2154,15 @@ impl Workspace {
             appearance: Default::default(),
             look: Default::default(),
             font_fields,
-            language: Default::default(),
+            language: crate::language_choice(cx),
             notify: Default::default(),
             notify_tone: crate::notify::sound_of(crate::notify::System::current(), None),
             update: None,
+            update_confirmation: None,
             update_at_start: true,
             update_banner: None,
             launch: Default::default(),
+            resume_project: true,
             send_key: Default::default(),
             sidebar_hidden: false,
             settings_section: Default::default(),
@@ -1973,8 +2171,11 @@ impl Workspace {
             review_model: String::new(),
             subagent_model: String::new(),
             reader_model: String::new(),
+            archive_model: String::new(),
+            archive_model_request: 0,
             picture_model: String::new(),
             steps_input,
+            compact_idle_input,
             grants: vec![],
             tool_paths: vec![],
             tool_paths_saved: false,
@@ -1991,8 +2192,10 @@ impl Workspace {
             open_connector: None,
             environments: None,
             toolchain: None,
-            toolchain_choice: vec!["python"],
-            toolchain_following: false,
+            toolchain_choice: vec![],
+            toolchain_choice_touched: false,
+            tool_discovery: Default::default(),
+            toolchain_watch: Default::default(),
             onboarding_step: 0,
             onboarding_key,
             onboarding_saving: false,
@@ -2011,7 +2214,12 @@ impl Workspace {
             env_password,
             env_has_password: false,
             quick_actions: Vec::new(),
+            quick_passage: None,
+            quick_submissions: Default::default(),
             quick_editing: None,
+            quick_icon: String::new(),
+            quick_enabled: true,
+            quick_library_requests: Default::default(),
             quick_fields,
             quick_workflow: String::new(),
             workspace_choice,
@@ -2026,6 +2234,7 @@ impl Workspace {
             decision: None,
             decision_draft: Default::default(),
             decision_fields,
+            media_editor,
             decision_note: None,
             decision_testing: false,
             browser: None,
@@ -2039,7 +2248,10 @@ impl Workspace {
             workflow_request,
             workflow_skills: Vec::new(),
             workflow_skill_picks: Vec::new(),
-            workflow_converting: false,
+            workflow_conversion: Default::default(),
+            workflow_conversion_model: None,
+            workflow_provenance: None,
+            workflow_source_open: None,
             terminal: terminal_view::TerminalDock::new(cx),
             workflow_tasks: Vec::new(),
             workflow_approval: Default::default(),
@@ -2124,6 +2336,8 @@ impl Workspace {
             own_run_cards: HashMap::new(),
             dismissed_runs: HashSet::new(),
             backgrounded_runs: HashSet::new(),
+            run_environments: HashSet::new(),
+            run_details: crate::run_cards::Details::default(),
             swarm: None,
             dismissed_swarms: HashMap::new(),
             reader_retries: HashSet::new(),
@@ -2141,8 +2355,11 @@ impl Workspace {
             mcp_servers: None,
             mcp_editing: None,
             mcp_http: true,
+            mcp_oauth: false,
+            mcp_sign_ins: HashMap::new(),
             mcp_name,
             mcp_target,
+            mcp_cwd,
             mcp_token,
             mcp_pairs,
             mcp_route,
@@ -2155,6 +2372,7 @@ impl Workspace {
             saved: vec![],
             excerpt_marks: Default::default(),
             pending_reveal: None,
+            precise_reveal: None,
             reveal_request: 0,
             saved_request: 0,
             favorites: None,
@@ -2169,13 +2387,12 @@ impl Workspace {
             favorite_edit_base: String::new(),
             file_image: None,
             file_document: None,
+            file_rich_preview: None,
+            file_workbook: None,
             docx_review: None,
             file_pages: None,
             file_sequences: None,
-            sequence_page: 0,
             file_structure: None,
-            structure_turn: (0.0, 0.0),
-            structure_drag: None,
             picture: crate::picture::View::default(),
             picture_geometry: std::rc::Rc::default(),
             picture_pan: None,
@@ -2212,10 +2429,16 @@ impl Workspace {
             files: FilesState::default(),
             file_view,
             remote_text,
+            remote_text_selection: Default::default(),
+            file_text_selection: Default::default(),
             remote_folder,
             remote_folder_request: 0,
             remote_image: None,
             remote_pdf: None,
+            remote_rich_preview: None,
+            remote_workbook: None,
+            remote_sequences: None,
+            remote_structure: None,
             file_edit: None,
             file_drafts: Default::default(),
             close_confirmed: false,
@@ -2254,19 +2477,34 @@ impl Workspace {
     /// Closes the topmost open layer. Returns false when nothing was open, so
     /// the key continues to whatever else handles Escape.
     fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // A mouse release may precede the drag view's deferred cleanup.
+        // It must not leave an extra Escape consumer in that interval.
+        if self.centre_drag.is_some() && !cx.has_active_drag() {
+            self.centre_drag = None;
+            self.layers.close(Layer::CentreDividerDrag);
+        }
+        if self.model_view_drag.is_some() && !cx.has_active_drag() {
+            self.finish_model_view_drag(cx);
+        }
         match self.layers.dismiss_top() {
+            Some(Layer::AppUpdate | Layer::ConfirmInstallUpdate) => self.update_confirmation = None,
             Some(Layer::FilePreview) => {
                 // An unsaved edit stays as the file's draft.
                 self.file_edit = None;
                 self.files.close_preview();
                 self.file_image = None;
                 self.file_document = None;
+                self.file_rich_preview = None;
+                self.file_workbook = None;
                 self.file_pages = None;
                 self.restore_focus(window, cx);
                 // A file revealed from the palette has no listing under it yet.
                 self.ensure_files(window, cx);
             }
-            Some(Layer::FilesPanel) => self.restore_focus(window, cx),
+            Some(Layer::FilesPanel) => {
+                self.leave_memory();
+                self.restore_focus(window, cx);
+            }
             Some(
                 Layer::PanelTabMenu | Layer::StartMenu | Layer::FilesMenu | Layer::FilePreviewMenu,
             ) => {}
@@ -2303,9 +2541,12 @@ impl Workspace {
                 | Layer::RunsOnMenu
                 | Layer::ExpertMenu
                 | Layer::AgentMenu
-                | Layer::QuickMenu
                 | Layer::PlusMenu,
             ) => self.focus_composer(window, cx),
+            Some(Layer::QuickMenu) => {
+                self.quick_passage = None;
+                self.focus_composer(window, cx);
+            }
             Some(Layer::SlashMenu) => {
                 // Shut while a word follows the `/`, it stays shut.
                 if self.slash_typed.take().is_some() {
@@ -2332,10 +2573,13 @@ impl Workspace {
             }
             Some(Layer::ConfirmDeleteMemo) => self.memo_target = None,
             Some(Layer::MemoryEditor) => {
+                self.memory_browse.cancel_edit();
+                self.memory_suggesting = false;
                 self.memory_target = None;
                 self.focus_composer(window, cx);
             }
             Some(Layer::ConfirmDeleteMemory) => self.memory_target = None,
+            Some(Layer::MemoryProjectMenu) => {}
             // Nothing was deleted; the Memory tab stays as it was.
             Some(Layer::ConfirmClearMemory) => {}
             Some(Layer::ShareMessages) => self.sharing = None,
@@ -2350,6 +2594,7 @@ impl Workspace {
             // The page stays open underneath and keeps its focus.
             Some(Layer::ConfirmRemoveFavorite) => {}
             Some(Layer::McpForm | Layer::ConfirmRemoveMcp) => self.mcp_editing = None,
+            Some(Layer::ConfirmRemoveMedia) => self.media_editor.removing = None,
             Some(Layer::ExpertForm | Layer::ConfirmRemoveExpert) => self.expert_editing = None,
             Some(Layer::AcpAgentForm | Layer::ConfirmRemoveAcpAgent) => self.acp_editing = None,
             Some(Layer::ConfirmRemoveCodexAccount) => self.codex_removing = None,
@@ -2367,7 +2612,10 @@ impl Workspace {
                 self.workflow_tasks.clear();
             }
             Some(Layer::ConfirmRemoveWorkflow) => self.workflow_editing = None,
-            Some(Layer::WorkflowFromSkills) => self.workflow_skill_picks.clear(),
+            Some(Layer::WorkflowFromSkills) => {
+                self.workflow_conversion.close();
+                self.workflow_skill_picks.clear();
+            }
             Some(Layer::TerminalHosts) => {}
             Some(Layer::TerminalMenu) => self.terminal.focus.focus(window),
             Some(Layer::SkillTags) => self.skill_tags_editing = None,
@@ -2416,11 +2664,18 @@ impl Workspace {
                 self.focus_composer(window, cx);
             }
             Some(Layer::Review) => {
-                self.review = None;
+                self.clear_review();
                 self.focus_composer(window, cx);
             }
             Some(Layer::ModelView) => {
                 self.clear_model_view();
+                self.focus_composer(window, cx);
+            }
+            Some(Layer::ModelViewDrag) => {
+                self.cancel_model_view_drag(window, cx);
+            }
+            Some(Layer::ConversationTimer) => {
+                self.timer_editor.close();
                 self.focus_composer(window, cx);
             }
             Some(Layer::CompactContext) => {
@@ -2450,14 +2705,18 @@ impl Workspace {
             }
             // A draft with changes asks before they are given up.
             Some(Layer::ResearchArchive) => {
-                if self.archive_needs_asking(cx) {
+                if self.archive_busy() {
+                    self.leave_research_archive(archive::Leaving::Close, window, cx);
+                } else if self.archive_needs_asking(cx) {
                     self.layers.open(Layer::ResearchArchive);
                     self.ask_before_leaving_archive(archive::Leaving::Close, cx);
                 } else {
-                    self.archive = None;
-                    self.archive_error = None;
+                    self.leave_research_archive(archive::Leaving::Close, window, cx);
                     self.focus_composer(window, cx);
                 }
+            }
+            Some(Layer::ArchiveStatus) => {
+                self.leave_research_archive(archive::Leaving::Close, window, cx)
             }
             Some(Layer::ConfirmDiscardArchive) => self.stop_asking_about_archive(),
             Some(Layer::BranchMerge) => {
@@ -2523,7 +2782,10 @@ impl Workspace {
             Some(Layer::PictureSelect) => self.picture_mark = None,
             // Menus and questions that hold no focus of their own.
             Some(
-                Layer::SortMenu
+                Layer::TranscriptSelectionActions
+                | Layer::LocalSelectionActions
+                | Layer::RemoteSelectionActions
+                | Layer::SortMenu
                 | Layer::ListMenu
                 | Layer::BatchGroupMenu
                 | Layer::ConfirmBatchDelete
@@ -2533,6 +2795,10 @@ impl Workspace {
             // A move waiting to be confirmed is forgotten with its menu.
             Some(Layer::TransferMenu) => self.transfer_preview = None,
             Some(Layer::CentreTabMenu) => self.centre_menu = None,
+            Some(Layer::CentreDividerDrag) => {
+                self.centre_drag = None;
+                cx.stop_active_drag(window);
+            }
             None => return false,
         }
         cx.notify();
@@ -2641,11 +2907,82 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn apply_language(
+        &mut self,
+        choice: crate::i18n::Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.language = choice;
+        self.word_fields(window, cx);
+        cx.notify();
+    }
+
     /// Words the empty text fields again, after the language changed: a
     /// field keeps the placeholder it was made with otherwise.
     pub(super) fn word_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.send_key.placeholder();
         let fields = [
+            (&self.pin_note, tr("Write a short comment…")),
+            (&self.remote_folder, tr("Go to remote folder")),
+            (
+                &self.compact_instruction,
+                tr("For example: preserve the unresolved QC blockers and exact file paths."),
+            ),
+            (
+                &self.share_keywords,
+                tr("Keywords to hide, separated by commas"),
+            ),
+            (
+                &self.share_width,
+                tr("Width in pixels (320–2400; default 840)"),
+            ),
+            (&self.custom_credential_fields[0], tr("Name, for you")),
+            (&self.custom_credential_fields[2], tr("Value")),
+            (&self.file_search, tr("Search by name across the project…")),
+            (&self.console_input, tr("Code to run in this interpreter…")),
+            (&self.budget_input, tr("Tokens")),
+            (&self.mandate_fields[0], tr("Literature watch")),
+            (&self.mandate_fields[2], tr("Papers filed, 5, per week")),
+            (&self.mandate_fields[3], tr("Your answer…")),
+            (
+                &self.paper_source_field,
+                tr("What it is there, and why it was chosen"),
+            ),
+            (
+                &self.paper_waiver_field,
+                tr("Why it can stand, for whoever reads the record"),
+            ),
+            (&self.browser_fields[1], tr("Reason (optional)")),
+            (&self.browser_fields[3], tr("Reason (optional)")),
+            (&self.workflow_request, tr("What the workflow is for")),
+            (&self.new_project_name, tr("Project name")),
+            (
+                &self.new_project_description,
+                tr("What the project is about (optional)"),
+            ),
+            (&self.pet_folder, tr("A folder holding pet.json")),
+            (
+                &self.handoff_fields[0],
+                tr("For example: keep the unresolved QC thresholds and exact file paths."),
+            ),
+            (
+                &self.handoff_fields[1],
+                tr("The generated note appears here. Edit it freely before starting."),
+            ),
+            (
+                &self.reuse_fields[2],
+                tr("Find a conversation in this project"),
+            ),
+            (&self.github_skill_fields[1], tr("Branch, tag or commit")),
+            (&self.font_fields[0], tr("Wisp's own")),
+            (&self.font_fields[1], tr("Wisp's own")),
+            (&self.run_review_filter, tr("Names containing…")),
+            (&self.plugin_address[1], tr("Its SHA-256, as published")),
+            (&self.mcp_route, tr("Follows the Network page")),
+            (&self.onboarding_key, tr("Paste the DeepSeek API key")),
+            (&self.skill_tags_input, tr("Tags, separated by commas")),
+            (&self.palette_input, self.palette.mode.placeholder()),
             (&self.composer, composer),
             (&self.search, tr("Search conversations…")),
             (&self.rename, tr("Conversation title")),
@@ -2680,6 +3017,34 @@ impl Workspace {
         ];
         for (field, text) in fields {
             field.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+        }
+        self.settings.word_fields(window, cx);
+        for (row, field) in &self.credentials {
+            let hint = crate::settings::credential_placeholder(row.saved, row.secret);
+            field.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
+        let hint = if self.env_has_password {
+            tr("Saved; type a new one to change it")
+        } else {
+            tr("The password for this host")
+        };
+        self.env_password
+            .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        if let Some(hosts_view::HostDetail::Interpreters {
+            kept: Some(Ok(paths)),
+            ..
+        }) = &self.host_detail
+        {
+            for (field, found) in self
+                .interpreter_fields
+                .iter()
+                .zip([&paths.found_python, &paths.found_rscript])
+            {
+                let hint = found
+                    .clone()
+                    .unwrap_or_else(|| tr("What its check finds").to_owned());
+                field.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+            }
         }
     }
 
@@ -2750,6 +3115,12 @@ impl Workspace {
     /// Changes the selection. File state belongs to a project, so a preview
     /// from the previous project must not stay open over the new one.
     fn choose(&mut self, project: Option<String>, session: Option<String>) {
+        self.idle_compact.select();
+        self.run_details.clear();
+        if self.state.project != project || self.state.session != session {
+            self.run_notice = None;
+            self.run_environments.clear();
+        }
         // The document the centre shows is the conversation's being left:
         // its tab stays with it, and it is read again when it comes back
         // (`restore_centre`).
@@ -2757,7 +3128,17 @@ impl Workspace {
             self.drop_preview();
         }
         if self.state.project != project {
+            self.layers.close(Layer::Journey);
+            self.journey = None;
+            self.forget_journey_extras();
+            self.workflow_conversion.close();
+            self.layers.close(Layer::WorkflowFromSkills);
+            self.workflow_skill_picks.clear();
+            self.workflow_skills.clear();
             self.layers.close(Layer::FilePreview);
+            self.file_rich_preview = None;
+            self.file_workbook = None;
+            self.leave_host();
             // A host's runs and placed files are the project's.
             self.host_detail = None;
             self.staged_removing = None;
@@ -2782,6 +3163,10 @@ impl Workspace {
             self.layers.close(Layer::MemoryEditor);
             self.layers.close(Layer::ConfirmDeleteMemory);
             self.layers.close(Layer::ConfirmClearMemory);
+            self.layers.close(Layer::MemoryProjectMenu);
+            self.memory_browse.select(project.clone());
+            self.memory_suggesting = false;
+            self.memory_suggested = None;
             self.memory = None;
             self.memory_target = None;
         }
@@ -2813,6 +3198,8 @@ impl Workspace {
             Layer::Trajectory,
             Layer::Review,
             Layer::ModelView,
+            Layer::ConversationTimer,
+            Layer::ArchiveStatus,
             Layer::CompactContext,
             Layer::Handoff,
             Layer::ResearchArchive,
@@ -2820,6 +3207,9 @@ impl Workspace {
             Layer::RunReview,
             Layer::ShareMessages,
             Layer::CentreTabMenu,
+            Layer::TranscriptSelectionActions,
+            Layer::LocalSelectionActions,
+            Layer::RemoteSelectionActions,
         ] {
             self.layers.close(layer);
         }
@@ -2827,20 +3217,31 @@ impl Workspace {
         self.run_review = None;
         self.sharing = None;
         self.selected_passage = None;
-        self.archive = None;
+        self.document_passage = None;
+        self.quick_passage = None;
+        // A minimized archive keeps its original owner and in-flight work while
+        // the user changes conversations or projects.
+        if self.archive_task.owner.is_some() {
+            self.archive_task.minimize();
+            self.stop_asking_about_archive();
+            self.layers.open_beneath(Layer::ArchiveStatus);
+        }
         self.merge = None;
         self.clear_trajectory();
         self.clear_model_view();
+        self.timer_editor.close();
         self.compact_error = None;
         self.compact_resume = None;
         self.handoff = None;
         self.handoff_error = None;
-        self.review = None;
+        self.clear_review();
         self.find.clear();
-        if self.state.session != session {
+        if self.state.project != project || self.state.session != session {
             self.saved.clear();
+            self.provenance_open.clear();
             self.excerpt_marks = Default::default();
             self.pending_reveal = None;
+            self.precise_reveal = None;
             self.rewind_turn = None;
             self.status = None;
             self.conversation_hosts = None;
@@ -2862,6 +3263,8 @@ impl Workspace {
         }
         self.files.set_project(project.as_deref());
         self.state.select(project, session);
+        self.backend
+            .browser_panel_window(&self.browser_window, self.state.project.clone(), false);
     }
 
     fn initialize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2875,6 +3278,13 @@ impl Workspace {
                 match result {
                     Ok(()) => {
                         this.ready = true;
+                        if window.is_window_active() {
+                            this.backend.browser_panel_window(
+                                &this.browser_window,
+                                this.state.project.clone(),
+                                true,
+                            );
+                        }
                         // Turns the host starts by itself show up too.
                         this.watch_activity(window, cx);
                         this.load_projects(window, cx);
@@ -2884,6 +3294,7 @@ impl Workspace {
                         this.check_onboarding(window, cx);
                         this.load_arrangement(window, cx);
                         this.load_general(window, cx);
+                        this.load_model_view_placement(window, cx);
                         // The composer offers the saved hosts.
                         this.load_environments(window, cx);
                         // The desk display can ask for a conversation.
@@ -2934,10 +3345,6 @@ impl Workspace {
     }
 
     /// Whether `session` is the conversation open here.
-    fn shows(&self, session: &str) -> bool {
-        self.state.session.as_deref() == Some(session)
-    }
-
     /// Opens each conversation the StickS3 desk display asks for, and
     /// brings the window forward.
     fn follow_device_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3217,6 +3624,11 @@ impl Workspace {
     fn toggle_tool(&mut self, key: String, index: usize, cx: &mut Context<Self>) {
         if !self.open_tools.remove(&key) {
             self.open_tools.insert(key);
+            if let Some((run, _)) = self.run_card_rows.get(&index) {
+                let run = run.clone();
+                let refresh = self.run_details.refreshable(&run);
+                self.load_run_detail(run, refresh, cx);
+            }
         }
         if index < self.rows.len() {
             self.list.splice(index..index + 1, 1);
@@ -3273,6 +3685,7 @@ impl Workspace {
         self.file_search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.load_sessions(window, cx);
+        self.resume_project_conversation(window, cx);
     }
 
     fn clear_transcript(&mut self) {
@@ -3289,6 +3702,9 @@ impl Workspace {
         self.run_card_rows.clear();
         self.own_run_cards.clear();
         self.backgrounded_runs.clear();
+        self.run_environments.clear();
+        self.run_details.clear();
+        self.run_notice = None;
         self.swarm = None;
         self.drop_history();
         self.before = None;
@@ -3314,8 +3730,6 @@ impl Workspace {
         };
         let query = self.search.read(cx).value().to_string();
         let archived = self.show_archived;
-        // Search results and the archive are for looking, not for landing in.
-        let browsing = query.trim().is_empty() && !archived;
         self.list_request += 1;
         let request = self.list_request;
         // Every page loaded of this list is read again, so a refresh keeps
@@ -3355,13 +3769,6 @@ impl Workspace {
                             this.state.snapshot.as_ref().is_some_and(|s| s.running),
                         ) {
                             this.start_poll(window, cx);
-                        }
-                        if browsing && this.state.session.is_none() && !this.pending {
-                            // The first one on screen, whatever the sections.
-                            let shown = organise::visible(&this.session_rows(cx), &this.sessions);
-                            if let Some(first) = shown.into_iter().next() {
-                                this.select_session(first, window, cx);
-                            }
                         }
                         this.mark_seen(window, cx);
                     }
@@ -3581,11 +3988,11 @@ impl Workspace {
                             Ok(snapshot) => {
                                 let was_running =
                                     this.state.snapshot.as_ref().is_some_and(|s| s.running);
-                                let was_asking = this
-                                    .state
-                                    .snapshot
-                                    .as_ref()
-                                    .is_some_and(|s| !s.approvals.is_empty());
+                                let was_asking = this.state.snapshot.as_ref().is_some_and(|s| {
+                                    !s.approvals.is_empty()
+                                        || controls::pending_acp_question(&s.items, s.running)
+                                            .is_some()
+                                });
                                 let running = snapshot.running;
                                 let changed_while_idle = !running
                                     && !was_running
@@ -3599,13 +4006,23 @@ impl Workspace {
                                         Some(_) => crate::notify::Event::Failed,
                                         None => crate::notify::Event::Done,
                                     })
-                                } else if !was_asking && !snapshot.approvals.is_empty() {
+                                } else if !was_asking
+                                    && (!snapshot.approvals.is_empty()
+                                        || controls::pending_acp_question(
+                                            &snapshot.items,
+                                            snapshot.running,
+                                        )
+                                        .is_some())
+                                {
                                     Some(crate::notify::Event::Approval)
                                 } else {
                                     None
                                 };
                                 let active_runs = panel::active_runs(&snapshot.run_cards);
                                 if this.state.accept(&selection, snapshot) {
+                                    if running || was_running || changed_while_idle {
+                                        this.idle_compact.accept(None);
+                                    }
                                     if changed_while_idle {
                                         this.load_swarm(true, window, cx);
                                     } else if !running
@@ -3629,17 +4046,31 @@ impl Workspace {
                                     if running != was_running {
                                         this.load_timer(window, cx);
                                     }
+                                    if changed_while_idle || (was_running && !running) {
+                                        this.refresh_model_view(window, cx);
+                                    }
                                     this.update_rows();
+                                    this.load_open_run_details(cx);
+                                    this.check_idle_compaction(cx);
                                     this.ensure_batches(window, cx);
                                     this.load_inline_images(window, cx);
                                     // An open search card follows its run.
                                     this.refresh_search(window, cx);
+                                    // Other windows and explicit chat commands can
+                                    // change this process-local grant while idle.
+                                    if !running {
+                                        this.status_tick = this.status_tick.wrapping_add(1);
+                                        if this.status_tick % 7 == 0 {
+                                            this.load_status(window, cx);
+                                        }
+                                    }
                                     if running {
                                         this.watch_activity(window, cx);
                                         // Usage grows while the turn runs.
                                         this.status_tick = this.status_tick.wrapping_add(1);
                                         if this.status_tick % 7 == 0 {
                                             this.load_status(window, cx);
+                                            this.refresh_model_view(window, cx);
                                             this.load_swarm(false, window, cx);
                                         }
                                         // A batch the turn delegates shows
@@ -3709,6 +4140,13 @@ impl Workspace {
         let Some(snapshot) = &self.state.snapshot else {
             return;
         };
+        if self.review_transitions.observe(snapshot) {
+            // Old pages can contain live notices from the previous process.
+            self.drop_history();
+        }
+        let Some(snapshot) = &self.state.snapshot else {
+            return;
+        };
         // The latest page moved under the earlier pages loaded behind it (a
         // turn ended, or a timer's firing took rows away): they would leave
         // a gap or show rows that are gone, so they go, as the web client's
@@ -3729,14 +4167,16 @@ impl Workspace {
         }
         // A turn's answer delivered through its completion reads as Wisp's
         // answer everywhere the rows are read (`present::as_answer`).
+        let history = self
+            .review_transitions
+            .filtered(&snapshot.session_id, &self.history);
+        let items = self
+            .review_transitions
+            .filtered(&snapshot.session_id, &snapshot.items);
         let previous_len = self.rows.len();
-        let changed = present::reconcile_rows(
-            &mut self.rows,
-            &self.history,
-            &snapshot.items,
-            self.rows_history_len,
-        );
-        self.rows_history_len = Some(self.history.len());
+        let changed =
+            present::reconcile_rows(&mut self.rows, &history, &items, self.rows_history_len);
+        self.rows_history_len = Some(history.len());
         let Some(prefix) = changed else {
             // Run status can change independently of a transcript message.
             self.place_run_cards();
@@ -3785,6 +4225,7 @@ impl Workspace {
                         this.before = page.next_before_seq;
                         this.earlier_users = page.user_offset;
                         this.update_rows();
+                        this.load_open_run_details(cx);
                         this.ensure_batches(window, cx);
                         this.load_inline_images(window, cx);
                         this.reveal_after_history(window, cx);
@@ -3849,6 +4290,7 @@ impl Workspace {
                     this.earlier_users = offset;
                 }
                 this.update_rows();
+                this.load_open_run_details(cx);
                 this.ensure_batches(window, cx);
                 this.load_inline_images(window, cx);
                 if let Some(error) = failure {
@@ -3965,6 +4407,15 @@ impl Workspace {
             return;
         }
         let text = self.composer.read(cx).value().to_string();
+        let running = self.state.snapshot.as_ref().is_some_and(|s| s.running);
+        if let Some(question) = controls::pending_acp_question(&self.rows, running) {
+            if !self.attached().is_empty() {
+                self.error = Some(tr("Answers to ACP questions must be text only.").into());
+                cx.notify();
+                return;
+            }
+            return self.answer_acp_question(question.request_id.unwrap(), text, true, window, cx);
+        }
         // A message that is only a command is run, not sent; in an ACP
         // agent's conversation every message is the agent's to read, its
         // own commands included.
@@ -4293,7 +4744,13 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(status) => this.status = Some(status),
+                    Ok(mut status) => {
+                        status.session_permission = compose::latest_session_permission(
+                            this.status.as_ref().and_then(|s| s.session_permission),
+                            status.session_permission,
+                        );
+                        this.status = Some(status);
+                    }
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
@@ -4371,13 +4828,15 @@ impl Workspace {
         for menu in Layer::COMPOSER_MENUS {
             self.layers.close(menu);
         }
-        if self.options().full_access {
+        let Some(permission) = self.session_permission() else {
+            return;
+        };
+        if self.session_permission_busy() {
+            return;
+        }
+        if permission.enabled {
             self.layers.close(Layer::ConfirmFullAccess);
-            let options = ConversationOptions {
-                full_access: false,
-                ..self.options()
-            };
-            self.set_options(options, window, cx);
+            self.set_session_permission(false, window, cx);
         } else if !self.layers.close(Layer::ConfirmFullAccess) {
             self.layers.open(Layer::ConfirmFullAccess);
         }
@@ -4388,18 +4847,75 @@ impl Workspace {
         if !self.layers.close(Layer::ConfirmFullAccess) {
             return;
         }
-        let options = ConversationOptions {
-            full_access: true,
-            ..self.options()
+        self.set_session_permission(true, window, cx);
+        self.restore_focus(window, cx);
+        cx.notify();
+    }
+
+    fn session_permission(&self) -> Option<wisp_dto::native_conversations::SessionPermission> {
+        match self.read_only() {
+            None | Some(compose::ReadOnly::Subagent { .. }) => {
+                self.status.as_ref().and_then(|s| s.session_permission)
+            }
+            _ => None,
+        }
+    }
+
+    fn session_permission_busy(&self) -> bool {
+        self.session_permission_pending
+            .as_ref()
+            .is_some_and(|s| self.state.current(s))
+    }
+
+    fn set_session_permission(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session_permission_busy() || self.session_permission().is_none() {
+            return;
+        }
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
         };
-        self.set_options(options, window, cx);
-        self.focus_composer(window, cx);
+        self.session_permission_pending = Some(selection.clone());
+        let reply = self
+            .backend
+            .set_session_permission(project, session, enabled);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session_permission_pending.as_ref() == Some(&selection) {
+                    this.session_permission_pending = None;
+                }
+                if !this.state.current(&selection) {
+                    return;
+                }
+                match result {
+                    Ok(permission) => {
+                        if let Some(status) = &mut this.status {
+                            status.session_permission = compose::latest_session_permission(
+                                status.session_permission,
+                                Some(permission),
+                            );
+                        }
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
     /// Opens one of the menus above the composer, or closes it if it is the
     /// one already open. Only one shows at a time.
     fn toggle_composer_menu(&mut self, menu: Layer, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_passage = None;
         self.layers.close(Layer::ConfirmFullAccess);
         let was_open = self.layers.contains(menu);
         for other in Layer::COMPOSER_MENUS {
@@ -4445,44 +4961,160 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Puts a quick action's request into the composer, after whatever is
-    /// being written, with the caret at its end.
-    fn use_quick_action(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the existing window-level menu with an immutable selection, before
+    /// changing focus. A file selection is copied first, then its chat is shown.
+    pub(super) fn open_passage_quick_actions(
+        &mut self,
+        input: wisp_dto::QuickActionSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only().is_some() || self.state.session.is_none() {
+            return;
+        }
+        let passage = match crate::quick_actions::Passage::new(self.state.selection(), input) {
+            Ok(passage) => passage,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let was_open =
+            self.layers.contains(Layer::QuickMenu) && self.quick_passage.as_ref() == Some(&passage);
+        self.toggle_composer_menu(Layer::QuickMenu, window, cx);
+        if was_open {
+            return;
+        }
+        self.keep_conversation_beside(window, cx);
+        self.layers.open(Layer::QuickMenu);
+        self.quick_passage = Some(passage);
+        self.load_quick_actions(window, cx);
+        cx.notify();
+    }
+
+    fn quick_action_source(&self, cx: &App) -> Option<crate::quick_actions::Source> {
+        match &self.quick_passage {
+            Some(passage) => passage.source(&self.state.selection()),
+            None => Some(crate::quick_actions::Source::Composer(
+                self.composer.read(cx).value().to_string(),
+            )),
+        }
+    }
+
+    /// Request actions prepare a quote and prompt without sending anything.
+    fn use_quick_action(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only().is_some() {
+            return;
+        }
+        let Some(source) = self.quick_action_source(cx) else {
+            return;
+        };
+        let Some(action) = crate::quick_actions::active_action(&self.quick_actions, &id, false)
+        else {
+            return;
+        };
+        let text = if action.is_builtin() {
+            let Some(text) = crate::quick_actions::literature_draft(
+                &source,
+                &self.composer.read(cx).value(),
+                tr(
+                    "Research the quoted passage with the attached literature-review skill. Verify every citation, compare supporting and conflicting evidence, and clearly identify limitations, gaps, and uncertainty.",
+                ),
+            ) else {
+                return;
+            };
+            self.attach(
+                Chip::Skill(wisp_dto::native_quick_actions::LITERATURE_SKILL.into()),
+                cx,
+            );
+            self.notice = Some(tr("Literature review prepared in this conversation. Review the request, then send it when ready.").into());
+            text
+        } else {
+            source.draft(&self.composer.read(cx).value(), &action.prompt)
+        };
         self.layers.close(Layer::QuickMenu);
-        let text = crate::compose::with_quick_action(&self.composer.read(cx).value(), &prompt);
+        self.quick_passage = None;
+        if let crate::quick_actions::Source::Passage(input) = &source
+            && input.source_path.is_none()
+            && self.selected_passage.as_deref().map(str::trim) == Some(input.selection.as_str())
+        {
+            self.selected_passage = None;
+        }
         self.state.save_draft(text.clone());
         self.fill_composer(text, window, cx);
         cx.notify();
     }
 
-    /// Starts a quick action's workflow as agents on what is typed, in a
-    /// new conversation shown with its Agents tab, where the batch is
-    /// approved or discarded. What was typed went to it, so the composer
-    /// is emptied.
+    /// Workflow actions keep review policy in the host. Only the unchanged
+    /// originating view can navigate to the result; selection runs keep its draft.
     fn start_quick_action(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.layers.close(Layer::QuickMenu);
+        use crate::quick_actions::{Completion, Source};
+        if crate::quick_actions::active_action(&self.quick_actions, &id, true).is_none() {
+            return;
+        }
+        if self.read_only().is_some() || self.quick_submissions.busy() {
+            return;
+        }
         let Some(project) = self.state.project.clone() else {
             return;
         };
-        let typed = self.composer.read(cx).value().to_string();
+        let Some(source) = self.quick_action_source(cx) else {
+            return;
+        };
+        let draft = self.composer.read(cx).value().to_string();
+        let attachments = self.attached().to_vec();
+        let Some(request) =
+            self.quick_submissions
+                .begin(self.state.selection(), draft, attachments, source)
+        else {
+            return;
+        };
+        self.layers.close(Layer::QuickMenu);
+        self.quick_passage = None;
+        let layers = self.layers.clone();
         self.error = None;
-        let reply = self.backend.start_quick_action(project.clone(), id, typed);
+        let reply = match &request.source {
+            Source::Composer(text) => {
+                self.backend
+                    .start_quick_action(project.clone(), id, text.clone())
+            }
+            Source::Passage(input) => {
+                self.backend
+                    .start_quick_action_selection(project.clone(), id, input.clone())
+            }
+        };
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let owner = this.state.selection();
+                let draft = this.composer.read(cx).value().to_string();
+                let attachments = this.attached().to_vec();
+                let can_open = this.screen == Screen::Project && this.read_only().is_none()
+                    && !this.pending && this.layers == layers;
+                let Some(completion) = this.quick_submissions.finish(&request, &owner, &draft, &attachments, can_open) else { return; };
                 match result {
                     Ok(drafted) => {
-                        this.state.save_draft(String::new());
-                        this.fill_composer(String::new(), window, cx);
-                        this.open_session(project, drafted.session, window, cx);
-                        this.show_panel_tab(PanelTab::Agents, window, cx);
+                        this.refresh_lists(window, cx);
+                        match completion {
+                            Completion::Open { clear_draft } => {
+                                if clear_draft {
+                                    this.state.save_draft(String::new());
+                                    this.fill_composer(String::new(), window, cx);
+                                }
+                                this.open_session(project, drafted.session, window, cx);
+                                this.show_panel_tab(PanelTab::Agents, window, cx);
+                            }
+                            Completion::KeepDraft => this.notice = Some(tr("Workflow prepared in a new conversation; your current draft was kept.").into()),
+                            Completion::Detached => {}
+                        }
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) if completion != Completion::Detached => this.error = Some(error),
+                    Err(_) => {}
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
         cx.notify();
     }
 
@@ -4701,6 +5333,74 @@ impl Workspace {
         };
         self.set_options(options, window, cx);
         self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    fn answer_acp_question(
+        &mut self,
+        request: String,
+        answer: String,
+        from_composer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        if self.pending || self.loading_history || self.read_only().is_some() {
+            return;
+        }
+        let running = self.state.snapshot.as_ref().is_some_and(|s| s.running);
+        // Validate the exact card, so a stale click cannot answer a newer question.
+        let Some(question) = self.rows.iter().enumerate().find_map(|(index, row)| {
+            let card = controls::question(row)?;
+            (card.source == wisp_dto::PlanSource::Acp
+                && card.request_id.as_deref() == Some(request.as_str())
+                && controls::awaiting_answer(&self.rows, index, running))
+            .then_some(card)
+        }) else {
+            return;
+        };
+        let validated = match question.validate_answer(&answer) {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.error = Some(tr(error).into());
+                cx.notify();
+                return;
+            }
+        };
+        self.pending = true;
+        self.error = None;
+        let reply = self
+            .backend
+            .answer_acp_question(project, session, request, validated);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.pending = false;
+                this.watch_activity(window, cx);
+                if !this.state.current(&selection) {
+                    return;
+                }
+                match result {
+                    Ok(())
+                        if from_composer && this.composer.read(cx).value().as_ref() == answer =>
+                    {
+                        this.composer
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        this.state.save_draft(String::new());
+                    }
+                    Err(error) => this.error = Some(error),
+                    _ => {}
+                }
+                this.start_poll(window, cx);
+                this.load_status(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -4986,8 +5686,73 @@ impl Workspace {
     }
 }
 
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.backend
+            .forget_browser_panel_window(&self.browser_window);
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.layers.contains(Layer::ModelView)
+            || self.layers.contains(Layer::ArchiveStatus)
+            || self.layers.contains(Layer::ResearchArchive)
+        {
+            // The inspector is nonmodal. Page menus opened beside it stay
+            // below it; root dialogs painted afterwards must get Escape first.
+            self.layers.order_overlays(&[
+                Layer::ArchiveStatus,
+                Layer::ModelView,
+                Layer::ModelViewDrag,
+                Layer::ConversationTimer,
+                Layer::ProjectSettings,
+                Layer::JoinSyncedProject,
+                Layer::NewProject,
+                Layer::Examples,
+                Layer::StartExploration,
+                Layer::ExplorationPreview,
+                Layer::Capabilities,
+                Layer::PrivacyMode,
+                Layer::RunReview,
+                Layer::JourneyRun,
+                Layer::Trajectory,
+                Layer::Review,
+                Layer::CompactContext,
+                Layer::Handoff,
+                Layer::SessionReuse,
+                Layer::ResearchArchive,
+                Layer::ConfirmDiscardArchive,
+                Layer::ShareMessages,
+                Layer::BranchMerge,
+                Layer::WebViewImport,
+                Layer::ImportConversations,
+                Layer::Onboarding,
+                Layer::ConfirmClearMemory,
+                Layer::ConfirmRemoveStaged,
+                Layer::FileChangedOnDisk,
+                Layer::ConfirmCloseUnsaved,
+                Layer::BrowserTabCleanup,
+                Layer::BrowserNeedsHuman,
+                Layer::Palette,
+                Layer::AppUpdate,
+                Layer::ConfirmInstallUpdate,
+            ]);
+        }
+        // These dialogs are drawn last, including over asynchronously arriving
+        // browser prompts and notices. Escape must follow the same order.
+        if self.layers.contains(Layer::AppUpdate) {
+            let confirming = self.layers.contains(Layer::ConfirmInstallUpdate);
+            self.layers.open(Layer::AppUpdate);
+            if confirming {
+                self.layers.open(Layer::ConfirmInstallUpdate);
+            }
+        }
+        // Closing a parent page also closes its child layer. Stop conversion
+        // for these routes as well as the explicit Cancel/Escape actions.
+        if !self.layers.contains(Layer::WorkflowFromSkills) {
+            self.workflow_conversion.close();
+        }
         #[cfg(feature = "window-benchmark")]
         self.frame_sample.begin_render();
         // How tall this window's menus may be (`surfaces::menu_room`).
@@ -5001,6 +5766,12 @@ impl Render for Workspace {
             .text_color(cx.theme().foreground);
         #[cfg(feature = "window-benchmark")]
         let root = root.child(self.frame_sample.marker());
+        if crate::app_updates::frozen(cx) {
+            if !crate::app_updates::may_quit(cx) {
+                window.blur();
+            }
+            return root.child(self.render_update_installing(cx));
+        }
         if !self.ready {
             let bar = surfaces::window_bar(None, window, cx);
             return root.child(surfaces::window_frame(bar, self.render_startup(cx)));
@@ -5019,6 +5790,9 @@ impl Render for Workspace {
             Layer::Calendar,
         ]);
         let mut bar_content = None;
+        if page.is_some() && self.layers.close(Layer::ModelView) {
+            self.clear_model_view();
+        }
         let content: AnyElement = if page == Some(Layer::Settings) {
             self.render_settings(cx).into_any_element()
         } else if page == Some(Layer::Calendar) {
@@ -5063,6 +5837,18 @@ impl Render for Workspace {
         // Conversations of other projects that finished, in a corner over
         // the page and under the dialogs.
         let root = root.children(self.render_session_notices(cx));
+        let root = root.children(self.render_archive_status(cx));
+        // The nonmodal inspector stays below modal dialogs and their Escape layers.
+        let root = if self.layers.contains(Layer::ModelView) {
+            root.child(self.render_model_view(window, cx))
+        } else {
+            root
+        };
+        let root = if self.layers.contains(Layer::ConversationTimer) {
+            root.child(self.render_timer_editor(cx))
+        } else {
+            root
+        };
         // Last, so they are drawn over whichever screen or layer is showing.
         let root = if self.layers.contains(Layer::ProjectSettings) {
             root.child(self.render_project_settings(cx))
@@ -5122,11 +5908,6 @@ impl Render for Workspace {
         };
         let root = if self.layers.contains(Layer::Review) {
             root.child(self.render_review(cx))
-        } else {
-            root
-        };
-        let root = if self.layers.contains(Layer::ModelView) {
-            root.child(self.render_model_view(cx))
         } else {
             root
         };
@@ -5213,8 +5994,18 @@ impl Render for Workspace {
         } else {
             root
         };
-        if self.layers.contains(Layer::Palette) {
+        let root = if self.layers.contains(Layer::Palette) {
             root.child(self.render_palette(cx))
+        } else {
+            root
+        };
+        let root = if self.layers.contains(Layer::AppUpdate) {
+            root.child(self.render_native_update(cx))
+        } else {
+            root
+        };
+        if self.layers.contains(Layer::ConfirmInstallUpdate) {
+            root.child(self.render_install_confirmation(cx))
         } else {
             root
         }

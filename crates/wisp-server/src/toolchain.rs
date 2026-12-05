@@ -222,6 +222,15 @@ impl Layout {
         }
         directories
     }
+
+    /// A managed fallback for filesystem-only local discovery.
+    pub(crate) fn find(&self, name: &str) -> Option<PathBuf> {
+        if name == "Rscript" {
+            return self.rscript();
+        }
+        let directories = std::env::join_paths(self.path_dirs()).ok()?;
+        which::which_in(name, Some(directories), &self.root).ok()
+    }
 }
 
 fn executable(name: &str) -> String {
@@ -830,6 +839,10 @@ pub(crate) struct Job {
 }
 
 pub(crate) type Slot = Arc<Mutex<Job>>;
+
+pub(crate) fn is_running(slot: &Slot) -> bool {
+    slot.lock().unwrap().status.state == "running"
+}
 
 /// What is installed and how the current or last install went.
 pub(crate) fn snapshot(slot: &Slot, layout: &Layout) -> ToolchainStatus {

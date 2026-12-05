@@ -14,7 +14,9 @@ var WISP_PROTOCOL = {
     "runtime_reload",
     "chatgpt_turn",
     "chat_turn",
+    "chat_page_guard",
     "side_panel",
+    "side_panel_updates",
     "tab_scope"
   ]
 };

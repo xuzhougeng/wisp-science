@@ -4,8 +4,8 @@
 //!
 //! The rubric, the report's shape and the correction request are the
 //! WebView desktop's (`src-tauri/src/review.rs`), which keeps its own copy
-//! until that backend goes. This host has no reviewer of its own to choose,
-//! runs no review by itself, and keeps no report: the caller gets it once.
+//! until that backend goes. Manual and automatic reviews share the rubric;
+//! reports are durable, while the review handoff notices stay in memory.
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
@@ -19,6 +19,82 @@ const FINDINGS: usize = 8;
 /// A finding is a few sentences; a field longer than this was not one.
 const FIELD_LIMIT: usize = 2_000;
 const WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// A bounded live-only log. Cursors never rewind when history is taken back.
+#[derive(Default)]
+pub(crate) struct Transitions {
+    cursor: u64,
+    rows: Vec<wisp_dto::native_conversations::ReviewTransition>,
+}
+
+impl Transitions {
+    pub(crate) fn cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        after_seq: i64,
+        phase: wisp_dto::ReviewTransitionPhase,
+        model: Option<String>,
+    ) {
+        self.cursor = self.cursor.saturating_add(1);
+        self.rows
+            .push(wisp_dto::native_conversations::ReviewTransition {
+                id: self.cursor,
+                after_seq,
+                phase,
+                model,
+            });
+        if self.rows.len() > 64 {
+            self.rows.remove(0);
+        }
+    }
+
+    pub(crate) fn rewind(&mut self, through: i64) {
+        self.rows.retain(|row| row.after_seq <= through);
+    }
+
+    pub(crate) fn rows(
+        &self,
+        seqs: &[i64],
+        before: Option<i64>,
+    ) -> Vec<(i64, wisp_dto::native_conversations::Item)> {
+        self.rows
+            .iter()
+            .filter(|row| {
+                seqs.first().is_some_and(|first| *first <= row.after_seq)
+                    && before.is_none_or(|before| row.after_seq < before)
+            })
+            .filter_map(|row| {
+                serde_json::to_string(row).ok().map(|text| {
+                    (
+                        row.after_seq,
+                        crate::runtime::item("review_transition", &text),
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+/// At one message boundary, the request to review precedes the saved report;
+/// a pass or correction follows it. Stable sorting keeps repeated notices ordered.
+pub(crate) fn order_transitions(rows: &mut [(i64, wisp_dto::native_conversations::Item)]) {
+    rows.sort_by_key(|(through, item)| {
+        let order = if item.role == "review_transition" {
+            match serde_json::from_str::<wisp_dto::native_conversations::ReviewTransition>(
+                &item.text,
+            ) {
+                Ok(row) if row.phase == wisp_dto::ReviewTransitionPhase::Reviewing => 0,
+                _ => 2,
+            }
+        } else {
+            1
+        };
+        (*through, order)
+    });
+}
 
 const RUBRIC: &str = "\
 You are a REVIEWER. You are given a transcript of another agent's working \
@@ -407,6 +483,31 @@ fn objects(raw: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_transitions_are_paged_once_bounded_and_removed_by_rewind() {
+        use wisp_dto::ReviewTransitionPhase::*;
+        let mut transitions = Transitions::default();
+        transitions.push(10, Reviewing, None);
+        transitions.push(10, Passed, None);
+        transitions.push(20, Correcting, Some("model".into()));
+        assert_eq!(transitions.cursor(), 3);
+        assert_eq!(transitions.rows(&[5, 10], Some(20)).len(), 2);
+        assert_eq!(transitions.rows(&[20, 30], None).len(), 1);
+        assert!(transitions.rows(&[], None).is_empty());
+        let row: wisp_dto::native_conversations::ReviewTransition =
+            serde_json::from_str(&transitions.rows(&[20], None)[0].1.text).unwrap();
+        assert_eq!(row.phase, Correcting);
+        assert_eq!(row.model.as_deref(), Some("model"));
+        transitions.rewind(10);
+        assert_eq!(transitions.cursor(), 3);
+        assert_eq!(transitions.rows(&[5], None).len(), 2);
+        for seq in 11..100 {
+            transitions.push(seq, Reviewing, None);
+        }
+        assert_eq!(transitions.rows(&[1], None).len(), 64);
+        assert_eq!(transitions.cursor(), 92);
+    }
     use wisp_llm::{FunctionCall, ToolCall};
 
     fn calling(id: &str, name: &str, arguments: &str) -> Message {

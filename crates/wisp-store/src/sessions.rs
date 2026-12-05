@@ -1737,6 +1737,32 @@ impl Store {
         Ok(messages)
     }
 
+    /// Frozen text-only evidence from the visible message log, including
+    /// messages before compaction, but never checkpoint copies, reasoning,
+    /// system instructions or image bytes. One SELECT gives one snapshot;
+    /// streaming text only appears here after its message has been persisted.
+    pub async fn load_session_evidence_messages(
+        &self,
+        frame_id: &str,
+    ) -> Result<Vec<(i64, Message)>> {
+        if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
+            return Box::pin(store.load_session_evidence_messages(frame_id)).await;
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT seq,role,json_quote(CASE json_type(content) \
+             WHEN 'text' THEN json_extract(content,'$') \
+             WHEN 'array' THEN COALESCE((SELECT group_concat(json_extract(part.value,'$.text'),'\n') \
+                 FROM json_each(content) AS part WHERE json_extract(part.value,'$.type')='text'),'') \
+             ELSE '' END) AS content,NULL AS tool_calls,tool_call_id,tool_name, \
+             NULL AS reasoning,ts,model_name FROM messages m \
+             WHERE m.frame_id=? AND role<>'system' AND {LIVE_LOG_ROWS} ORDER BY seq"
+        ))
+        .bind(frame_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(message_from_row).collect()
+    }
+
     /// Load the durable user-authored turns used by the conversation outline,
     /// including when each question was sent and its final assistant reply.
     pub async fn load_session_user_messages(
@@ -2639,6 +2665,20 @@ impl Store {
             out.push((id, title, activity_at, folder_id, branched_from));
         }
         Ok(out)
+    }
+
+    /// Latest saved message activity (Unix seconds), and whether this frame
+    /// has a user turn. Empty frames use their creation/update time but are
+    /// distinguished from conversations that can be summarized.
+    pub async fn session_activity(&self, frame_id: &str) -> Result<Option<(i64, bool)>> {
+        if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
+            return Box::pin(store.session_activity(frame_id)).await;
+        }
+        Ok(sqlx::query_as(
+            "SELECT COALESCE((SELECT MAX(NULLIF(m.ts,0)) FROM messages m WHERE m.frame_id=f.id),f.updated_at), \
+             EXISTS(SELECT 1 FROM messages m WHERE m.frame_id=f.id AND m.role='user') \
+             FROM frames f WHERE f.id=?",
+        ).bind(frame_id).fetch_optional(&self.pool).await?)
     }
 
     /// Most recently active used conversation in a project. Named unused drafts

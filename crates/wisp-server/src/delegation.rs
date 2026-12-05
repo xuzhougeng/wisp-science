@@ -11,13 +11,13 @@
 //! can change files, run code or use a remote model, unless the
 //! conversation has full access. Batches, tasks and attempts are kept in
 //! the store's agent-workflow tables, the same records the WebView keeps.
-//! Not here yet: background batches, nested delegation, specialists,
-//! isolated worktrees and retrying a batch.
+//! Background batches, specialists, isolated worktrees and retries share
+//! this lifecycle, including tasks assigned to a saved ACP agent.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -64,6 +64,22 @@ fn plan_profiles(plan: &DelegationPlan) -> std::collections::BTreeSet<String> {
         })
         .collect()
 }
+
+// Pin the approved program/arguments in the executor reference as well as the
+// policy revision. Revalidate immediately before launch, even after queueing.
+fn acp_binding(executor: Option<&AgentExecutorRef>) -> Option<(&str, &str)> {
+    match executor? {
+        AgentExecutorRef::Acp { profile_id } => profile_id.split_once('@'),
+        _ => None,
+    }
+}
+
+fn plan_acp_agents(plan: &DelegationPlan) -> std::collections::BTreeSet<String> {
+    plan.steps
+        .iter()
+        .filter_map(|step| acp_binding(step.spec.executor.as_ref()).map(|(_, id)| id.to_owned()))
+        .collect()
+}
 const MAX_PARALLEL: usize = 2;
 const MAX_GOAL_CHARS: usize = 2_000;
 const MAX_CONTEXT_CHARS: usize = 12_000;
@@ -99,6 +115,13 @@ struct BatchArgs {
     background: bool,
 }
 
+/// Templates containing host activities use the same validation as execution,
+/// including the preparing node's output contract and all budget bounds.
+pub(crate) fn validate_template_batch(value: Value) -> Result<(), String> {
+    let batch: BatchArgs = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    validate(&batch)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TaskArgs {
@@ -123,6 +146,8 @@ struct TaskArgs {
     model_tier: Option<ModelTier>,
     #[serde(default)]
     profile_id: Option<String>,
+    #[serde(default)]
+    acp_agent_id: Option<String>,
     #[serde(default)]
     budget: Option<BudgetArgs>,
     #[serde(default)]
@@ -184,8 +209,13 @@ pub struct DelegatedTask {
     pub instruction: String,
     pub depends_on: Vec<String>,
     pub capabilities: Vec<String>,
+    pub activity: Option<wisp_dto::RunActivityProposal>,
+    /// The Run belonging to this task's latest attempt, if already created.
+    pub run: Option<String>,
     /// The expert it was done as, if any.
     pub expert: Option<String>,
+    /// The selected ACP agent's display name, when this is an ACP task.
+    pub acp_agent: Option<String>,
     /// queued, running, succeeded, failed, blocked or cancelled.
     pub status: String,
     pub summary: Option<String>,
@@ -197,6 +227,8 @@ pub struct DelegatedTask {
     pub tool_calls: i64,
     /// The most tokens it may use; none (or zero) for no limit.
     pub max_tokens: Option<u32>,
+    pub max_tool_calls: Option<u32>,
+    pub max_cost_microunits: Option<u64>,
     /// It works in a Git worktree of its own.
     pub isolated: bool,
 }
@@ -269,6 +301,12 @@ fn validate(batch: &BatchArgs) -> Result<(), String> {
             return Err(format!("duplicate task id: {}", task.id));
         }
         let instruction = task.instruction.trim();
+        if task.acp_agent_id.is_some() && (task.profile_id.is_some() || task.model_tier.is_some()) {
+            return Err(format!(
+                "task {} must choose either an ACP agent or a native model",
+                task.id
+            ));
+        }
         if instruction.is_empty() || instruction.chars().count() > MAX_INSTRUCTION_CHARS {
             return Err(format!(
                 "task {} instruction must contain 1 to {MAX_INSTRUCTION_CHARS} characters",
@@ -297,6 +335,7 @@ fn validate(batch: &BatchArgs) -> Result<(), String> {
                     || task.isolated
                     || task.model_tier.is_some()
                     || task.profile_id.is_some()
+                    || task.acp_agent_id.is_some()
                     || task.budget.is_some()
                     || task.timeout_secs.is_some()
                 {
@@ -453,7 +492,7 @@ fn resolve(
                     instructions: expert.instructions.clone(),
                     model_id: None,
                     skills: None,
-                    connectors: None,
+                    connectors: expert.connectors.clone(),
                 })
             }
         };
@@ -473,6 +512,17 @@ fn resolve(
             })
             .transpose()?;
         let explicit_profile = bound_model.is_some();
+        let executor = match task.acp_agent_id.as_deref() {
+            Some(id) => host
+                .executors
+                .iter()
+                .find(|profile| {
+                    acp_binding(Some(&profile.executor)).is_some_and(|(_, saved)| saved == id)
+                })
+                .map(|profile| profile.executor.clone())
+                .ok_or_else(|| format!("The workflow's ACP agent '{id}' is unavailable"))?,
+            None => AgentExecutorRef::Native,
+        };
         let resolved = registry
             .resolve_task(
                 DelegatedTaskProposal {
@@ -491,7 +541,7 @@ fn resolve(
                     isolated: task.isolated,
                     model_id: bound_model,
                     model_tier: task.model_tier,
-                    executor: None,
+                    executor: Some(executor),
                     budget: task.budget.map(|budget| AgentBudget {
                         max_tokens: budget.max_tokens,
                         max_tool_calls: budget.max_tool_calls,
@@ -642,6 +692,9 @@ fn revise_budgets(
             return Err(format!(
                 "Task '{task}' finished; only a task that did not can be given another budget"
             ));
+        }
+        if step.task_kind == WorkflowTaskKind::RunActivity {
+            return Err(format!("Task '{task}' is a Run activity; its frozen budget cannot be changed as an agent token limit"));
         }
         // Resolved again as if the task had asked for it, so the plan's own
         // checks still hold.
@@ -1400,21 +1453,41 @@ impl DelegationExecutionObserver for Recorder {
 }
 
 /// Runs each task in a conversation of its own under the parent.
+#[derive(Clone)]
 struct Delegator {
     server: Server,
     project: String,
     root: String,
     parent: String,
     /// The conversation each running task works in, by request.
-    active: Mutex<HashMap<String, String>>,
+    active: Arc<Mutex<HashMap<String, String>>>,
+    /// ACP cleanup must outlive the scheduler's timeout future. Keep the
+    /// terminal response for its subsequent cancel/status calls.
+    acp_tasks: Arc<Mutex<HashMap<String, Arc<AcpTaskControl>>>>,
+}
+
+struct AcpTaskControl {
+    stopped: AtomicBool,
+    result: tokio::sync::watch::Sender<Option<AgentDelegationResponse>>,
 }
 
 impl Delegator {
     fn stop_all(&self) {
+        for task in self.acp_tasks.lock().unwrap().values() {
+            task.stopped.store(true, Ordering::Relaxed);
+        }
         let running: Vec<String> = self.active.lock().unwrap().values().cloned().collect();
         for child in running {
             self.server.session(&child).stop();
         }
+    }
+
+    fn task_stopped(&self, request: &str) -> bool {
+        self.acp_tasks
+            .lock()
+            .unwrap()
+            .get(request)
+            .is_some_and(|task| task.stopped.load(Ordering::Relaxed))
     }
 }
 
@@ -1425,22 +1498,82 @@ impl AgentDelegator for Delegator {
         request: ValidatedAgentDelegationRequest,
     ) -> anyhow::Result<AgentDelegationResponse> {
         let request = request.into_request();
+        if acp_binding(request.spec.executor.as_ref()).is_some() {
+            let (result, mut receiver) = tokio::sync::watch::channel(None);
+            let control = Arc::new(AcpTaskControl {
+                stopped: AtomicBool::new(false),
+                result,
+            });
+            self.acp_tasks
+                .lock()
+                .unwrap()
+                .insert(request.request_id.clone(), control.clone());
+            let owner = self.clone();
+            // The scheduler can drop its wait at the deadline. The owner still
+            // completes persistence, process/bridge and worktree cleanup.
+            tokio::spawn(async move {
+                use futures_util::FutureExt;
+                let response =
+                    match std::panic::AssertUnwindSafe(owner.server.run_task(&owner, &request))
+                        .catch_unwind()
+                        .await
+                    {
+                        Ok(response) => response,
+                        Err(_) => {
+                            let child = owner.active.lock().unwrap().remove(&request.request_id);
+                            if let Some(child) = &child {
+                                let session = owner.server.session(child);
+                                session.stop();
+                                crate::acp_turn::close_task(&session).await;
+                            }
+                            failed(
+                                &request.request_id,
+                                "ACP task stopped unexpectedly".into(),
+                                child,
+                                AgentUsage::default(),
+                            )
+                        }
+                    };
+                control.result.send_replace(Some(response));
+            });
+            let response = receiver
+                .wait_for(|result| result.is_some())
+                .await
+                .map_err(|_| anyhow::anyhow!("ACP task stopped unexpectedly"))?
+                .clone();
+            return Ok(response.expect("terminal ACP response"));
+        }
         Ok(self.server.run_task(self, &request).await)
     }
 
-    async fn status(&self, _request: &str) -> anyhow::Result<Option<AgentDelegationResponse>> {
-        Ok(None)
+    async fn status(&self, request: &str) -> anyhow::Result<Option<AgentDelegationResponse>> {
+        Ok(self
+            .acp_tasks
+            .lock()
+            .unwrap()
+            .get(request)
+            .and_then(|task| task.result.borrow().clone()))
     }
 
     async fn cancel(&self, request: &str) -> anyhow::Result<bool> {
+        let control = self.acp_tasks.lock().unwrap().get(request).cloned();
+        if let Some(control) = &control {
+            control.stopped.store(true, Ordering::Relaxed);
+        }
         let child = self.active.lock().unwrap().get(request).cloned();
-        Ok(match child {
+        let stopped = match child {
             Some(child) => {
                 self.server.session(&child).stop();
                 true
             }
             None => false,
-        })
+        };
+        if let Some(control) = control {
+            let mut receiver = control.result.subscribe();
+            let _ = receiver.wait_for(|result| result.is_some()).await;
+            return Ok(true);
+        }
+        Ok(stopped)
     }
 }
 
@@ -1451,7 +1584,8 @@ impl Server {
         &self,
         parent: &str,
     ) -> Result<(CapabilityRegistry, DelegationHostPolicy), String> {
-        self.policy_with_profiles(parent, Default::default()).await
+        self.policy_with_profiles(parent, Default::default(), Default::default())
+            .await
     }
 
     /// Only a named workflow binding changes the policy revision. Batches
@@ -1460,9 +1594,25 @@ impl Server {
         &self,
         parent: &str,
         profiles: std::collections::BTreeSet<String>,
+        acp_ids: std::collections::BTreeSet<String>,
+    ) -> Result<(CapabilityRegistry, DelegationHostPolicy), String> {
+        self.policy_for_project(parent, None, profiles, acp_ids)
+            .await
+    }
+
+    pub(crate) async fn policy_for_project(
+        &self,
+        parent: &str,
+        project: Option<&str>,
+        profiles: std::collections::BTreeSet<String>,
+        acp_ids: std::collections::BTreeSet<String>,
     ) -> Result<(CapabilityRegistry, DelegationHostPolicy), String> {
         let store = &self.0.store;
         let e = |error: anyhow::Error| error.to_string();
+        let project = match project {
+            Some(project) => Some(project.to_owned()),
+            None => store.frame_project_id(parent).await.map_err(e)?,
+        };
         let own = store
             .get_setting(&crate::desktop::model_choice_key(parent))
             .await
@@ -1523,7 +1673,7 @@ impl Server {
             .or_else(wisp_runtime::bundled_worker_path)
             .is_some_and(|worker| worker.is_file());
         // A task can work in a worktree of its own only in a Git project.
-        let git = match store.frame_project_id(parent).await.map_err(e)? {
+        let git = match &project {
             Some(project) => match self.project_root(&project).await {
                 Ok(root) => {
                     crate::delegation_isolation::git_worktree_available(Path::new(&root)).await
@@ -1532,10 +1682,38 @@ impl Server {
             },
             None => false,
         };
-        Ok((
-            CapabilityRegistry::builtins(),
-            host_policy(models, python, git),
-        ))
+        let mut policy = host_policy(models, python, git);
+        let agents = crate::acp_agents::list(store).await;
+        for id in acp_ids {
+            let agent = agents
+                .iter()
+                .find(|agent| agent.id == id)
+                .ok_or_else(|| format!("The workflow's ACP agent '{id}' was removed"))?;
+            let mut features = vec![
+                ExecutorFeature::ProjectRead,
+                ExecutorFeature::ProjectWrite,
+                ExecutorFeature::CodeExecution,
+            ];
+            if git {
+                features.push(ExecutorFeature::Isolation);
+            }
+            let binding = format!("{}@{}", crate::acp_turn::fingerprint(agent), id);
+            policy.revision.push_str(&format!(";acp:{binding}"));
+            policy.executors.push(ExecutorProfilePolicy {
+                executor: AgentExecutorRef::Acp {
+                    profile_id: binding,
+                },
+                features,
+                model_ids: vec![],
+                enabled: crate::acp_agents::found(&agent.command),
+            });
+        }
+        let catalog =
+            crate::research_tools::Catalog::discover(self, project.as_deref().unwrap_or_default())
+                .await
+                .map_err(e)?;
+        let registry = catalog.policy(&mut policy).map_err(e)?;
+        Ok((registry, policy))
     }
 }
 
@@ -2268,7 +2446,9 @@ impl Server {
             .get("task_id")
             .and_then(Value::as_str)
             .unwrap_or(&request.step_id);
-        let child = self.create_conversation(&delegator.project).await?;
+        let child = self
+            .create_conversation_with_permissions(&delegator.project, false)
+            .await?;
         store
             .set_session_dispatched_from(&child, &delegator.parent)
             .await?;
@@ -2587,14 +2767,17 @@ impl Server {
             .lock()
             .unwrap()
             .insert(id.to_owned(), child.clone());
-        let cancelled = store
-            .agent_workflow_cancel_requested(&request.workflow_id)
-            .await
-            .unwrap_or(false);
+        let cancelled = delegator.task_stopped(id)
+            || store
+                .agent_workflow_cancel_requested(&request.workflow_id)
+                .await
+                .unwrap_or(false);
+        let acp_usage = Arc::new(Mutex::new(AgentUsage::default()));
         let outcome = if cancelled {
             Err(String::new())
         } else {
-            self.task_turn(delegator, request, &child, root).await
+            self.task_turn(delegator, request, &child, root, acp_usage.clone())
+                .await
         };
         delegator.active.lock().unwrap().remove(id);
         let session = self.session(&child);
@@ -2607,12 +2790,21 @@ impl Server {
                 ..AgentUsage::default()
             }
         };
+        let usage = if acp_binding(request.spec.executor.as_ref()).is_some() {
+            acp_usage.lock().unwrap().clone()
+        } else {
+            usage
+        };
         let messages = store.load_messages(&child).await.unwrap_or_default();
         let usage = AgentUsage {
-            tool_calls: messages
-                .iter()
-                .filter(|message| message.role == Role::Tool)
-                .count() as u64,
+            tool_calls: if acp_binding(request.spec.executor.as_ref()).is_some() {
+                usage.tool_calls
+            } else {
+                messages
+                    .iter()
+                    .filter(|message| message.role == Role::Tool)
+                    .count() as u64
+            },
             ..usage
         };
         let stopped = session.cancel.load(Ordering::Relaxed)
@@ -2659,7 +2851,12 @@ impl Server {
             evidence: evidence_of(&output),
             output,
             usage,
-            agent_session_id: None,
+            agent_session_id: store
+                .get_acp_session(&child)
+                .await
+                .ok()
+                .flatten()
+                .map(|binding| binding.agent_session_id),
             child_frame_id: Some(child),
             error: None,
             nested_results: vec![],
@@ -2674,36 +2871,13 @@ impl Server {
         request: &AgentDelegationRequest,
         child: &str,
         root: &str,
+        acp_usage: Arc<Mutex<AgentUsage>>,
     ) -> Result<(), String> {
         let e = |error: anyhow::Error| format!("{error:#}");
         let store = &self.0.store;
         let inherit = request.spec.model.as_deref() == Some(CONVERSATION);
         self.prepare_child(&delegator.parent, child, inherit)
             .await?;
-        let profile = workflow_binding(request.spec.model.as_deref());
-        if let Some((_, id)) = profile {
-            store
-                .set_setting(&crate::desktop::model_choice_key(child), id)
-                .await
-                .map_err(e)?;
-        }
-        let options = self.stored_options(child).await.map_err(e)?;
-        let mut model = {
-            let state = self.0.model.read().unwrap();
-            match profile {
-                Some((approved, id)) => {
-                    let (model, current) = state.workflow_model(id).map_err(e)?;
-                    if current != approved {
-                        return Err("The saved model profile has changed since approval; draft the workflow again".into());
-                    }
-                    Ok(model)
-                }
-                None => state.pick(&options.model)
-            }
-        }.map_err(e)?;
-        self.fresh_subscription(&mut model, &self.provider_of(&options.model))
-            .await
-            .map_err(e)?;
         let session = self.session(child);
         let send = wisp_dto::native_conversations::SendRequest {
             session_id: child.to_owned(),
@@ -2715,27 +2889,113 @@ impl Server {
             references: Vec::new(),
             acp_agent_id: None,
         };
-        let mut agent = self
-            .wisp_agent(
-                &delegator.project,
-                root,
-                &send,
-                &session,
-                &options,
-                &model,
-                false,
-                Vec::new(),
-                None,
-            )
+        let mut native = None;
+        let mut acp = None;
+        // Resolve exactly the approved connector snapshots before constructing
+        // either executor. Unrelated MCP programs must never start here.
+        let research = crate::research_tools::Catalog::discover(self, &delegator.project)
+            .await
+            .map_err(e)?
+            .tools(self, &request.spec)
             .await
             .map_err(e)?;
-        let tools = std::mem::replace(&mut agent.tools, wisp_tools::Registry::builtins());
-        agent.tools = tools.filtered(&allowed_tools(&request.spec));
-        // A task granted delegation may start one bounded batch of its own.
-        if request.spec.allow_delegation {
-            for tool in self.delegation_tools(&delegator.project, root, child).await {
-                agent.add_tool(tool);
+        let research_names: Vec<String> =
+            research.iter().map(|tool| tool.name().to_owned()).collect();
+        if let Some((approved, id)) = acp_binding(request.spec.executor.as_ref()) {
+            let agent = crate::acp_agents::list(store)
+                .await
+                .into_iter()
+                .find(|agent| agent.id == id)
+                .ok_or("The workflow's ACP agent was removed")?;
+            if crate::acp_turn::fingerprint(&agent) != approved {
+                return Err("The ACP agent's program or arguments changed since approval; draft the workflow again".into());
             }
+            crate::acp_turn::choose(store, &delegator.project, child, id)
+                .await
+                .map_err(e)?;
+            let grant = crate::acp_task::Grant {
+                attempt: request.request_id.clone(),
+                spec: request.spec.clone(),
+                usage: acp_usage,
+                connector_tools: research_names.into_iter().collect(),
+            };
+            let allowed = grant.bridge_tools();
+            // Do not start MCP servers or supply connector secrets to a task
+            // that has no grant for them.
+            let (tools, _) = crate::runtime::bridge_tools(
+                &self.0.config,
+                store,
+                self.0.runs.clone(),
+                &delegator.project,
+                Path::new(root),
+                child,
+                &[],
+                vec![],
+            )
+            .await;
+            let offered = crate::acp_turn::Offered {
+                bridge: self.bridge().await.map_err(e)?,
+                tools: tools
+                    .into_iter()
+                    .filter(|tool| {
+                        allowed.iter().any(|name| name == tool.name())
+                            && !grant.connector_tools.contains(tool.name())
+                    })
+                    .chain(research)
+                    .collect(),
+                hidden: vec![],
+            };
+            acp = Some((agent, offered, grant));
+        } else {
+            let profile = workflow_binding(request.spec.model.as_deref());
+            if let Some((_, id)) = profile {
+                store
+                    .set_setting(&crate::desktop::model_choice_key(child), id)
+                    .await
+                    .map_err(e)?;
+            }
+            let options = self.stored_options(child).await.map_err(e)?;
+            let mut model = {
+                let state = self.0.model.read().unwrap();
+                match profile {
+                    Some((approved, id)) => {
+                        let (model, current) = state.workflow_model(id).map_err(e)?;
+                        if current != approved {
+                            return Err("The saved model profile has changed since approval; draft the workflow again".into());
+                        }
+                        Ok(model)
+                    }
+                    None => state.pick(&options.model)
+                }
+            }.map_err(e)?;
+            self.fresh_subscription(&mut model, &self.provider_of(&options.model))
+                .await
+                .map_err(e)?;
+            let mut agent = self
+                .wisp_agent_with_resources(
+                    &delegator.project,
+                    root,
+                    &send,
+                    &session,
+                    &options,
+                    &model,
+                    false,
+                    Vec::new(),
+                    None,
+                    Some(research),
+                )
+                .await
+                .map_err(e)?;
+            let tools = std::mem::replace(&mut agent.tools, wisp_tools::Registry::builtins());
+            let mut allowed = allowed_tools(&request.spec);
+            allowed.extend(research_names);
+            agent.tools = tools.filtered(&allowed);
+            if request.spec.allow_delegation {
+                for tool in self.delegation_tools(&delegator.project, root, child).await {
+                    agent.add_tool(tool);
+                }
+            }
+            native = Some(agent);
         }
         let page = store
             .load_session_transcript_page(child, None, 20)
@@ -2746,23 +3006,57 @@ impl Server {
             .accept_server_turn(child, &send.request_id, &saved)
             .await
             .map_err(e)?;
-        self.begin_turn(&session, page);
-        let mut task = tokio::spawn(crate::runtime::run(
-            store.clone(),
-            agent,
-            session.clone(),
-            delegator.project.clone(),
-            send.clone(),
-            true,
-            false,
-            PathBuf::from(root),
-            crate::runtime::TurnScope {
-                lab_mail: false,
-                write_locked: false,
-                isolation: None,
-                state: wisp_store::StateScope::mainline(delegator.project.clone()),
-            },
-        ));
+        self.begin_turn(&session, page, &send.request_id);
+        if delegator.task_stopped(&request.request_id)
+            || store
+                .agent_workflow_cancel_requested(&request.workflow_id)
+                .await
+                .unwrap_or(false)
+        {
+            session.stop();
+        }
+        let task_store = store.clone();
+        let task_session = session.clone();
+        let task_project = delegator.project.clone();
+        let task_send = send.clone();
+        let task_root = PathBuf::from(root);
+        let mut task = tokio::spawn(async move {
+            if let Some((agent, offered, grant)) = acp {
+                crate::acp_turn::run(
+                    task_store,
+                    task_session,
+                    task_project,
+                    task_send,
+                    crate::acp_turn::ToolPolicy::default(),
+                    task_root,
+                    agent,
+                    offered,
+                    crate::acp_turn::PromptContext::default(),
+                    None,
+                    Some(grant),
+                )
+                .await
+            } else {
+                let scope = crate::runtime::TurnScope {
+                    lab_mail: false,
+                    write_locked: false,
+                    isolation: None,
+                    state: wisp_store::StateScope::mainline(task_project.clone()),
+                };
+                crate::runtime::run(
+                    task_store,
+                    native.expect("native task"),
+                    task_session,
+                    task_project,
+                    task_send,
+                    true,
+                    false,
+                    task_root,
+                    scope,
+                )
+                .await
+            }
+        });
         let limit = request
             .spec
             .timeout_secs
@@ -2780,6 +3074,11 @@ impl Server {
             },
             None => task.await,
         };
+        // Also revoke an ACP bridge if persistence failed before its normal
+        // turn cleanup, or the task panicked.
+        if acp_binding(request.spec.executor.as_ref()).is_some() {
+            crate::acp_turn::close_task(&session).await;
+        }
         let mut error = match joined {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(format!("{error:#}")),
@@ -2829,12 +3128,45 @@ impl Server {
         args: &Value,
         env: &dyn ToolEnv,
     ) -> Result<Value, String> {
-        let store = &self.0.store;
         let batch: BatchArgs = serde_json::from_value(args.clone())
             .map_err(|error| format!("invalid task batch: {error}"))?;
-        if batch.tasks.iter().any(|task| task.profile_id.is_some()) {
+        if batch
+            .tasks
+            .iter()
+            .any(|task| task.profile_id.is_some() || task.acp_agent_id.is_some())
+        {
             return Err("A saved model profile is chosen in the workflow editor".into());
         }
+        self.execute_batch(project, root, parent, batch, env, None)
+            .await
+    }
+
+    pub(crate) async fn delegate_workflow(
+        &self,
+        project: &str,
+        root: &str,
+        parent: &str,
+        workflow: &crate::workflows::Workflow,
+        env: &dyn ToolEnv,
+    ) -> Result<Value, String> {
+        let batch = serde_json::from_value(workflow.batch())
+            .map_err(|error| format!("Invalid workflow: {error}"))?;
+        self.execute_batch(project, root, parent, batch, env, Some(workflow.approval))
+            .await
+    }
+
+    /// Both ordinary delegation and a host-resolved selected template use the
+    /// same scope, approval, cancellation and background-delivery boundary.
+    async fn execute_batch(
+        &self,
+        project: &str,
+        root: &str,
+        parent: &str,
+        batch: BatchArgs,
+        env: &dyn ToolEnv,
+        selected: Option<crate::workflows::WorkflowApproval>,
+    ) -> Result<Value, String> {
+        let store = &self.0.store;
         let (_, scope) =
             crate::explorations::service::working_project_in(store, &self.0.config.data, parent)
                 .await?;
@@ -2853,13 +3185,30 @@ impl Server {
         if background && nested.is_some() {
             return Err("A delegated task cannot start a background batch; omit background to wait for the results.".into());
         }
-        let inherited = nested
+        let mut profiles: std::collections::BTreeSet<String> = nested
             .iter()
             .filter_map(|n| {
                 workflow_binding(n.parent_spec.model.as_deref()).map(|(_, id)| id.to_owned())
             })
             .collect();
-        let (mut registry, mut host) = self.policy_with_profiles(parent, inherited).await?;
+        let mut acp_ids = Default::default();
+        if selected.is_some() {
+            if nested.is_some() || self.subagent_parent(parent).await.is_some() {
+                return Err("Run a selected workflow from the researcher's conversation".into());
+            }
+            profiles.extend(
+                batch
+                    .tasks
+                    .iter()
+                    .filter_map(|task| task.profile_id.clone()),
+            );
+            acp_ids = batch
+                .tasks
+                .iter()
+                .filter_map(|task| task.acp_agent_id.clone())
+                .collect();
+        }
+        let (mut registry, mut host) = self.policy_with_profiles(parent, profiles, acp_ids).await?;
         if let Some(context) = &nested {
             let depth = u8::try_from(context.attempt.depth)
                 .map_err(|_| "The delegating task's depth is invalid.".to_string())?;
@@ -2870,6 +3219,12 @@ impl Server {
                 depth,
                 &context.limits,
             )?;
+        }
+        if batch.tasks.iter().any(|task| {
+            task.task_kind.as_deref().unwrap_or("agent") == "agent" && task.acp_agent_id.is_none()
+        }) && !host.models.iter().any(|model| model.enabled)
+        {
+            return Err("No eligible worker or conversation model is available. Configure a native model before delegating agent tasks.".into());
         }
         let workflow = uuid::Uuid::new_v4().to_string();
         let experts = crate::experts::list(store).await;
@@ -2882,6 +3237,8 @@ impl Server {
             &experts,
             local.as_deref(),
         )?;
+        let force_review = selected == Some(crate::workflows::WorkflowApproval::ReviewAll);
+        plan.requires_confirmation |= force_review;
         if let Some(context) = &nested {
             namespace_display_ids(&mut plan, &context.parent_display_id);
         }
@@ -2926,7 +3283,10 @@ impl Server {
             .map_err(|error| error.to_string())?;
         // The researcher approved the task that delegates; its own batch
         // asks no one.
-        if plan.requires_confirmation && nested.is_none() && !env.approval_bypass() {
+        if plan.requires_confirmation
+            && nested.is_none()
+            && (force_review || !env.approval_bypass())
+        {
             if let ConfirmDecision::Denied { feedback } = env
                 .confirm_decision(&approval_prompt(&plan, &display))
                 .await
@@ -3047,7 +3407,8 @@ impl Server {
             project: project.into(),
             root: root.into(),
             parent: parent.into(),
-            active: Mutex::new(HashMap::new()),
+            active: Default::default(),
+            acp_tasks: Default::default(),
         });
         let recorder = Arc::new(Recorder {
             store: self.0.store.clone(),
@@ -3134,7 +3495,7 @@ impl Server {
             .ok_or_else(|| anyhow::anyhow!("The batch has no conversation"))?;
         let plan: DelegationPlan = serde_json::from_str(&workflow.plan_json)?;
         let (registry, host) = self
-            .policy_with_profiles(&session, plan_profiles(&plan))
+            .policy_with_profiles(&session, plan_profiles(&plan), plan_acp_agents(&plan))
             .await
             .map_err(anyhow::Error::msg)?;
         let mut latest = HashMap::<String, AgentWorkflowAttempt>::new();
@@ -3223,7 +3584,7 @@ impl Server {
         );
         let mut plan: DelegationPlan = serde_json::from_str(&workflow.plan_json)?;
         let (registry, host) = self
-            .policy_with_profiles(session, plan_profiles(&plan))
+            .policy_with_profiles(session, plan_profiles(&plan), plan_acp_agents(&plan))
             .await
             .map_err(anyhow::Error::msg)?;
         let completed = successful_steps(store, batch).await?;
@@ -3309,7 +3670,15 @@ impl Server {
             .filter_map(|task| task.profile_id.clone())
             .collect();
         let (registry, host) = self
-            .policy_with_profiles(session, profiles)
+            .policy_with_profiles(
+                session,
+                profiles,
+                batch
+                    .tasks
+                    .iter()
+                    .filter_map(|task| task.acp_agent_id.clone())
+                    .collect(),
+            )
             .await
             .map_err(anyhow::Error::msg)?;
         let workflow = uuid::Uuid::new_v4().to_string();
@@ -3343,7 +3712,7 @@ impl Server {
         let workflow = self.drafted_batch(session, batch).await?;
         let plan: DelegationPlan = serde_json::from_str(&workflow.plan_json)?;
         let (registry, host) = self
-            .policy_with_profiles(session, plan_profiles(&plan))
+            .policy_with_profiles(session, plan_profiles(&plan), plan_acp_agents(&plan))
             .await
             .map_err(anyhow::Error::msg)?;
         registry.validate_resolved_plan(&plan, &host).map_err(|_| {
@@ -3471,6 +3840,7 @@ impl Server {
         session: &str,
     ) -> anyhow::Result<Vec<DelegatedBatch>> {
         let store = &self.0.store;
+        let agents = crate::acp_agents::list(store).await;
         let mut batches = Vec::new();
         for workflow in store.list_agent_workflows(project).await? {
             if workflow.frame_id.as_deref() != Some(session) {
@@ -3480,6 +3850,9 @@ impl Server {
                 continue;
             };
             let attempts = store.list_agent_workflow_attempts(&workflow.id).await?;
+            let activities = store
+                .list_agent_workflow_run_activities(&workflow.id)
+                .await?;
             let display = display_task_ids(&plan);
             let tasks = plan
                 .steps
@@ -3517,10 +3890,37 @@ impl Server {
                             })
                             .collect(),
                         capabilities: step.spec.capabilities.clone(),
+                        activity: step.run_activity.as_ref().map(|activity| {
+                            wisp_dto::RunActivityProposal {
+                                activity: activity.activity.clone(),
+                                context_id: activity.context_id.clone(),
+                                input_task_id: display
+                                    .get(&activity.input_task_id)
+                                    .cloned()
+                                    .unwrap_or_else(|| activity.input_task_id.clone()),
+                                spec_output_pointer: activity.spec_output_pointer.clone(),
+                                max_candidates: activity.max_candidates,
+                                max_wall_seconds: activity.max_wall_seconds,
+                                max_evaluator_seconds: activity.max_evaluator_seconds,
+                                max_cost_microunits: activity.max_cost_microunits,
+                            }
+                        }),
+                        run: latest
+                            .and_then(|attempt| {
+                                activities.iter().find(|link| link.attempt_id == attempt.id)
+                            })
+                            .map(|link| link.run_id.clone()),
                         expert: match &step.spec.origin {
                             wisp_core::AgentOrigin::Specialist(expert) => Some(expert.name.clone()),
                             _ => None,
                         },
+                        acp_agent: acp_binding(step.spec.executor.as_ref()).map(|(_, id)| {
+                            agents
+                                .iter()
+                                .find(|agent| agent.id == id)
+                                .map(|agent| agent.label.clone())
+                                .unwrap_or_else(|| id.to_owned())
+                        }),
                         status: latest
                             .map(|attempt| attempt_status_name(attempt.status))
                             .unwrap_or_else(|| "queued".into()),
@@ -3531,6 +3931,8 @@ impl Server {
                         output_tokens: latest.map_or(0, |attempt| attempt.output_tokens),
                         tool_calls: latest.map_or(0, |attempt| attempt.tool_calls),
                         max_tokens: step.spec.budget.max_tokens,
+                        max_tool_calls: step.spec.budget.max_tool_calls,
+                        max_cost_microunits: step.spec.budget.max_cost_microunits,
                         isolated: step.spec.workspace_policy
                             == Some(wisp_core::AgentWorkspacePolicy::Isolated),
                     }
@@ -3581,19 +3983,26 @@ impl Server {
         parent: &str,
     ) -> Vec<Box<dyn Tool>> {
         let experts = crate::experts::list(&self.0.store).await;
-        vec![
+        let mut tools: Vec<Box<dyn Tool>> = vec![
             Box::new(DelegateTasksTool {
-                server: self.clone(),
+                server: Arc::downgrade(&self.0),
                 project: project.into(),
                 root: root.into(),
                 parent: parent.into(),
                 schema: delegate_schema(&experts),
             }),
             Box::new(DelegatedResultTool {
-                server: self.clone(),
+                server: Arc::downgrade(&self.0),
+                project: project.into(),
                 parent: parent.into(),
             }),
-        ]
+        ];
+        if self.subagent_parent(parent).await.is_none()
+            && self.delegated_batch_of(parent).await.is_none()
+        {
+            tools.push(crate::workflows::selected_tool(self, project, root, parent));
+        }
+        tools
     }
 }
 
@@ -3607,6 +4016,8 @@ fn delegate_schema(experts: &[crate::experts::Expert]) -> ToolSchema {
         "image_inspection: look at images, when a vision model is configured",
         "visualization: write files and run Python or R to make figures, when a runtime is installed",
         "delegation: may hand part of its task to a batch of its own, one level down, within this batch's limits",
+        "literature_search: use enabled literature connectors allowed by the selected expert",
+        "external_research: use other enabled research connectors, saved MCP connections and this project's plugin servers",
     ]
     .join("; ");
     let mut schema = ToolSchema::new(
@@ -3740,7 +4151,9 @@ fn delegate_schema(experts: &[crate::experts::Expert]) -> ToolSchema {
 }
 
 struct DelegateTasksTool {
-    server: Server,
+    // The ACP bridge is owned by Server and keeps its offers between prompts.
+    // A tool must not retain Server through that ownership cycle.
+    server: Weak<crate::Inner>,
     project: String,
     root: String,
     parent: String,
@@ -3771,8 +4184,15 @@ impl Tool for DelegateTasksTool {
     }
 
     async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
-        match self
-            .server
+        if env.project_id() != Some(self.project.as_str())
+            || env.frame_id() != Some(self.parent.as_str())
+        {
+            return ToolResult::fail("The delegated batch belongs to another conversation");
+        }
+        let Some(server) = self.server.upgrade().map(Server) else {
+            return ToolResult::fail("The delegation host is no longer available");
+        };
+        match server
             .delegate(&self.project, &self.root, &self.parent, args, env)
             .await
         {
@@ -3791,7 +4211,8 @@ impl Tool for DelegateTasksTool {
 }
 
 struct DelegatedResultTool {
-    server: Server,
+    server: Weak<crate::Inner>,
+    project: String,
     parent: String,
 }
 
@@ -3828,8 +4249,16 @@ impl Tool for DelegatedResultTool {
             .to_owned()
     }
 
-    async fn run(&self, args: &Value, _env: &dyn ToolEnv) -> ToolResult {
-        match self.server.delegated_result(&self.parent, args).await {
+    async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
+        if env.project_id() != Some(self.project.as_str())
+            || env.frame_id() != Some(self.parent.as_str())
+        {
+            return ToolResult::fail("The delegated result belongs to another conversation");
+        }
+        let Some(server) = self.server.upgrade().map(Server) else {
+            return ToolResult::fail("The delegation host is no longer available");
+        };
+        match server.delegated_result(&self.parent, args).await {
             Ok(value) => ToolResult::ok(value.to_string()),
             Err(error) => ToolResult::fail(format!("get_delegated_result error: {error}")),
         }
@@ -3934,6 +4363,18 @@ mod tests {
         assert!(!activity.integrity_hash.is_empty());
         assert_eq!(step.spec.dependencies, vec!["wf:prep".to_string()]);
         assert!(resolved.requires_confirmation);
+        let mut retry = resolved.clone();
+        assert!(revise_budgets(
+            &mut retry,
+            &display_task_ids(&resolved),
+            &HashSet::new(),
+            &[("search".into(), 100)].into_iter().collect(),
+            &CapabilityRegistry::builtins(),
+            &host_policy(vec![worker(false)], false, false)
+        )
+        .unwrap_err()
+        .contains("frozen budget"));
+        assert_eq!(retry, resolved);
 
         // The preparing task must promise the spec's id.
         let mut silent = prep.clone();
@@ -4046,6 +4487,98 @@ mod tests {
         let limits = root_limits(&local, &host_policy(vec![worker(false)], false, false));
         assert_eq!(limits.wall_time_secs, None);
         assert_eq!(limits.max_tokens, 0);
+    }
+
+    #[tokio::test]
+    async fn workflow_image_figure_and_delegation_choices_keep_their_host_requirements() {
+        use crate::workflows::{Workflow, WorkflowTask};
+        let temp = tempfile::tempdir().unwrap();
+        let store = wisp_store::Store::open(&temp.path().join("workflows.sqlite"))
+            .await
+            .unwrap();
+        let template = Workflow {
+            name: "Inspect and plot".into(),
+            goal: "Check the data and figure".into(),
+            tasks: [
+                ("Inspect", vec!["image_inspection"]),
+                ("Figure", vec!["visualization"]),
+                ("Lead", vec!["reasoning", "project_read", "delegation"]),
+            ]
+            .into_iter()
+            .map(|(title, capabilities)| WorkflowTask {
+                title: title.into(),
+                instructions: format!("Do {title}"),
+                capabilities: capabilities.into_iter().map(String::from).collect(),
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        };
+        crate::workflows::upsert(&store, template.clone())
+            .await
+            .unwrap();
+        let kept = crate::workflows::list(&store)
+            .await
+            .into_iter()
+            .find(|row| row.name == template.name)
+            .unwrap();
+        assert_eq!(kept.tasks, template.tasks);
+        let registry = CapabilityRegistry::builtins();
+        let vision = ModelProfilePolicy {
+            features: vec![ModelFeature::Vision],
+            ..worker(false)
+        };
+        let host = host_policy(vec![vision.clone()], true, false);
+        let draft = |workflow: &Workflow, host: &DelegationHostPolicy| {
+            resolve(
+                "wf".into(),
+                serde_json::from_value(workflow.batch()).unwrap(),
+                &registry,
+                host,
+                &[],
+                Some(LOCAL_REVISION),
+            )
+        };
+        let resolved = draft(&kept, &host).unwrap();
+        let by_capability = |capability: &str| {
+            &resolved
+                .steps
+                .iter()
+                .find(|step| step.spec.capabilities.iter().any(|name| name == capability))
+                .unwrap()
+                .spec
+        };
+        let image = by_capability("image_inspection");
+        let image_tools = allowed_tools(image);
+        assert_eq!(image_tools.len(), 2);
+        assert!(image_tools.contains(&"read".into()));
+        assert!(image_tools.contains(&"view_image".into()));
+        assert!(!image.permissions.write && !image.permissions.execute);
+        let figure = by_capability("visualization");
+        let figure_tools = allowed_tools(figure);
+        for name in ["read", "search", "grep", "write", "edit", "python", "r"] {
+            assert!(
+                figure_tools.iter().any(|tool| tool == name),
+                "{figure_tools:?}"
+            );
+        }
+        assert!(figure.permissions.write && figure.permissions.execute);
+        assert!(!figure.allow_delegation);
+        assert!(resolved.requires_confirmation);
+        let lead = by_capability("delegation");
+        assert!(lead.allow_delegation);
+        let limits = root_limits(&resolved, &host);
+        let (_, nested) = nested_policy(&registry, &host, lead, 1, &limits).unwrap();
+        assert_eq!(nested.enabled_capabilities, ["reasoning", "project_read"]);
+        assert!(nested_policy(&registry, &host, lead, 2, &limits).is_err());
+
+        // A saved template is portable; drafting still requires the actual
+        // model/runtime, never replacing a missing capability with project read.
+        let mut single = kept.clone();
+        single.tasks = vec![kept.tasks[0].clone()];
+        assert!(draft(&single, &host_policy(vec![worker(false)], true, false)).is_err());
+        single.tasks = vec![kept.tasks[1].clone()];
+        assert!(draft(&single, &host_policy(vec![vision], false, false)).is_err());
     }
 
     #[test]

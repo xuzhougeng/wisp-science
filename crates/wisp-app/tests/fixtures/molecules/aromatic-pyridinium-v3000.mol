@@ -1,0 +1,24 @@
+15N-pyridinium
+Wisp                2D
+Authored fixture: aromatic bond orders, isotope and explicit CTfile valence.
+  0  0  0     0  0            999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 6 6 0 0 0
+M  V30 BEGIN ATOM
+M  V30 10 N 1.5 0 0 0 CHG=1 VAL=4 MASS=15
+M  V30 20 C 0.75 1.2990 0 0
+M  V30 30 C -0.75 1.2990 0 0
+M  V30 40 C -1.5 0 0 0
+M  V30 50 C -0.75 -1.2990 0 0
+M  V30 60 C 0.75 -1.2990 0 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 4 10 20
+M  V30 2 4 20 30
+M  V30 3 4 30 40
+M  V30 4 4 40 50
+M  V30 5 4 50 60
+M  V30 6 4 60 10
+M  V30 END BOND
+M  V30 END CTAB
+M  END

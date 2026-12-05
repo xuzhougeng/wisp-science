@@ -52,6 +52,8 @@ impl Workspace {
         self.file_edit = None;
         self.snapshot_preview = None;
         self.files.close_preview();
+        self.file_rich_preview = None;
+        self.file_workbook = None;
         self.file_image = None;
         self.file_document = None;
         self.file_pages = None;
@@ -181,10 +183,14 @@ impl Workspace {
     /// Closes the side panel. Marking a picture in the centre is not the
     /// panel's, though its layer is drawn under the preview's, so it stays.
     pub(super) fn close_side_panel(&mut self) -> bool {
+        self.leave_memory();
         let centre = self.preview_in_centre();
         let marking = centre && self.layers.contains(Layer::PictureSelect);
         let region = centre && self.layers.contains(Layer::PictureRegion);
         let closed = self.layers.close(Layer::FilesPanel);
+        if closed {
+            self.close_remote_look();
+        }
         if marking {
             self.layers.open(Layer::PictureSelect);
             if region {
@@ -463,6 +469,7 @@ impl Workspace {
         .size_full();
         let line = cx.theme().border;
         let teal = cx.theme().primary;
+        let dragging = cx.entity().downgrade();
         let divider = div()
             .id("centre-divider")
             .group("centre-divider")
@@ -479,7 +486,31 @@ impl Workspace {
                     .bg(line)
                     .group_hover("centre-divider", move |style| style.bg(teal)),
             )
-            .on_drag(Divider, |_, _, _, cx| cx.new(|_| DividerGhost));
+            .on_drag(Divider, move |_, _, _, cx| {
+                let released = dragging.clone();
+                let ghost = cx.new(|cx| {
+                    let id = cx.entity_id();
+                    // Dropping GPUI's drag view happens on mouse release,
+                    // Escape or drag cancellation, including outside the row.
+                    cx.on_release(move |_, cx| {
+                        let _ = released.update(cx, |this, cx| {
+                            if this.centre_drag == Some(id) {
+                                this.centre_drag = None;
+                                this.layers.close(Layer::CentreDividerDrag);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                    DividerGhost
+                });
+                let _ = dragging.update(cx, |this, cx| {
+                    this.centre_drag = Some(ghost.entity_id());
+                    this.layers.open(Layer::CentreDividerDrag);
+                    cx.notify();
+                });
+                ghost
+            });
         let row = div()
             .id("centre-split")
             .relative()
@@ -488,6 +519,9 @@ impl Workspace {
             .min_h_0()
             .w_full()
             .on_drag_move(cx.listener(|this, moved: &DragMoveEvent<Divider>, _, cx| {
+                if !this.layers.contains(Layer::CentreDividerDrag) {
+                    return;
+                }
                 let bounds = moved.bounds;
                 this.centre.chat_width = Some(centre::dragged_chat_width(
                     f32::from(bounds.origin.x),

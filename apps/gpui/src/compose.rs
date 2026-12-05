@@ -505,7 +505,7 @@ pub fn with_quote(typed: &str, message: &str) -> String {
 
 /// Keep the source path with a selection taken from a file preview.
 pub fn with_file_passage(typed: &str, path: &str, text: &str) -> String {
-    let heading = wisp_dto::selected_excerpt_heading(path, true);
+    let heading = wisp_dto::selected_excerpt_heading(path, !path.starts_with("ssh:"));
     let quote = wisp_dto::blockquote_lines(text);
     format!("{heading}{quote}\n{}", typed)
 }
@@ -526,6 +526,8 @@ pub enum ReadOnly {
     Unexplained,
     /// The source of an exploration round that is not settled yet.
     FrozenMainline,
+    /// ACP cannot enforce a project's exploration isolation itself.
+    AcpExploration,
     /// An exploration that does not take messages (being made, being
     /// kept, failed or ended), with its status.
     ClosedExploration { status: String },
@@ -534,6 +536,18 @@ pub enum ReadOnly {
     /// split from. `source` is the conversation it came from, when the
     /// project's list names one.
     FrozenBranch { source: Option<String> },
+}
+
+/// A delayed poll must not undo the state returned by a newer permission
+/// change. An absent offer remains authoritative (e.g. an archived child).
+pub fn latest_session_permission(
+    current: Option<wisp_dto::native_conversations::SessionPermission>,
+    incoming: Option<wisp_dto::native_conversations::SessionPermission>,
+) -> Option<wisp_dto::native_conversations::SessionPermission> {
+    match (current, incoming) {
+        (Some(current), Some(incoming)) if current.revision > incoming.revision => Some(current),
+        (_, incoming) => incoming,
+    }
 }
 
 /// The way on that a read-only conversation offers.
@@ -573,6 +587,14 @@ pub fn read_only(
     if exploration.source_frozen {
         return Some(ReadOnly::FrozenMainline);
     }
+    if snapshot
+        .acp_agent_id
+        .as_ref()
+        .is_some_and(|id| !id.is_empty())
+        && (exploration.round_source_frame_id.is_some() || exploration.summary.is_some())
+    {
+        return Some(ReadOnly::AcpExploration);
+    }
     // Only an active exploration accepts writes.
     exploration
         .summary
@@ -605,6 +627,10 @@ pub fn read_only_reason(state: &ReadOnly, parent_title: &str) -> String {
             "This conversation is frozen until one exploration is kept or the round is abandoned; other conversations in the project can only read meanwhile.",
         )
         .to_owned(),
+        ReadOnly::AcpExploration => tr(
+            "ACP conversations cannot run during an exploration round. Finish the round or use a native Wisp conversation.",
+        )
+        .to_owned(),
         ReadOnly::ClosedExploration { status } => fill(
             tr("This exploration is read-only ({})."),
             &[&crate::explore::status_label(status)],
@@ -634,9 +660,10 @@ pub fn read_only_action(state: &ReadOnly) -> Option<(&'static str, ReadOnlyActio
                 ReadOnlyAction::Open(source),
             )
         }),
-        ReadOnly::Unexplained | ReadOnly::FrozenMainline | ReadOnly::ClosedExploration { .. } => {
-            None
-        }
+        ReadOnly::Unexplained
+        | ReadOnly::FrozenMainline
+        | ReadOnly::AcpExploration
+        | ReadOnly::ClosedExploration { .. } => None,
     }
 }
 
@@ -666,7 +693,11 @@ pub fn offered(read_only: Option<&ReadOnly>, branch: bool) -> Offered {
     let frozen = matches!(read_only, Some(ReadOnly::FrozenBranch { .. }));
     let exploring = matches!(
         read_only,
-        Some(ReadOnly::FrozenMainline | ReadOnly::ClosedExploration { .. })
+        Some(
+            ReadOnly::FrozenMainline
+                | ReadOnly::AcpExploration
+                | ReadOnly::ClosedExploration { .. }
+        )
     );
     Offered {
         edit: read_only.is_none(),
@@ -683,6 +714,7 @@ pub fn read_only_icon(state: &ReadOnly) -> &'static str {
         ReadOnly::Archived => "archive",
         ReadOnly::Unexplained
         | ReadOnly::FrozenMainline
+        | ReadOnly::AcpExploration
         | ReadOnly::ClosedExploration { .. }
         | ReadOnly::FrozenBranch { .. } => "lock",
     }
@@ -690,6 +722,28 @@ pub fn read_only_icon(state: &ReadOnly) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_permission_ignores_a_poll_that_predates_a_toggle() {
+        use wisp_dto::native_conversations::SessionPermission as Grant;
+        let on = Grant {
+            enabled: true,
+            revision: 1,
+        };
+        let off = Grant {
+            enabled: false,
+            revision: 2,
+        };
+        assert_eq!(
+            super::latest_session_permission(Some(on), Some(off)),
+            Some(off)
+        );
+        assert_eq!(
+            super::latest_session_permission(Some(off), Some(on)),
+            Some(off)
+        );
+        assert_eq!(super::latest_session_permission(Some(on), None), None);
+        assert_eq!(super::latest_session_permission(None, Some(on)), Some(on));
+    }
     use super::*;
     use serde_json::json;
 
@@ -721,6 +775,33 @@ mod tests {
             })),
             "active_count": 0, "source_frozen": source_frozen
         }})
+    }
+
+    #[test]
+    fn acp_waits_for_the_projects_exploration_round_to_end() {
+        let mut state = conversation(exploration(false, None));
+        state.exploration.as_mut().unwrap().round_source_frame_id = Some("another-session".into());
+        // Other native conversations may still use read-only project tools.
+        assert_eq!(read_only(&state, None, None), None);
+        state.acp_agent_id = Some("fixture-agent".into());
+        let blocked = read_only(&state, None, None).unwrap();
+        assert_eq!(blocked, ReadOnly::AcpExploration);
+        assert!(read_only_reason(&blocked, "").contains("Finish the round"));
+        assert_eq!(read_only_action(&blocked), None);
+        assert_eq!(read_only_icon(&blocked), "lock");
+        assert!(!offered(Some(&blocked), false).edit);
+        // A failed round (zero active candidates) is still unsettled; ending
+        // it removes the state and allows an existing ACP session to resume.
+        assert_eq!(state.exploration.as_ref().unwrap().active_count, 0);
+        state.exploration = None;
+        assert_eq!(read_only(&state, None, None), None);
+        // An old/imported ACP binding inside a candidate is also unsupported.
+        let mut candidate = conversation(exploration(false, Some("active")));
+        candidate.acp_agent_id = Some("fixture-agent".into());
+        assert_eq!(
+            read_only(&candidate, None, None),
+            Some(ReadOnly::AcpExploration)
+        );
     }
 
     #[test]
@@ -928,6 +1009,7 @@ mod tests {
         }
         for state in [
             ReadOnly::FrozenMainline,
+            ReadOnly::AcpExploration,
             ReadOnly::ClosedExploration {
                 status: "promoting".into(),
             },
@@ -1170,6 +1252,14 @@ mod tests {
         assert_eq!(
             with_file_passage("explain", "scripts/分析.R", "x <- 1\nprint(x)"),
             "Selected excerpt from workspace file `scripts/分析.R`:\n> x <- 1\n> print(x)\n\nexplain"
+        );
+    }
+
+    #[test]
+    fn rendered_selection_remote_quote_keeps_host_path_and_draft() {
+        assert_eq!(
+            with_file_passage("explain", "ssh:lab:/研究/notes.md", "中文\nsecond line"),
+            "Selected excerpt from reference `ssh:lab:/研究/notes.md`:\n> 中文\n> second line\n\nexplain"
         );
     }
 

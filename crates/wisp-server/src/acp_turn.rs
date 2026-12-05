@@ -18,7 +18,8 @@ use std::{
 };
 use wisp_acp::{
     acp::schema::v1::{
-        ContentBlock, McpServer, McpServerHttp, McpServerStdio, SessionId, TextContent,
+        ContentBlock, McpServer, McpServerHttp, McpServerStdio, ResourceLink, SessionId,
+        TextContent,
     },
     AcpError, AcpPermissionKind, AcpPermissionRequest, AcpSessionEvent, AcpSessionHandle,
     AcpUpdateKind,
@@ -43,6 +44,123 @@ pub(crate) struct Offered {
     pub bridge: Arc<crate::acp_bridge::Bridge>,
     pub tools: Vec<Box<dyn wisp_tools::Tool>>,
     pub hidden: Vec<Box<dyn wisp_tools::Tool>>,
+}
+
+/// Context resolved at admission, shared with native Wisp turns. It belongs to
+/// this prompt only; ACP's persisted conversation keeps the user's message.
+#[derive(Default)]
+pub(crate) struct PromptContext {
+    text: Vec<String>,
+    files: Vec<crate::runtime::ReferencedFile>,
+}
+
+pub(crate) async fn prompt_context(
+    config: &crate::Config,
+    store: &Store,
+    project: &str,
+    root: &Path,
+    request: &wisp_dto::native_conversations::SendRequest,
+    mut notes: Vec<String>,
+) -> Result<PromptContext> {
+    let mut files = Vec::new();
+    for path in &request.attachments {
+        crate::files::attachable(root, path).await?;
+        files.push(crate::runtime::ReferencedFile {
+            root: root.into(),
+            path: crate::files::resolve(root, path).await?,
+        });
+    }
+    let skills = crate::runtime::skill_index(config, store, project, root).await;
+    let references = crate::runtime::reference_context(
+        store,
+        &skills,
+        &request.references,
+        &request.session_id,
+        root,
+    )
+    .await?;
+    notes.extend(references.text);
+    files.extend(references.files);
+    Ok(PromptContext { text: notes, files })
+}
+
+impl PromptContext {
+    fn content(&self, message: &str, evidence: Option<String>) -> Result<Vec<ContentBlock>> {
+        let mut content: Vec<_> = self
+            .text
+            .iter()
+            .cloned()
+            .chain(evidence)
+            .map(|text| ContentBlock::Text(TextContent::new(text)))
+            .collect();
+        content.push(ContentBlock::Text(TextContent::new(message.to_owned())));
+        let mut linked = std::collections::HashSet::new();
+        for file in &self.files {
+            // The Reader can take time. Recheck confinement and existence just
+            // before launch/prompt; a changed symlink must not expand the grant.
+            let path = wisp_tools::safety::validate_file_path(
+                &file.root,
+                file.path
+                    .to_str()
+                    .context("Attachment path is not valid Unicode")?,
+            )
+            .map_err(anyhow::Error::msg)?;
+            ensure!(
+                path.is_file(),
+                "Referenced file '{}' is no longer readable",
+                path.display()
+            );
+            let uri = url::Url::from_file_path(&path).map_err(|_| {
+                anyhow::anyhow!(
+                    "Attachment '{}' cannot be represented as a file URI",
+                    path.display()
+                )
+            })?;
+            if linked.insert(uri.to_string()) {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("Attachment name is not valid Unicode")?;
+                content.push(ContentBlock::ResourceLink(ResourceLink::new(
+                    name,
+                    uri.to_string(),
+                )));
+            }
+        }
+        Ok(content)
+    }
+}
+
+/// Wisp-owned tools keep the native turn's policy even when an ACP program
+/// drives the conversation. The ACP program's own tools remain its boundary.
+#[derive(Default)]
+pub(crate) struct ToolPolicy {
+    pub full_access: bool,
+    pub plan_mode: bool,
+    pub lab_mail: bool,
+    pub write_locked: bool,
+    pub isolation: Option<wisp_runs::exploration_isolation::ExplorationIsolationBoundary>,
+}
+
+// Revoke an offer if launch/session setup fails or is cancelled before the
+// live session takes ownership. Dropping the handle also kills its process.
+struct PendingOffer {
+    bridge: Arc<crate::acp_bridge::Bridge>,
+    token: Option<String>,
+}
+
+pub(crate) async fn close_task(session: &Session) {
+    if let Some(live) = session.acp.lock().await.take() {
+        live.bridge.withdraw(&live.token);
+        live.handle.shutdown(Duration::from_secs(2)).await;
+    }
+}
+impl Drop for PendingOffer {
+    fn drop(&mut self) {
+        if let Some(token) = &self.token {
+            self.bridge.withdraw(token);
+        }
+    }
 }
 
 /// How the agent reaches the bridge: over HTTP when it can, through the
@@ -381,7 +499,7 @@ async fn connect(
     agent: &AcpAgent,
     cwd: &Path,
     offered: Offered,
-) -> Result<(Arc<AcpSessionHandle>, SessionId)> {
+) -> Result<(Arc<AcpSessionHandle>, SessionId, String)> {
     let fingerprint = fingerprint(agent);
     let mut slot = session.acp.lock().await;
     if let Some(live) = slot.as_ref() {
@@ -393,7 +511,11 @@ async fn connect(
             // The same address, with the tools as they are now.
             live.bridge
                 .offer(&live.token, cwd, offered.tools, offered.hidden);
-            return Ok((live.handle.clone(), live.session.clone()));
+            return Ok((
+                live.handle.clone(),
+                live.session.clone(),
+                live.token.clone(),
+            ));
         }
     }
     // A dead process or a changed agent: start again from the binding.
@@ -430,6 +552,10 @@ async fn connect(
     offered
         .bridge
         .offer(&token, cwd, offered.tools, offered.hidden);
+    let mut pending = PendingOffer {
+        bridge: offered.bridge.clone(),
+        token: Some(token.clone()),
+    };
     let servers = bridge_server(&handle, &offered.bridge.url(&token));
     let (id, state) = match &binding {
         Some(binding) => {
@@ -485,7 +611,7 @@ async fn connect(
         }
     };
     *slot = Some(AcpLive {
-        token,
+        token: token.clone(),
         bridge: offered.bridge,
         agent: agent.id.clone(),
         fingerprint,
@@ -499,7 +625,8 @@ async fn connect(
             .unwrap_or_default(),
         commands: serde_json::Value::Null,
     });
-    Ok((handle, id))
+    pending.token = None;
+    Ok((handle, id, token))
 }
 
 /// A tool call as it is saved: the WebView's `AcpToolEnvelope`.
@@ -668,8 +795,13 @@ async fn answer(
     out: &ServerOutput,
     handle: &AcpSessionHandle,
     request: AcpPermissionRequest,
+    grant: Option<&crate::acp_task::Grant>,
+    root: &Path,
 ) -> Result<()> {
-    let option = if out.full_access {
+    let option = if let Some(grant) = grant {
+        grant.permission(&request, root)
+    } else if !out.explicit_review_required() && (out.full_access || out.full_session_permission())
+    {
         option_for(&request, true)
     } else {
         let title = request
@@ -700,63 +832,95 @@ pub(crate) async fn run(
     session: Arc<Session>,
     project: String,
     request: wisp_dto::native_conversations::SendRequest,
-    full_access: bool,
+    policy: ToolPolicy,
     root: PathBuf,
     agent: AcpAgent,
     offered: Offered,
+    context: PromptContext,
     evidence: Option<String>,
+    grant: Option<crate::acp_task::Grant>,
 ) -> Result<()> {
+    let content = context.content(&request.message, evidence)?;
     let frame = request.session_id.clone();
-    let (handle, id) = connect(&store, &session, &frame, &agent, &root, offered).await?;
+    let bridge = offered.bridge.clone();
+    let connecting = connect(&store, &session, &frame, &agent, &root, offered);
+    let stopped = async {
+        loop {
+            if session.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let (handle, id, token) = tokio::select! {
+        result = tokio::time::timeout(LAUNCH_TIMEOUT, connecting) => result.context("The agent did not open its session within a minute")??,
+        _ = stopped => bail!("Turn stopped by user"),
+    };
+    if let Some(grant) = &grant {
+        if let Err(error) = store
+            .set_running_agent_workflow_attempt_provenance(
+                &grant.attempt,
+                Some(&id.to_string()),
+                &frame,
+            )
+            .await
+        {
+            tracing::warn!(%error, "Could not record the task's ACP session");
+        }
+    }
     let always = crate::runtime::always_allowed(&store, &project).await;
     let (persist, saved) =
         crate::runtime::persisting(&store, &frame, &session, &project, &root).await?;
     let out_project = project.clone();
-    let out = ServerOutput {
+    let out = Arc::new(ServerOutput {
         session: session.clone(),
         frame: frame.clone(),
         project,
         turn: request.request_id.clone(),
+        tool_context: None,
         persist,
-        full_access,
-        plan_mode: false,
+        full_access: policy.full_access,
+        plan_mode: policy.plan_mode,
         always,
-        lab_mail: false,
-        write_locked: false,
-        isolation: None,
+        lab_mail: policy.lab_mail,
+        write_locked: policy.write_locked,
+        isolation: policy.isolation,
         approvals: crate::approvals::load(&store, &out_project).await,
         // The agent's own tools are its to approve; Wisp's hooks are not run.
         hooks: Default::default(),
-    };
+    });
+    let lease = bridge.activate(&token, out.clone(), grant.is_some())?;
     out.on_message(&Message::user(&request.message));
-    let mut content = Vec::new();
-    if let Some(note) = evidence {
-        content.push(ContentBlock::Text(TextContent::new(note)));
-    }
-    content.push(ContentBlock::Text(TextContent::new(
-        request.message.clone(),
-    )));
     let prompt = handle.prompt(id.clone(), content);
     tokio::pin!(prompt);
     let mut turn = Turn::default();
+    let mut meter = crate::acp_task::Meter::default();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
-    let mut stop_sent = false;
-    let outcome = loop {
+    let mut stop_at = None;
+    let mut outcome = loop {
         tokio::select! {
             result = &mut prompt => break result.map_err(|error| anyhow::anyhow!("{error}")),
             _ = tick.tick() => {
-                if session.cancel.load(Ordering::Relaxed) && !stop_sent {
-                    stop_sent = true;
+                if session.cancel.load(Ordering::Relaxed) && stop_at.is_none() {
+                    stop_at = Some(tokio::time::Instant::now());
                     let _ = handle.cancel(id.clone());
+                }
+                if stop_at.is_some_and(|start| start.elapsed() >= Duration::from_secs(2)) {
+                    break Err(anyhow::anyhow!("Turn stopped by user"));
                 }
             }
             event = handle.next_event() => match event {
-                Some(AcpSessionEvent::Update { kind, payload, .. }) => {
+                Some(AcpSessionEvent::Update { kind, payload, usage, .. }) => {
                     remember(&session, kind, &payload).await;
-                    turn.apply(&out, kind, &payload)
+                    turn.apply(&out, kind, &payload);
+                    if let Some(grant) = &grant {
+                        if let Err(error) = meter.update(grant, kind, &payload, usage.as_ref()) {
+                            break Err(anyhow::anyhow!(error));
+                        }
+                    }
                 }
                 Some(AcpSessionEvent::Permission(request)) => {
-                    if let Err(error) = answer(&out, &handle, request).await {
+                    if let Err(error) = answer(&out, &handle, request, grant.as_ref(), &root).await {
                         break Err(error);
                     }
                 }
@@ -771,15 +935,39 @@ pub(crate) async fn run(
     let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
     while outcome.is_ok() && tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_millis(75), handle.next_event()).await {
-            Ok(Some(AcpSessionEvent::Update { kind, payload, .. })) => {
+            Ok(Some(AcpSessionEvent::Update {
+                kind,
+                payload,
+                usage,
+                ..
+            })) => {
                 remember(&session, kind, &payload).await;
-                turn.apply(&out, kind, &payload)
+                turn.apply(&out, kind, &payload);
+                if let Some(grant) = &grant {
+                    if let Err(error) = meter.update(grant, kind, &payload, usage.as_ref()) {
+                        outcome = Err(anyhow::anyhow!(error));
+                        break;
+                    }
+                }
             }
             Ok(Some(AcpSessionEvent::Permission(request))) => {
                 let _ = handle.respond_permission(request.request_id, None);
             }
             _ => break,
         }
+    }
+    if outcome.is_ok() {
+        if let Some(grant) = &grant {
+            if let Err(error) = meter.finish(grant) {
+                outcome = Err(anyhow::anyhow!(error));
+            }
+        }
+    }
+    // A task is one turn. Revoke its bridge and end the process even on
+    // failure; retries receive a fresh child and ACP session.
+    if grant.is_some() || outcome.is_err() {
+        let _ = handle.cancel(id.clone());
+        close_task(&session).await;
     }
     for tool in &turn.tools {
         out.on_message(&tool.message());
@@ -805,6 +993,7 @@ pub(crate) async fn run(
         answer.model_name = Some(agent.label.clone());
         out.on_message(&answer);
     }
+    drop(lease);
     drop(out);
     wisp_store::join_or_abort_persist(saved, Duration::from_secs(10)).await??;
     outcome?;
@@ -818,6 +1007,43 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_links_recheck_files_before_launch_and_keep_host_context_order() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = root.path().join("data.txt");
+        std::fs::write(&path, "data").unwrap();
+        let prompt = PromptContext {
+            text: vec!["Host context".into()],
+            files: vec![crate::runtime::ReferencedFile {
+                root: root.path().into(),
+                path: path.clone(),
+            }],
+        };
+        let blocks = serde_json::to_value(
+            prompt
+                .content("Question", Some("Reader evidence".into()))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(blocks[0]["text"], "Host context");
+        assert_eq!(blocks[1]["text"], "Reader evidence");
+        assert_eq!(blocks[2]["text"], "Question");
+        assert_eq!(blocks[3]["type"], "resource_link");
+        std::fs::remove_file(&path).unwrap();
+        assert!(prompt.content("Question", None).is_err());
+        let escaped = outside.path().join("secret.txt");
+        std::fs::write(&escaped, "secret").unwrap();
+        let prompt = PromptContext {
+            text: vec![],
+            files: vec![crate::runtime::ReferencedFile {
+                root: root.path().into(),
+                path: escaped,
+            }],
+        };
+        assert!(prompt.content("Question", None).is_err());
+    }
 
     #[test]
     fn tool_updates_fold_into_one_saved_row_per_call() {

@@ -76,6 +76,17 @@ test("only side_ messages are routed to the panel", () => {
   assert.equal(root.isSideMessage(null), false);
 });
 
+test("disconnect notifies every attached side panel without sending a question", () => {
+  const received = [];
+  const relay = root.createSideRelay({}, { send() { assert.fail("no request on disconnect"); } });
+  for (let i = 0; i < 2; i++) relay.attach({
+    postMessage: message => received.push(message.type),
+    onDisconnect: { addListener() {} }, onMessage: { addListener() {} },
+  });
+  relay.disconnected();
+  assert.deepEqual(received, ["side_disconnected", "side_disconnected"]);
+});
+
 test("an approval answer carries its scope, and anything unknown is once", () => {
   const sent = [];
   const relay = root.createSideRelay({}, { send: (message) => sent.push(message) });

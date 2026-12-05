@@ -58,6 +58,32 @@ fn positive(get: &impl Fn(&str) -> Option<String>, key: &str) -> Result<Option<u
 }
 
 impl ModelConfig {
+    /// Side calls can grow their output only within an exact catalog match.
+    /// Magpie's advertised/configured limit remains authoritative for it.
+    pub(crate) fn output_ceiling(&self) -> Option<u64> {
+        if self.magpie_efforts.is_some() {
+            return Some(self.provider.max_tokens);
+        }
+        let provider = match self.provider.kind {
+            ProviderKind::Anthropic => "anthropic",
+            ProviderKind::OpenAiCompatible => "openai",
+            ProviderKind::OpenAiResponses => "openai_responses",
+            ProviderKind::OpenAiCodex => "openai_codex",
+            ProviderKind::OpenAiChatGpt => "openai_chatgpt",
+        };
+        let catalog: catalog::Catalog = serde_json::from_str(include_str!(
+            "../../../src-tauri/model_catalog.snapshot.json"
+        ))
+        .ok()?;
+        catalog::lookup(
+            &catalog,
+            provider,
+            &self.provider.base_url,
+            &self.provider.model,
+        )
+        .map(|entry| entry.o)
+    }
+
     /// Reads `WISP_PROVIDER`, `WISP_API_URL`, `WISP_MODEL`, `WISP_API_KEY`,
     /// `WISP_REASONING_EFFORT`, `WISP_MAX_CONTEXT` and `WISP_MAX_TOKENS` through
     /// `get`, so the environment and saved desktop settings share one validation.
@@ -313,6 +339,22 @@ mod tests {
         values.remove("WISP_MAX_CONTEXT");
         assert!(Config::parse(|k| values.get(k).cloned()).is_err());
     }
+    #[test]
+    fn archive_output_ceiling_uses_exact_catalog_ids_and_magpie_limits() {
+        let values = base();
+        let mut model = ModelConfig::resolve(|k| values.get(k).cloned()).unwrap();
+        assert_eq!(model.output_ceiling(), None);
+        model.provider.model = "gpt-4o".into();
+        let cap = model.output_ceiling().unwrap();
+        assert!(cap > model.provider.max_tokens);
+        model.provider.model = "gateway/gpt-4o".into();
+        assert_eq!(model.output_ceiling(), Some(cap));
+        model.provider.model = "gpt-4o-unknown-sibling".into();
+        assert_eq!(model.output_ceiling(), None);
+        model.magpie_efforts = Some(vec![]);
+        assert_eq!(model.output_ceiling(), Some(4_000));
+    }
+
     #[test]
     fn code_and_provider_fail_closed() {
         for (key, value) in [

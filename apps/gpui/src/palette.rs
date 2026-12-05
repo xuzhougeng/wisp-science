@@ -39,6 +39,19 @@ pub enum Mode {
     Memos,
 }
 
+impl Mode {
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            Self::Open => tr("Search conversations, projects and files…"),
+            Self::Attach => tr(
+                "Add a file, an artifact, an environment, a conversation, a skill, a workflow or a memo…",
+            ),
+            Self::Commands => tr("Run a command…"),
+            Self::Memos => tr("Search memos"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     NewConversation,
@@ -456,6 +469,7 @@ pub enum Entry {
         id: String,
         name: String,
         goal: String,
+        description: String,
     },
     /// A memo: picked, its text goes into the message; it is never a
     /// reference the model can follow.
@@ -517,7 +531,12 @@ impl Entry {
                 title,
                 detail,
             } => format!("runtime {language} {title} {context_id} {detail}"),
-            Entry::Workflow { name, goal, .. } => format!("{name} {goal}"),
+            Entry::Workflow {
+                name,
+                goal,
+                description,
+                ..
+            } => format!("{name} {goal} {description}"),
             Entry::Memo { heading, body, .. } => format!("{heading} {body}"),
             Entry::Skill { name, description } => format!("{name} {description}"),
             _ => String::new(),
@@ -745,6 +764,7 @@ pub fn workflow_entries(workflows: &[Workflow]) -> Vec<Entry> {
             id: workflow.id.clone(),
             name: workflow.name.clone(),
             goal: crate::present::one_line(&workflow.goal),
+            description: crate::present::one_line(&workflow.description),
         })
         .collect()
 }
@@ -1570,7 +1590,51 @@ mod tests {
                 id: "w1".into(),
                 name: "Screen".into(),
                 goal: crate::present::one_line("Find\nthe hits"),
+                description: String::new(),
             }]
+        );
+    }
+
+    #[test]
+    fn workflow_description_is_searchable_in_the_attach_palette_and_keeps_reference_identity() {
+        let template = Workflow {
+            id: "screen".into(),
+            name: "Screen".into(),
+            goal: "Find hits".into(),
+            description: "文献筛选\nFor the LAB".into(),
+            ..Default::default()
+        };
+        let entries = workflow_entries(&[template]);
+        let Entry::Workflow { description, .. } = &entries[0] else {
+            panic!("workflow entry")
+        };
+        assert_eq!(description, "文献筛选 For the LAB");
+        assert_eq!(
+            entries[0].chip(),
+            Some(Chip::Workflow {
+                id: "screen".into(),
+                name: "Screen".into()
+            })
+        );
+        let mut state = PaletteState::default();
+        state.reset(Mode::Attach);
+        assert!(state.offer(state.opening(), Section::Workflows, entries));
+        for query in ["筛选", "lab", "SCREEN", "hits", ""] {
+            state.begin(query);
+            let found = state.entries(&[], &[], Screen::Project);
+            assert!(
+                found
+                    .iter()
+                    .any(|entry| matches!(entry, Entry::Workflow { id, .. } if id == "screen")),
+                "{query}"
+            );
+        }
+        state.begin("missing");
+        assert!(
+            state
+                .entries(&[], &[], Screen::Project)
+                .iter()
+                .all(|entry| !matches!(entry, Entry::Workflow { .. }))
         );
     }
 

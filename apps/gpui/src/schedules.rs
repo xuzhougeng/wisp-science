@@ -165,11 +165,14 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let mut parts = Vec::new();
+    if row.needs_transfer {
+        parts.push(tr("Legacy desktop timer — not running in GPUI").to_owned());
+    }
     if !row.enabled {
         parts.push(tr("Timer paused").to_owned());
     }
     parts.push(cadence_label(row.interval_secs));
-    if row.enabled {
+    if row.enabled && !row.needs_transfer {
         parts.push(if row.next_run_at <= now {
             tr("Due now").to_owned()
         } else {
@@ -206,6 +209,8 @@ where
 /// What the timer strip's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimerAct {
+    /// Move the legacy timer here without creating a second timer.
+    Transfer,
     /// Pause a timer that runs, resume one that is paused.
     Toggle,
     /// Remove it, as `/timer off` does.
@@ -215,16 +220,31 @@ pub enum TimerAct {
 /// What a button of the timer strip asks the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimerCall {
+    Transfer {
+        id: String,
+    },
     /// Pausing keeps the prompt and the interval. Resuming keeps the
     /// cadence's place on the clock: a time that passed while it was
     /// paused fires once at the next look, as the WebView's does.
-    SetEnabled { id: String, enabled: bool },
+    SetEnabled {
+        id: String,
+        enabled: bool,
+    },
     /// Removes the conversation's timers.
-    Cancel { project: String, session: String },
+    Cancel {
+        project: String,
+        session: String,
+    },
 }
 
 pub fn timer_call(row: &ScheduleRow, act: TimerAct) -> Option<TimerCall> {
+    if (act == TimerAct::Toggle && row.needs_transfer)
+        || (act == TimerAct::Transfer && !row.needs_transfer)
+    {
+        return None;
+    }
     Some(match act {
+        TimerAct::Transfer => TimerCall::Transfer { id: row.id.clone() },
         TimerAct::Toggle => TimerCall::SetEnabled {
             id: row.id.clone(),
             enabled: !row.enabled,
@@ -234,6 +254,72 @@ pub fn timer_call(row: &ScheduleRow, act: TimerAct) -> Option<TimerCall> {
             session: row.session.clone()?,
         },
     })
+}
+
+/// Each opening owns its reply, even after closing and reopening the same timer.
+#[derive(Default)]
+pub struct TimerEditor {
+    pub row: Option<ScheduleRow>,
+    pub error: Option<String>,
+    generation: u64,
+}
+
+impl TimerEditor {
+    pub fn open(&mut self, row: ScheduleRow) {
+        self.close();
+        self.row = Some(row);
+    }
+
+    pub fn close(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.row = None;
+        self.error = None;
+    }
+
+    pub fn ticket(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn accepts(&self, ticket: u64, selected: bool) -> bool {
+        self.generation == ticket && self.row.is_some() && selected
+    }
+}
+
+pub fn timer_interval(seconds: i64) -> String {
+    if seconds % 60 != 0 {
+        format!("{seconds}s")
+    } else if seconds % DAY == 0 {
+        format!("{}d", seconds / DAY)
+    } else if seconds % HOUR == 0 {
+        format!("{}h", seconds / HOUR)
+    } else {
+        format!("{}m", seconds / 60)
+    }
+}
+
+/// The editor also preserves second-precision intervals created by the host API.
+/// Otherwise it uses the slash command's interval grammar. Keep the
+/// interval field to one token so it cannot silently become part of the prompt.
+pub fn timer_edit(interval: &str, prompt: &str) -> Result<(i64, String), &'static str> {
+    if interval.trim().chars().any(char::is_whitespace) || prompt.trim().is_empty() {
+        return Err(tr("Enter an interval such as 30m, 2h or 1d and a prompt."));
+    }
+    if let Some(seconds) = interval.trim().strip_suffix('s') {
+        let seconds = seconds
+            .parse::<i64>()
+            .ok()
+            .filter(|secs| (60..=366 * DAY).contains(secs))
+            .ok_or(tr(
+                "A timer repeats at least every minute and at most once a year.",
+            ))?;
+        return Ok((seconds, prompt.trim().to_owned()));
+    }
+    match crate::slash::timer(&format!("{} {}", interval.trim(), prompt.trim()))? {
+        crate::slash::TimerAsk::Every { secs, prompt } => Ok((secs, prompt)),
+        crate::slash::TimerAsk::Off => {
+            Err(tr("Enter an interval such as 30m, 2h or 1d and a prompt."))
+        }
+    }
 }
 
 /// Prompts to start a task from: a name and what is sent.
@@ -265,6 +351,47 @@ mod tests {
 
     fn zone() -> FixedOffset {
         FixedOffset::east_opt(8 * 3_600).unwrap()
+    }
+
+    #[test]
+    fn timer_editor_preserves_precision_and_validates_fields_independently() {
+        for seconds in [60, 61, 1800, 3600, 86400, 366 * DAY] {
+            let typed = timer_interval(seconds);
+            assert_eq!(
+                timer_edit(&typed, " check\nthen report ").unwrap(),
+                (seconds, "check\nthen report".into())
+            );
+        }
+        for interval in [
+            "",
+            "0m",
+            "30s",
+            "367d",
+            "30m extra",
+            "1h\nnew prompt",
+            "off",
+            "1e3m",
+        ] {
+            assert!(timer_edit(interval, "check").is_err(), "{interval}");
+        }
+        assert!(timer_edit("1h", " \n ").is_err());
+        assert_eq!(timer_edit(" 2H ", "check").unwrap().0, 7200);
+    }
+
+    #[test]
+    fn timer_editor_ignores_a_reply_after_close_reopen_or_selection_change() {
+        let mut editor = TimerEditor::default();
+        editor.open(timer(0));
+        let ticket = editor.ticket();
+        assert!(editor.accepts(ticket, true));
+        assert!(!editor.accepts(ticket, false));
+        editor.error = Some("failed".into());
+        editor.close();
+        assert!(!editor.accepts(ticket, true));
+        editor.open(timer(0));
+        assert!(editor.error.is_none());
+        assert!(!editor.accepts(ticket, true));
+        assert!(editor.accepts(editor.ticket(), true));
     }
 
     #[test]
@@ -351,6 +478,7 @@ mod tests {
 
         let at = wednesday(10, 0).timestamp();
         let mut row = ScheduleRow {
+            needs_transfer: false,
             id: "s".into(),
             project: "p".into(),
             project_name: "Lab".into(),
@@ -384,6 +512,7 @@ mod tests {
 
     fn timer(next: i64) -> ScheduleRow {
         ScheduleRow {
+            needs_transfer: false,
             id: "t".into(),
             project: "p".into(),
             project_name: "Lab".into(),
@@ -395,6 +524,30 @@ mod tests {
             session: Some("c".into()),
             runs: vec![],
         }
+    }
+
+    #[test]
+    fn legacy_timer_offers_transfer_without_claiming_it_is_due_here() {
+        let mut row = timer(1);
+        row.needs_transfer = true;
+        let text = timer_line(&row, 1000, &chrono::Utc);
+        assert!(text.contains("not running in GPUI"));
+        assert!(!text.contains("Due now"));
+        assert_eq!(timer_call(&row, TimerAct::Toggle), None);
+        assert_eq!(
+            timer_call(&row, TimerAct::Transfer),
+            Some(TimerCall::Transfer { id: row.id.clone() })
+        );
+        assert!(matches!(
+            timer_call(&row, TimerAct::Cancel),
+            Some(TimerCall::Cancel { .. })
+        ));
+        row.needs_transfer = false;
+        assert_eq!(timer_call(&row, TimerAct::Transfer), None);
+        assert!(matches!(
+            timer_call(&row, TimerAct::Toggle),
+            Some(TimerCall::SetEnabled { .. })
+        ));
     }
 
     #[test]

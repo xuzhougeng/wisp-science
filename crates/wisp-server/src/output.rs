@@ -60,7 +60,7 @@ pub struct PersistedMessage {
 
 /// Tokens the running or latest turn has used, summed over its model calls,
 /// and how full the context was after the last one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TokenUsage {
     pub input: u64,
     pub output: u64,
@@ -111,6 +111,13 @@ pub fn tool_question(tool: &str) -> String {
 #[derive(Default)]
 pub struct Live {
     pub running: bool,
+    pub session_permission: wisp_dto::native_conversations::SessionPermission,
+    /// Only this eligible turn may use the grant; explicit review and batch
+    /// tasks never set it. The grant itself survives between turns.
+    pub session_permission_turn: Option<String>,
+    pub review_required_turn: Option<String>,
+    /// Identifies the exact running turn for external progress/stop clients.
+    pub turn_id: String,
     /// The conversation timer's turn is open: it runs, or it ended and a
     /// correction or Stop-hook continuation is to go on with it. No timer
     /// fires and no guidance is taken meanwhile.
@@ -143,6 +150,9 @@ pub struct Live {
     pub last_result: Option<(bool, u64)>,
     pub outcomes: HashMap<String, ToolOutcome>,
     pub approvals: HashMap<String, (PendingToolApproval, oneshot::Sender<ConfirmDecision>)>,
+    /// Choices that must receive their own explicit answer.
+    pub explicit_approvals: HashSet<String>,
+    pub questions: HashMap<String, crate::acp_questions::PendingQuestion>,
     pub usage: Option<TokenUsage>,
     /// What each model call of the running turn used, in order, to be saved
     /// when the turn ends.
@@ -180,6 +190,8 @@ pub struct Live {
     /// A model request of the running turn that failed and is being sent
     /// again, until the model says or does something or the turn ends.
     pub recovery: Option<wisp_dto::native_conversations::StreamRecoveryState>,
+    pub recovered_after: Option<u64>,
+    pub review_transitions: crate::review::Transitions,
     /// What the latest Wisp turn sent the model, kind by kind with tool
     /// definitions, as the core counted it. Kept in memory only, as the
     /// WebView keeps its agent: gone with a restart, a new turn's start, a
@@ -189,6 +201,7 @@ pub struct Live {
 
 pub struct Session {
     pub live: Mutex<Live>,
+    pub(crate) turn_observers: Mutex<HashMap<String, mpsc::UnboundedSender<TurnEvent>>>,
     pub cancel: Arc<AtomicBool>,
     /// Serializes acceptance, including the durable request-id check.
     pub accept: tokio::sync::Mutex<()>,
@@ -212,6 +225,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             live: Mutex::new(Live::default()),
+            turn_observers: Mutex::default(),
             cancel: Arc::new(AtomicBool::new(false)),
             accept: Default::default(),
             suggested: Default::default(),
@@ -226,7 +240,104 @@ impl Default for Session {
     }
 }
 
+/// Progress for clients of one explicitly registered turn. Arguments,
+/// tool results and reasoning never cross this boundary.
+pub(crate) enum TurnEvent {
+    Text(String),
+    Rewind(usize),
+    ToolStarted(String),
+    ToolFinished(String, bool),
+    Approval(PendingToolApproval),
+    Answer(String),
+    Finished(Option<String>),
+}
+
+pub(crate) struct TurnObserver {
+    session: Arc<Session>,
+    turn: String,
+}
+impl Drop for TurnObserver {
+    fn drop(&mut self) {
+        self.session
+            .turn_observers
+            .lock()
+            .unwrap()
+            .remove(&self.turn);
+    }
+}
+
 impl Session {
+    pub(crate) fn set_session_permission(
+        &self,
+        enabled: bool,
+    ) -> wisp_dto::native_conversations::SessionPermission {
+        let mut live = self.live.lock().unwrap();
+        live.session_permission.enabled = enabled;
+        live.session_permission.revision = live.session_permission.revision.saturating_add(1);
+        if enabled
+            && live.running
+            && !self.cancel.load(Ordering::Relaxed)
+            && live.session_permission_turn.as_deref() == Some(live.turn_id.as_str())
+            && live.review_required_turn.as_deref() != Some(live.turn_id.as_str())
+        {
+            let eligible: Vec<_> = live
+                .approvals
+                .keys()
+                .filter(|id| !live.explicit_approvals.contains(*id))
+                .cloned()
+                .collect();
+            for id in eligible {
+                if let Some((_, sender)) = live.approvals.remove(&id) {
+                    let _ = sender.send(ConfirmDecision::Approved);
+                }
+            }
+        }
+        live.session_permission
+    }
+
+    pub(crate) fn cancel_questions(&self, turn: &str) {
+        self.live
+            .lock()
+            .unwrap()
+            .questions
+            .retain(|_, question| question.turn != turn);
+    }
+
+    pub(crate) fn observe_turn(
+        self: &Arc<Self>,
+        turn: &str,
+    ) -> (TurnObserver, mpsc::UnboundedReceiver<TurnEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.turn_observers.lock().unwrap().insert(turn.into(), tx);
+        (
+            TurnObserver {
+                session: self.clone(),
+                turn: turn.into(),
+            },
+            rx,
+        )
+    }
+
+    pub(crate) fn publish(&self, turn: &str, event: TurnEvent) {
+        if let Some(tx) = self.turn_observers.lock().unwrap().get(turn) {
+            let _ = tx.send(event);
+        }
+    }
+
+    pub(crate) fn stop_turn(&self, turn: &str) -> bool {
+        let mut live = self.live.lock().unwrap();
+        if !live.running || live.turn_id != turn {
+            return false;
+        }
+        self.cancel.store(true, Ordering::Relaxed);
+        live.questions.clear();
+        for (_, (_, sender)) in live.approvals.drain() {
+            let _ = sender.send(ConfirmDecision::Denied {
+                feedback: Some("Turn stopped".into()),
+            });
+        }
+        true
+    }
     pub(crate) fn update_swarm(&self, progress: wisp_dto::SwarmProgress) {
         let mut live = self.live.lock().unwrap();
         match &mut live.swarm {
@@ -237,6 +348,7 @@ impl Session {
     pub fn stop(&self) {
         let mut live = self.live.lock().unwrap();
         self.cancel.store(true, Ordering::Relaxed);
+        live.questions.clear();
         for (_, (_, sender)) in live.approvals.drain() {
             let _ = sender.send(ConfirmDecision::Denied {
                 feedback: Some("Turn stopped".into()),
@@ -245,11 +357,46 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod turn_observer_tests {
+    use super::*;
+
+    #[test]
+    fn browser_panel_observer_hears_only_its_turn_and_unsubscribes_on_drop() {
+        let session = Arc::new(Session::default());
+        let (guard, mut events) = session.observe_turn("panel-turn");
+        session.publish("desktop-turn", TurnEvent::Text("private".into()));
+        assert!(events.try_recv().is_err());
+        session.publish("panel-turn", TurnEvent::Text("answer".into()));
+        assert!(matches!(events.try_recv().unwrap(), TurnEvent::Text(text) if text == "answer"));
+        drop(guard);
+        assert!(session.turn_observers.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn browser_panel_stop_cannot_cancel_a_replacement_turn() {
+        let session = Session::default();
+        {
+            let mut live = session.live.lock().unwrap();
+            live.running = true;
+            live.turn_id = "new-turn".into();
+        }
+        assert!(!session.stop_turn("old-turn"));
+        assert!(!session.cancel.load(Ordering::Relaxed));
+        assert!(session.stop_turn("new-turn"));
+        assert!(session.cancel.load(Ordering::Relaxed));
+    }
+}
+
+#[derive(Clone)]
 pub struct ServerOutput {
     pub session: Arc<Session>,
     pub frame: String,
     pub project: String,
     pub turn: String,
+    /// A bridged call keeps its own approval identity even when the ACP
+    /// program reports another tool's progress at the same time.
+    pub tool_context: Option<(String, String)>,
     pub persist: mpsc::UnboundedSender<PersistedMessage>,
     /// The conversation runs tools that change things without asking.
     pub full_access: bool,
@@ -276,6 +423,111 @@ pub struct ServerOutput {
 }
 
 impl ServerOutput {
+    fn permission_decision<'a>(
+        &'a self,
+        message: &'a str,
+        allow_grant: bool,
+    ) -> OutputFuture<'a, ConfirmDecision> {
+        Box::pin(async move {
+            let id = uuid::Uuid::new_v4().to_string();
+            let (sender, receiver) = oneshot::channel();
+            {
+                let mut live = self.session.live.lock().unwrap();
+                if self.session.cancel.load(Ordering::Relaxed) {
+                    return ConfirmDecision::Denied {
+                        feedback: Some("Turn stopped".into()),
+                    };
+                }
+                // Check under the same lock used to grant and release pending
+                // approvals, so enabling cannot race a newly queued question.
+                if allow_grant
+                    && self.session_permission_applies(&live)
+                    && live.session_permission.enabled
+                {
+                    return ConfirmDecision::Approved;
+                }
+                let (tool, preview) = self
+                    .tool_context
+                    .clone()
+                    .unwrap_or_else(|| (live.tool.clone(), live.preview.clone()));
+                let allowed = live.allowed_tools.contains(&tool) || self.always.contains(&tool);
+                let explicit_review = self.lab_mail
+                    || live.review_required_turn.as_deref() == Some(self.turn.as_str());
+                if allow_grant && allowed && !explicit_review && message == tool_question(&tool) {
+                    return ConfirmDecision::Approved;
+                }
+                // A delegated batch puts its own plan to the researcher when
+                // any task can change something, so it is not asked about
+                // twice. Another member's mail still asks first.
+                if allow_grant
+                    && !explicit_review
+                    && matches!(
+                        tool.as_str(),
+                        crate::delegation::DELEGATE | crate::workflows::RUN_SELECTED
+                    )
+                    && message == tool_question(&tool)
+                {
+                    return ConfirmDecision::Approved;
+                }
+                if !allow_grant {
+                    live.explicit_approvals.insert(id.clone());
+                }
+                live.approvals.insert(
+                    id.clone(),
+                    (
+                        PendingToolApproval {
+                            approval_id: id.clone(),
+                            frame_id: self.frame.clone(),
+                            message: message.into(),
+                            tool,
+                            preview,
+                        },
+                        sender,
+                    ),
+                );
+                self.session.publish(
+                    &self.turn,
+                    TurnEvent::Approval(live.approvals[&id].0.clone()),
+                );
+            }
+            let _waiting = ApprovalWait {
+                session: self.session.clone(),
+                id,
+            };
+            receiver.await.unwrap_or(ConfirmDecision::Denied {
+                feedback: Some("Approval expired".into()),
+            })
+        })
+    }
+
+    pub(crate) fn full_session_permission(&self) -> bool {
+        let live = self.session.live.lock().unwrap();
+        self.session_permission_applies(&live) && live.session_permission.enabled
+    }
+
+    pub(crate) fn explicit_review_required(&self) -> bool {
+        self.lab_mail
+            || self
+                .session
+                .live
+                .lock()
+                .unwrap()
+                .review_required_turn
+                .as_deref()
+                == Some(self.turn.as_str())
+    }
+
+    fn session_permission_applies(&self, live: &Live) -> bool {
+        live.running
+            && live.turn_id == self.turn
+            && live.session_permission_turn.as_deref() == Some(self.turn.as_str())
+            && live.review_required_turn.as_deref() != Some(self.turn.as_str())
+            && !self.lab_mail
+            && !self.plan_mode
+            && !self.write_locked
+            && !self.session.cancel.load(Ordering::Relaxed)
+    }
+
     fn hooks_failed(&self, outcome: &crate::hooks::HookOutcome) {
         if !outcome.errors.is_empty() {
             self.session
@@ -285,6 +537,18 @@ impl ServerOutput {
                 .hook_failures
                 .extend(outcome.errors.iter().cloned());
         }
+    }
+}
+
+struct ApprovalWait {
+    session: Arc<Session>,
+    id: String,
+}
+impl Drop for ApprovalWait {
+    fn drop(&mut self) {
+        let mut live = self.session.live.lock().unwrap();
+        live.approvals.remove(&self.id);
+        live.explicit_approvals.remove(&self.id);
     }
 }
 
@@ -309,14 +573,18 @@ impl Output for ServerOutput {
         // The model answers again: the request it was retrying went through.
         live.recovery = None;
         live.draft.push_str(delta);
+        self.session
+            .publish(&self.turn, TurnEvent::Text(delta.into()));
     }
     fn reasoning(&self, delta: &str) {
         let mut live = self.session.live.lock().unwrap();
         live.recovery = None;
         live.reasoning.push_str(delta);
     }
-    fn tool_call(&self, _: &str, _: &str) {
+    fn tool_call(&self, name: &str, _: &str) {
         self.session.live.lock().unwrap().recovery = None;
+        self.session
+            .publish(&self.turn, TurnEvent::ToolStarted(name.into()));
     }
     fn compaction_started(&self, _: &str) {
         self.session.live.lock().unwrap().recovery = None;
@@ -327,6 +595,7 @@ impl Output for ServerOutput {
         let phase = match recovery.phase {
             wisp_core::StreamRecoveryPhase::Recovered => {
                 live.recovery = None;
+                live.recovered_after = Some(recovery.attempt as u64);
                 return;
             }
             wisp_core::StreamRecoveryPhase::Waiting => {
@@ -338,10 +607,13 @@ impl Output for ServerOutput {
                 let keep =
                     wisp_core::kept_draft_len(&live.reasoning, recovery.discarded_reasoning_bytes);
                 live.reasoning.truncate(keep);
+                self.session
+                    .publish(&self.turn, TurnEvent::Rewind(recovery.discarded_text_bytes));
                 StreamRecoveryPhase::Waiting
             }
             wisp_core::StreamRecoveryPhase::Reconnecting => StreamRecoveryPhase::Reconnecting,
         };
+        live.recovered_after = None;
         live.recovery = Some(wisp_dto::native_conversations::StreamRecoveryState {
             phase,
             cause: match recovery.kind {
@@ -370,8 +642,10 @@ impl Output for ServerOutput {
         }
         live.provenance.push(record.clone());
     }
-    fn tool_result(&self, _: &str, ok: bool, _: &str, duration_ms: u64) {
+    fn tool_result(&self, name: &str, ok: bool, _: &str, duration_ms: u64) {
         self.session.live.lock().unwrap().last_result = Some((ok, duration_ms));
+        self.session
+            .publish(&self.turn, TurnEvent::ToolFinished(name.into(), ok));
     }
     fn usage(
         &self,
@@ -417,6 +691,10 @@ impl Output for ServerOutput {
             live.draft.clear();
             // The thought belonged to the request this message answers.
             live.reasoning.clear();
+            if msg.tool_calls.is_empty() {
+                self.session
+                    .publish(&self.turn, TurnEvent::Answer(msg.content.as_text()));
+            }
         }
         live.messages.push(msg.clone());
         let outcome = if msg.role == wisp_llm::Role::Tool {
@@ -506,7 +784,10 @@ impl Output for ServerOutput {
     fn force_ask_mutations(&self) -> bool {
         // The project's mode can skip the question before changes; another
         // member's mail always asks.
-        (!self.full_access && self.approvals.asks_before_changes()) || self.lab_mail
+        (!self.full_access
+            && !self.full_session_permission()
+            && self.approvals.asks_before_changes())
+            || self.explicit_review_required()
     }
     fn unattended_tools(&self) -> Option<&'static [&'static str]> {
         self.lab_mail
@@ -525,12 +806,12 @@ impl Output for ServerOutput {
         }
     }
     fn approval_bypass(&self) -> bool {
-        // Dangerous shell commands keep their own question, unless the
-        // project's mode is full bypass.
-        self.full_access || self.approvals.bypasses_all()
+        !self.explicit_review_required()
+            && (self.full_access || self.full_session_permission() || self.approvals.bypasses_all())
     }
     fn danger_auto_approve(&self) -> bool {
-        self.approvals.bypasses_all() && !self.lab_mail
+        (self.full_session_permission() || self.approvals.bypasses_all())
+            && !self.explicit_review_required()
     }
     fn confirm(&self, _: &str) -> bool {
         false
@@ -539,51 +820,13 @@ impl Output for ServerOutput {
         Box::pin(async move { self.confirm_decision_async(message).await.approved() })
     }
     fn confirm_decision_async<'a>(&'a self, message: &'a str) -> OutputFuture<'a, ConfirmDecision> {
-        Box::pin(async move {
-            let id = uuid::Uuid::new_v4().to_string();
-            let (sender, receiver) = oneshot::channel();
-            {
-                let mut live = self.session.live.lock().unwrap();
-                if self.session.cancel.load(Ordering::Relaxed) {
-                    return ConfirmDecision::Denied {
-                        feedback: Some("Turn stopped".into()),
-                    };
-                }
-                let tool = live.tool.clone();
-                let allowed = live.allowed_tools.contains(&tool) || self.always.contains(&tool);
-                if allowed && message == tool_question(&tool) {
-                    return ConfirmDecision::Approved;
-                }
-                // A delegated batch puts its own plan to the researcher when
-                // any task can change something, so it is not asked about
-                // twice. Another member's mail still asks first.
-                if !self.lab_mail
-                    && tool == crate::delegation::DELEGATE
-                    && message == tool_question(&tool)
-                {
-                    return ConfirmDecision::Approved;
-                }
-                let preview = live.preview.clone();
-                live.approvals.insert(
-                    id.clone(),
-                    (
-                        PendingToolApproval {
-                            approval_id: id.clone(),
-                            frame_id: self.frame.clone(),
-                            message: message.into(),
-                            tool,
-                            preview,
-                        },
-                        sender,
-                    ),
-                );
-            }
-            let result = receiver.await.unwrap_or(ConfirmDecision::Denied {
-                feedback: Some("Approval expired".into()),
-            });
-            self.session.live.lock().unwrap().approvals.remove(&id);
-            result
-        })
+        self.permission_decision(
+            message,
+            !message.starts_with(wisp_tools::image::RESIZE_CONFIRM_PREFIX),
+        )
+    }
+    fn confirm_explicit_async<'a>(&'a self, message: &'a str) -> OutputFuture<'a, bool> {
+        Box::pin(async move { self.permission_decision(message, false).await.approved() })
     }
     fn frame_id(&self) -> Option<&str> {
         Some(&self.frame)
@@ -611,6 +854,7 @@ mod tests {
             frame: "s".into(),
             project: "p".into(),
             turn: "t".into(),
+            tool_context: None,
             persist: tx,
             full_access: false,
             plan_mode: false,
@@ -641,6 +885,7 @@ mod tests {
             frame: "s".into(),
             project: "p".into(),
             turn: "t".into(),
+            tool_context: None,
             persist: mpsc::unbounded_channel().0,
             full_access,
             plan_mode: false,
@@ -651,6 +896,137 @@ mod tests {
             approvals: Default::default(),
             hooks: Default::default(),
         }
+    }
+
+    fn watched_output(session: &Arc<Session>) -> ServerOutput {
+        let mut live = session.live.lock().unwrap();
+        live.running = true;
+        live.turn_id = "t".into();
+        live.session_permission_turn = Some("t".into());
+        drop(live);
+        output(session, false)
+    }
+
+    #[tokio::test]
+    async fn session_permission_releases_only_its_wait_and_is_live_revocable() {
+        let child = Arc::new(Session::default());
+        let sibling = Arc::new(Session::default());
+        let out = watched_output(&child);
+        let other = watched_output(&sibling);
+        let waiting = out.confirm_decision_async("A dangerous command. Run it?");
+        let other_waiting = other.confirm_decision_async("Run tool 'write'?");
+        tokio::pin!(waiting, other_waiting);
+        tokio::select! { _ = &mut waiting => panic!("must wait"), _ = tokio::task::yield_now() => {} }
+        tokio::select! { _ = &mut other_waiting => panic!("must wait"), _ = tokio::task::yield_now() => {} }
+        assert_eq!(child.live.lock().unwrap().approvals.len(), 1);
+        assert_eq!(sibling.live.lock().unwrap().approvals.len(), 1);
+        assert!(child.set_session_permission(true).enabled);
+        assert!(waiting.await.approved());
+        assert!(child.live.lock().unwrap().approvals.is_empty());
+        assert_eq!(sibling.live.lock().unwrap().approvals.len(), 1);
+        assert!(out.approval_bypass() && out.danger_auto_approve());
+        assert!(!out.force_ask_mutations());
+        assert!(out
+            .confirm_decision_async("The next custom question")
+            .await
+            .approved());
+        assert!(!child.set_session_permission(false).enabled);
+        assert!(!out.approval_bypass() && !out.danger_auto_approve());
+        assert!(out.force_ask_mutations());
+        let later = out.confirm_decision_async("Run tool 'write'?");
+        tokio::pin!(later);
+        tokio::select! { _ = &mut later => panic!("revoked grant must ask"), _ = tokio::task::yield_now() => {} }
+        assert_eq!(child.live.lock().unwrap().approvals.len(), 1);
+        child.stop();
+        assert!(!later.await.approved());
+        sibling.stop();
+        assert!(!other_waiting.await.approved());
+    }
+
+    #[tokio::test]
+    async fn session_permission_keeps_explicit_choices_pending_even_when_toggled() {
+        let session = Arc::new(Session::default());
+        let out = watched_output(&session);
+        session.set_session_permission(true);
+        let explicit = out.confirm_explicit_async("Share this personal tab?");
+        let resize = out.confirm_decision_async("IMAGE_RESIZE_CONFIRM:large image");
+        tokio::pin!(explicit, resize);
+        tokio::select! { _ = &mut explicit => panic!("explicit choice must wait"), _ = tokio::task::yield_now() => {} }
+        tokio::select! { _ = &mut resize => panic!("resize must wait"), _ = tokio::task::yield_now() => {} }
+        session.set_session_permission(false);
+        session.set_session_permission(true);
+        assert_eq!(session.live.lock().unwrap().approvals.len(), 2);
+        assert_eq!(session.live.lock().unwrap().explicit_approvals.len(), 2);
+        session.stop();
+        assert!(!explicit.await);
+        assert!(!resize.await.approved());
+        assert!(session.live.lock().unwrap().explicit_approvals.is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_permission_cannot_release_a_restricted_turn_or_revive_a_stopped_one() {
+        let child = Arc::new(Session::default());
+        let out = watched_output(&child);
+        // Explicit review turns (mandate/lab), plan/freeze turns and delegated
+        // batches never receive this turn marker.
+        child.live.lock().unwrap().session_permission_turn = None;
+        let waiting = out.confirm_decision_async("Explicit review");
+        tokio::pin!(waiting);
+        tokio::select! { _ = &mut waiting => panic!("must wait"), _ = tokio::task::yield_now() => {} }
+        child.set_session_permission(true);
+        assert!(!out.full_session_permission());
+        assert_eq!(child.live.lock().unwrap().approvals.len(), 1);
+        child.stop();
+        assert!(!waiting.await.approved());
+        child.live.lock().unwrap().session_permission_turn = Some("t".into());
+        child.set_session_permission(true);
+        assert!(!out.full_session_permission());
+        assert!(!out.confirm_decision_async("after stop").await.approved());
+        child.cancel.store(false, Ordering::Relaxed);
+        child.live.lock().unwrap().turn_id = "next".into();
+        assert!(!out.full_session_permission());
+    }
+
+    #[tokio::test]
+    async fn session_permission_keeps_explicit_tool_blocks_and_read_only_gates() {
+        let folder = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({"path":"blocked.txt", "content":"must not be written"});
+        let child = Arc::new(Session::default());
+        let mut out = watched_output(&child);
+        child.set_session_permission(true);
+        out.approvals
+            .rules
+            .insert("write".into(), crate::approvals::ToolRule::Deny);
+        assert_eq!(out.approvals.mode("write"), Approval::Deny);
+        assert!(out.full_session_permission());
+        let env = wisp_core::ToolEnvAdapter::new(folder.path().to_path_buf(), &out);
+        assert!(
+            !wisp_tools::run_registered_tool(&wisp_tools::write::WriteTool, &args, &env)
+                .await
+                .success
+        );
+        out.approvals.rules.clear();
+        out.plan_mode = true;
+        assert!(!out.full_session_permission());
+        let env = wisp_core::ToolEnvAdapter::new(folder.path().to_path_buf(), &out);
+        assert!(
+            !wisp_tools::run_registered_tool(&wisp_tools::write::WriteTool, &args, &env)
+                .await
+                .success
+        );
+        out.plan_mode = false;
+        out.write_locked = true;
+        assert!(!out.full_session_permission());
+        let env = wisp_core::ToolEnvAdapter::new(folder.path().to_path_buf(), &out);
+        assert!(
+            !wisp_tools::run_registered_tool(&wisp_tools::write::WriteTool, &args, &env)
+                .await
+                .success
+        );
+        assert!(!folder.path().join("blocked.txt").exists());
+        out.write_locked = false;
+        out.lab_mail = true;
+        assert!(!out.full_session_permission());
     }
 
     #[test]
@@ -821,6 +1197,7 @@ mod tests {
         // The model says something again: the state goes.
         out.assistant_text("The whole answer");
         assert!(session.live.lock().unwrap().recovery.is_none());
+        assert_eq!(session.live.lock().unwrap().recovered_after, None);
         assert_eq!(session.live.lock().unwrap().draft, "Kept. The whole answer");
         // A request refused and then let through says so until it is.
         recovery.kind = StreamRecoveryKind::Request;
@@ -839,6 +1216,12 @@ mod tests {
         recovery.phase = StreamRecoveryPhase::Recovered;
         out.stream_recovery(&recovery);
         assert!(session.live.lock().unwrap().recovery.is_none());
+        assert_eq!(session.live.lock().unwrap().recovered_after, Some(1));
+        out.assistant_text(" resumed");
+        assert_eq!(session.live.lock().unwrap().recovered_after, Some(1));
+        recovery.phase = StreamRecoveryPhase::Waiting;
+        out.stream_recovery(&recovery);
+        assert_eq!(session.live.lock().unwrap().recovered_after, None);
     }
 
     #[test]

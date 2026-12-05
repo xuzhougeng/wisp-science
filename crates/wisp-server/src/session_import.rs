@@ -1,8 +1,7 @@
-//! Conversations had in Codex CLI or Claude Code on this computer, found in
+//! Conversations had in Codex CLI or Claude Code, found in
 //! their own folders and brought into a project as ordinary conversations.
 //! Ported from the WebView's `src-tauri/src/codex_import.rs` (its parsers,
-//! limits and import keys), for this computer only: the WebView also reads
-//! them from SSH and WSL contexts, which is not ported. Importing the same
+//! limits and import keys), locally or in registered SSH/WSL contexts. Importing the same
 //! conversation again brings in what was added since and nothing else.
 use std::{
     collections::HashMap,
@@ -14,8 +13,98 @@ use anyhow::{bail, ensure, Context, Result};
 use wisp_app::session_archive as archive;
 use wisp_dto::native_session_import::{ArchivePreview, ImportRequest, ImportResult};
 use wisp_llm::{Content, FunctionCall, Message, Role, ToolCall};
+use wisp_runs::{context_probe::ProcessProbeRunner, external_history};
 
 impl crate::Server {
+    /// The locations offered by the native history import dialog. This only
+    /// reads the registry; selecting a remote location starts its scan.
+    pub async fn external_history_sources(
+        &self,
+        project: &str,
+    ) -> Result<Vec<wisp_dto::native_session_import::ExternalSource>> {
+        self.project_root(project).await?;
+        let mut sources = vec![wisp_dto::native_session_import::ExternalSource {
+            id: "local".into(),
+            label: "This computer".into(),
+            kind: "local".into(),
+        }];
+        for context in self.0.store.list_execution_contexts().await? {
+            if context.kind == wisp_store::ExecutionContextKind::Local
+                || (context.kind == wisp_store::ExecutionContextKind::Wsl && !cfg!(windows))
+                || wisp_store::ExecutionContextKind::from_id(&context.id).ok() != Some(context.kind)
+            {
+                continue;
+            }
+            sources.push(wisp_dto::native_session_import::ExternalSource {
+                id: context.id,
+                label: context.label,
+                kind: context.kind.as_str().into(),
+            });
+        }
+        Ok(sources)
+    }
+
+    async fn history_context(&self, id: &str) -> Result<wisp_store::ExecutionContext> {
+        let kind = wisp_store::ExecutionContextKind::from_id(id)?;
+        ensure!(
+            kind != wisp_store::ExecutionContextKind::Local,
+            "Use the local history reader"
+        );
+        ensure!(
+            kind != wisp_store::ExecutionContextKind::Wsl || cfg!(windows),
+            "WSL histories are available on Windows only"
+        );
+        self.0
+            .store
+            .get_execution_context(id)
+            .await?
+            .filter(|context| context.kind == kind)
+            .context("The history source is no longer registered")
+    }
+
+    pub async fn external_conversations_in_context(
+        &self,
+        project: &str,
+        context_id: &str,
+    ) -> Result<Vec<crate::desktop::ExternalConversation>> {
+        if context_id == "local" {
+            return self.external_conversations(project).await;
+        }
+        self.project_root(project).await?;
+        let context = self.history_context(context_id).await?;
+        let found = tokio::task::spawn_blocking(move || {
+            wisp_runs::ssh_hosts::require_managed_ssh_ready(&context)?;
+            list_remote(&context, &mut ProcessProbeRunner)
+        })
+        .await?
+        .map_err(anyhow::Error::msg)?;
+        self.listed_external(project, found).await
+    }
+
+    pub async fn import_external_conversation_in_context(
+        &self,
+        project: &str,
+        context_id: &str,
+        path: &str,
+    ) -> Result<(String, crate::desktop::ImportOutcome)> {
+        if context_id == "local" {
+            return self.import_external_conversation(project, path).await;
+        }
+        self.project_root(project).await?;
+        let context = self.history_context(context_id).await?;
+        let wanted = path.to_owned();
+        let (source, parsed) = tokio::task::spawn_blocking(move || {
+            wisp_runs::ssh_hosts::require_managed_ssh_ready(&context)?;
+            read_remote(&context, &wanted, &mut ProcessProbeRunner)
+        })
+        .await?
+        .map_err(anyhow::Error::msg)?;
+        // Like the WebView, identity follows the provider's session id, so a
+        // history copied between machines updates the same imported session.
+        self.import_external_parsed(project, &format!("{context_id}:{path}"), source, parsed)
+            .await
+    }
+
     /// Read the archive the user picked without changing the selected project.
     pub async fn preview_session_archive(
         &self,
@@ -126,11 +215,11 @@ impl crate::Server {
 }
 
 /// A conversation file larger than this is not read.
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_BYTES: u64 = external_history::MAX_BYTES;
 /// How much of a file the list reads for its title.
-const PREFIX_BYTES: u64 = 256 * 1024;
+const PREFIX_BYTES: u64 = external_history::PREFIX_BYTES;
 /// Files listed per source, newest first.
-const MAX_FILES: usize = 200;
+const MAX_FILES: usize = external_history::MAX_FILES;
 
 /// Where a conversation was had.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +282,52 @@ impl Source {
             Source::Claude => parse_claude(jsonl),
         }
     }
+}
+
+impl From<external_history::Provider> for Source {
+    fn from(provider: external_history::Provider) -> Self {
+        match provider {
+            external_history::Provider::Codex => Self::Codex,
+            external_history::Provider::Claude => Self::Claude,
+        }
+    }
+}
+
+pub(crate) fn list_remote(
+    context: &wisp_store::ExecutionContext,
+    runner: &mut dyn wisp_runs::context_probe::ProbeRunner,
+) -> Result<Vec<External>, String> {
+    Ok(external_history::list(context, runner)?
+        .into_iter()
+        .map(|file| {
+            let source = Source::from(file.provider);
+            let parsed = source.parse(&file.prefix);
+            External {
+                source,
+                title: title_of(&parsed)
+                    .unwrap_or_else(|| file.path.rsplit('/').next().unwrap_or_default().into()),
+                folder: parsed.cwd,
+                modified_ms: file.modified_ms,
+                size: file.size,
+                key: (!parsed.session_id.is_empty()).then(|| source.import_key(&parsed.session_id)),
+                path: file.path,
+            }
+        })
+        .collect())
+}
+
+pub(crate) fn read_remote(
+    context: &wisp_store::ExecutionContext,
+    path: &str,
+    runner: &mut dyn wisp_runs::context_probe::ProbeRunner,
+) -> Result<(Source, Parsed), String> {
+    let (provider, text) = external_history::read(context, path, runner)?;
+    let source = Source::from(provider);
+    let parsed = source.parse(&text);
+    if parsed.session_id.is_empty() || parsed.messages.is_empty() {
+        return Err("That conversation has nothing to import".into());
+    }
+    Ok((source, parsed))
 }
 
 /// The key an import is recorded under in a project. The WebView's.
@@ -590,6 +725,42 @@ mod tests {
 {"sessionId":"s-9","timestamp":"2026-11-13T10:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"sample,reads"}]}}
 {"sessionId":"s-9","isMeta":true,"message":{"role":"user","content":"ignored"}}
 "#;
+
+    #[test]
+    fn remote_history_listing_uses_the_same_provider_parsers() {
+        use wisp_runs::context_probe::{ProbeCommand, ProbeCommandOutput, ProbeRunner};
+        struct ListingRunner(usize);
+        impl ProbeRunner for ListingRunner {
+            fn run(&mut self, _: &ProbeCommand) -> Result<ProbeCommandOutput, String> {
+                let (path, text, time) = if self.0 == 0 {
+                    ("/home/u/.codex/sessions/rollout-1.jsonl", CODEX, 200)
+                } else {
+                    ("/home/u/.claude/projects/p/s-9.jsonl", CLAUDE, 100)
+                };
+                self.0 += 1;
+                let mut stdout = format!(
+                    "banner\nWISP_HISTORY_LIST_V1\0{path}\0{}\0{time}\0{}\0",
+                    text.len(),
+                    text.len()
+                )
+                .into_bytes();
+                stdout.extend(text.as_bytes());
+                stdout.push(0);
+                Ok(ProbeCommandOutput {
+                    status: 0,
+                    stdout,
+                    stderr: String::new(),
+                })
+            }
+        }
+        let context = wisp_store::ExecutionContext::new("wsl:Ubuntu", "Ubuntu").unwrap();
+        let found = list_remote(&context, &mut ListingRunner(0)).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].title, "Align the reads to GRCh38");
+        assert_eq!(found[0].key.as_deref(), Some("thread-1"));
+        assert_eq!(found[1].title, "Check the QC table");
+        assert_eq!(found[1].key.as_deref(), Some("claude:s-9"));
+    }
 
     #[test]
     fn both_tools_conversations_read_as_messages() {

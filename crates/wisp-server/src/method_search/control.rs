@@ -120,11 +120,30 @@ impl Server {
             "conversation" => own,
             profile => profile.to_owned(),
         };
-        let mut model = self.0.model.read().unwrap().pick(&choice)?;
-        self.fresh_subscription(&mut model, &self.provider_of(&choice))
-            .await?;
+        let model = self.0.model.read().unwrap().pick(&choice)?;
+        self.profile_provider_from_model(model, &self.provider_of(&choice), cap)
+            .await
+    }
+
+    /// Explicit conversion choices use the same exact-profile boundary as
+    /// workflow executors, never the conversation fallback for a removed id.
+    pub(crate) async fn workflow_profile_provider(
+        &self,
+        id: &str,
+    ) -> Result<Box<dyn wisp_llm::Provider>> {
+        let (model, kind) = self.0.model.read().unwrap().workflow_side_model(id)?;
+        self.profile_provider_from_model(model, &kind, None).await
+    }
+
+    async fn profile_provider_from_model(
+        &self,
+        mut model: crate::config::ModelConfig,
+        kind: &str,
+        cap: Option<u64>,
+    ) -> Result<Box<dyn wisp_llm::Provider>> {
+        self.fresh_subscription(&mut model, kind).await?;
         let mut provider = model.provider;
-        let routes = crate::network::load(store).await;
+        let routes = crate::network::load(&self.0.store).await;
         if let Some(route) = crate::network::route(&routes.model_proxy_url) {
             provider.proxy = Some(route);
         }

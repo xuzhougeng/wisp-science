@@ -1,0 +1,23 @@
+Repeated link atoms
+Wisp                3D
+Two independent source link atoms with bounded repeat ranges.
+  0  0  0  0  0  0  0  0  0  0999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 5 4 0 0 0
+M  V30 BEGIN ATOM
+M  V30 10 O -3 0 0 0
+M  V30 20 C -1.5 0 1 0
+M  V30 30 C 0 1 0 0
+M  V30 40 N 1.5 0 -1 0
+M  V30 50 Cl 3 0 0 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 11 1 10 20
+M  V30 22 1 20 30
+M  V30 33 1 30 40
+M  V30 44 1 40 50
+M  V30 END BOND
+M  V30 LINKNODE 1 4 2 20 10 20 30
+M  V30 LINKNODE 2 3 2 40 30 40 50
+M  V30 END CTAB
+M  END

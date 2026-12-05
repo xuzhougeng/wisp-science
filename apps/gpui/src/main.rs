@@ -2,6 +2,7 @@
 
 mod acp;
 mod agents;
+mod app_updates;
 mod archive;
 mod aside;
 mod assets;
@@ -11,7 +12,6 @@ mod browser;
 mod calendar;
 mod centre;
 mod channels;
-mod cif;
 mod codex_pool;
 mod compaction;
 mod compose;
@@ -19,6 +19,8 @@ mod console;
 mod controls;
 mod decision;
 mod demos;
+mod desktop_pet;
+mod document_selection;
 mod explore;
 mod favorites;
 mod files;
@@ -48,12 +50,15 @@ mod palette;
 mod panel;
 mod papers;
 mod pdf_pages;
+mod pdf_text;
 mod pet;
 mod picture;
+mod picture_image;
 mod plugins;
 mod present;
 mod project_windows;
 mod queue;
+mod quick_actions;
 mod remote;
 mod resources;
 mod reuse;
@@ -65,7 +70,6 @@ mod sequences;
 mod settings;
 mod share;
 mod slash;
-mod smiles;
 mod state;
 mod stream_recovery;
 mod sync;
@@ -86,6 +90,69 @@ use gpui_component::Root;
 use std::sync::Arc;
 
 actions!(wisp, [Quit, NewWindow]);
+
+impl Global for i18n::Preference {}
+
+pub(crate) fn language_preference(cx: &mut App) -> &mut i18n::Preference {
+    if !cx.has_global::<i18n::Preference>() {
+        cx.set_global(i18n::Preference::default());
+    }
+    cx.global_mut::<i18n::Preference>()
+}
+
+pub(crate) fn language_choice(cx: &App) -> i18n::Language {
+    cx.try_global::<i18n::Preference>()
+        .map(|state| state.choice)
+        .unwrap_or_default()
+}
+
+pub(crate) fn language_error(cx: &App) -> Option<String> {
+    cx.try_global::<i18n::Preference>()
+        .and_then(|state| state.error.clone())
+}
+
+fn native_menus(locale: i18n::Locale) -> Vec<Menu> {
+    vec![Menu {
+        name: "Wisp Science".into(),
+        items: vec![
+            MenuItem::action(i18n::in_locale(locale, "New Window"), NewWindow),
+            MenuItem::separator(),
+            MenuItem::action(i18n::in_locale(locale, "Quit"), Quit),
+        ],
+    }]
+}
+
+/// Changes the application menu immediately, then refreshes the choices and
+/// placeholders in all project windows after their current borrow has ended.
+pub(crate) fn refresh_language(cx: &mut App) {
+    let state = language_preference(cx);
+    let (choice, version) = (state.choice, state.version());
+    i18n::apply(choice);
+    cx.set_menus(native_menus(i18n::current()));
+    cx.refresh_windows();
+    cx.defer(move |cx| {
+        let state = language_preference(cx);
+        if state.version() != version || state.choice != choice {
+            return;
+        }
+        for handle in cx.windows() {
+            let Some(root) = handle.downcast::<Root>() else {
+                continue;
+            };
+            let Ok(view) = root.read_with(cx, |root, _| root.view().clone()) else {
+                continue;
+            };
+            let Ok(workspace) = view.downcast::<workspace::Workspace>() else {
+                continue;
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.apply_language(choice, window, cx)
+                });
+            });
+        }
+    });
+}
 
 /// How far a new window is moved from the centre, so it does not cover the
 /// ones that are open: a step down and right for each, starting over after
@@ -125,7 +192,15 @@ fn open_window_noting(
     note: bool,
     cx: &mut App,
 ) -> bool {
-    let shift = cascade(cx.windows().len());
+    if app_updates::frozen(cx) {
+        return false;
+    }
+    let shift = cascade(
+        cx.windows()
+            .iter()
+            .filter(|w| w.downcast::<Root>().is_some())
+            .count(),
+    );
     let mut bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
     bounds.origin.x += px(shift);
     bounds.origin.y += px(shift);
@@ -141,6 +216,7 @@ fn open_window_noting(
         |window, cx| {
             let keeper = backend.clone();
             let workspace = cx.new(|cx| workspace::Workspace::new(backend, window, cx));
+            app_updates::register(&workspace, cx);
             #[cfg(feature = "window-benchmark")]
             if workspace::window_benchmark::requested() {
                 workspace.update(cx, |workspace, cx| workspace.measure_window(window, cx));
@@ -261,8 +337,6 @@ fn main() -> anyhow::Result<()> {
             // Source Serif 4 for titles, IBM Plex Mono for facts.
             assets::register_fonts(cx);
             theme::install(cx);
-            // The system's language until the saved choice has been read.
-            i18n::apply(i18n::Language::System);
             cx.on_app_quit(move |_| {
                 // GPUI gives returned futures only 100ms and macOS terminates the
                 // process without returning from Application::run. Finish the host's
@@ -271,7 +345,11 @@ fn main() -> anyhow::Result<()> {
                 async {}
             })
             .detach();
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &Quit, cx| {
+                if app_updates::may_quit(cx) {
+                    cx.quit();
+                }
+            });
             let window_backend = ui_backend.clone();
             cx.on_action(move |_: &NewWindow, cx| {
                 open_window(window_backend.clone(), cx);
@@ -288,20 +366,15 @@ fn main() -> anyhow::Result<()> {
             // After the input component's own keys, so the composer's win.
             cx.bind_keys(workspace::composer_bindings());
             cx.bind_keys(workspace::file_editor_bindings());
-            cx.set_menus(vec![Menu {
-                name: "Wisp Science".into(),
-                items: vec![
-                    MenuItem::action("New Window", NewWindow),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit", Quit),
-                ],
-            }]);
+            // System until the saved choice arrives; install after key bindings
+            // so native menu shortcuts are available on the first display too.
+            refresh_language(cx);
             if !open_window(ui_backend.clone(), cx) {
                 cx.quit();
             }
             reopen_project_windows(ui_backend, cx);
             cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
+                if !cx.windows().iter().any(|w| w.downcast::<Root>().is_some()) {
                     cx.quit();
                 }
             })
@@ -316,6 +389,30 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::cascade;
+
+    #[test]
+    fn native_language_menus_translate_without_changing_the_actions() {
+        use super::*;
+        for (locale, expected) in [
+            (i18n::Locale::En, ["New Window", "Quit"]),
+            (i18n::Locale::Zh, ["新建窗口", "退出"]),
+        ] {
+            let menu = native_menus(locale).remove(0);
+            assert_eq!(menu.name.as_ref(), "Wisp Science");
+            assert_eq!(menu.items.len(), 3);
+            assert!(matches!(menu.items[1], MenuItem::Separator));
+            let MenuItem::Action { name, action, .. } = &menu.items[0] else {
+                panic!("new-window action missing")
+            };
+            assert_eq!(name.as_ref(), expected[0]);
+            assert!(action.as_any().is::<NewWindow>());
+            let MenuItem::Action { name, action, .. } = &menu.items[2] else {
+                panic!("quit action missing")
+            };
+            assert_eq!(name.as_ref(), expected[1]);
+            assert!(action.as_any().is::<Quit>());
+        }
+    }
 
     #[test]
     fn new_windows_step_away_from_the_ones_that_are_open() {

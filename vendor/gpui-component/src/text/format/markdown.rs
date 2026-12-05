@@ -22,9 +22,131 @@ pub(crate) fn parse(
     cx: &mut NodeContext,
     highlight_theme: &HighlightTheme,
 ) -> Result<node::Node, SharedString> {
-    markdown::to_mdast(&raw, &ParseOptions::gfm())
-        .map(|n| ast_to_node(n, style, cx, highlight_theme))
+    let source = super::super::math_delimiters::normalize(raw);
+    markdown::to_mdast(&source, &options())
+        .map(|n| ast_to_node(n, style, cx, highlight_theme, &source))
         .map_err(|e| e.to_string().into())
+}
+
+fn options() -> ParseOptions {
+    let mut options = ParseOptions::gfm();
+    options.constructs.math_flow = true;
+    options.constructs.math_text = true;
+    options
+}
+
+/// Text used by selection/search: formulae contribute their original LaTeX.
+/// Uses the same delimiters and parser options as the rendered Markdown.
+pub fn plain_text(raw: &str) -> Result<String, String> {
+    let source = super::super::math_delimiters::normalize(raw);
+    markdown::to_mdast(&source, &options())
+        .map(|node| node.to_string())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+fn notebook_only_block(root: node::Node) -> node::Node {
+    let node::Node::Root { mut children } = root else {
+        panic!("expected document");
+    };
+    assert_eq!(children.len(), 1);
+    children.remove(0)
+}
+
+#[cfg(test)]
+#[test]
+fn notebook_inline_html_images_keep_native_order_dimensions_and_markdown_links() {
+    let style = TextViewStyle::default();
+    let root=parse("**Before** <img src='wisp-notebook-attachment:1' alt='one' width='25%'> [<img src='wisp-notebook-attachment:2' alt='two'>](https://example.invalid/figure) after",&style,&mut NodeContext::default(),&style.highlight_theme).unwrap();
+    let node::Node::Paragraph(paragraph) = notebook_only_block(root) else {
+        panic!("expected paragraph");
+    };
+    let images = paragraph
+        .children
+        .iter()
+        .filter_map(|child| child.image.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].url.as_ref(), "wisp-notebook-attachment:1");
+    assert_eq!(images[0].width, Some(gpui::relative(0.25)));
+    assert_eq!(
+        images[1].link.as_ref().unwrap().url.as_ref(),
+        "https://example.invalid/figure"
+    );
+    let text = paragraph
+        .children
+        .iter()
+        .map(|child| child.text.as_ref())
+        .collect::<String>();
+    assert_eq!(text, "Before   after");
+    assert!(
+        paragraph
+            .children
+            .iter()
+            .flat_map(|child| &child.marks)
+            .any(|(_, mark)| mark.bold)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn notebook_inline_html_alternative_text_stays_literal_and_breaks_still_work() {
+    let style = TextViewStyle::default();
+    let root=parse("Before <img alt='**literal** [link](https://example.invalid) &amp; &lt;b&gt;'> after<br>last",&style,&mut NodeContext::default(),&style.highlight_theme).unwrap();
+    let node::Node::Paragraph(paragraph) = notebook_only_block(root) else {
+        panic!("expected paragraph");
+    };
+    assert!(!paragraph.children.iter().any(|child| child.image.is_some()));
+    let text = paragraph
+        .children
+        .iter()
+        .map(|child| child.text.as_ref())
+        .collect::<String>();
+    assert_eq!(
+        text,
+        "Before [**literal** [link](https://example.invalid) & <b>] after\nlast"
+    );
+    assert!(
+        !paragraph
+            .children
+            .iter()
+            .flat_map(|child| &child.marks)
+            .any(|(_, mark)| mark.bold || mark.link.is_some())
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn notebook_markdown_tables_keep_inline_html_images_and_code_stays_literal() {
+    let style = TextViewStyle::default();
+    let root = parse(
+        "| Figure |\n|---|\n| <img src='wisp-notebook-attachment:1' alt='plot'> |",
+        &style,
+        &mut NodeContext::default(),
+        &style.highlight_theme,
+    )
+    .unwrap();
+    let node::Node::Table(table) = notebook_only_block(root) else {
+        panic!("expected table");
+    };
+    let image = table.children[1].children[0]
+        .children
+        .children
+        .iter()
+        .find_map(|child| child.image.as_ref())
+        .unwrap();
+    assert_eq!(image.url.as_ref(), "wisp-notebook-attachment:1");
+    let code = parse(
+        "`<img src='wisp-notebook-attachment:1'>`",
+        &style,
+        &mut NodeContext::default(),
+        &style.highlight_theme,
+    )
+    .unwrap();
+    let node::Node::Paragraph(paragraph) = notebook_only_block(code) else {
+        panic!("expected code paragraph");
+    };
+    assert!(!paragraph.children.iter().any(|child| child.image.is_some()));
 }
 
 #[cfg(test)]
@@ -97,12 +219,12 @@ fn table_copy_preserves_visible_cells_and_distinguishes_tables() {
     assert_eq!(tables[1].1.as_ref(), "x\n1");
 }
 
-fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeContext) {
+fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeContext, source: &str) {
     let mut row = TableRow::default();
     node.children.iter().for_each(|c| {
         match c {
             Node::TableCell(cell) => {
-                parse_table_cell(&mut row, cell, cx);
+                parse_table_cell(&mut row, cell, cx, source);
             }
             _ => {}
         };
@@ -110,10 +232,15 @@ fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeConte
     table.children.push(row);
 }
 
-fn parse_table_cell(row: &mut node::TableRow, node: &mdast::TableCell, cx: &mut NodeContext) {
+fn parse_table_cell(
+    row: &mut node::TableRow,
+    node: &mdast::TableCell,
+    cx: &mut NodeContext,
+    source: &str,
+) {
     let mut paragraph = Paragraph::default();
     node.children.iter().for_each(|c| {
-        parse_paragraph(&mut paragraph, c, cx);
+        parse_paragraph(&mut paragraph, c, cx, source);
     });
     let table_cell = node::TableCell {
         children: paragraph,
@@ -122,7 +249,12 @@ fn parse_table_cell(row: &mut node::TableRow, node: &mdast::TableCell, cx: &mut 
     row.children.push(table_cell);
 }
 
-fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeContext) -> String {
+fn parse_paragraph(
+    paragraph: &mut Paragraph,
+    node: &mdast::Node,
+    cx: &mut NodeContext,
+    source: &str,
+) -> String {
     let span = node.position().map(|pos| Span {
         start: pos.start.offset,
         end: pos.end.offset,
@@ -136,40 +268,52 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
     match node {
         Node::Paragraph(val) => {
             val.children.iter().for_each(|c| {
-                text.push_str(&parse_paragraph(paragraph, c, cx));
+                text.push_str(&parse_paragraph(paragraph, c, cx, source));
             });
         }
         Node::Text(val) => {
-            text = val.value.clone();
-            paragraph.push_str(&val.value)
+            text = val.value.replace('\n', " ");
+            paragraph.push_str(&text)
         }
         Node::Emphasis(val) => {
             let mut child_paragraph = Paragraph::default();
-            for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+            for child in &val.children {
+                text.push_str(&parse_paragraph(&mut child_paragraph, child, cx, source));
             }
-            paragraph.push(
-                InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().italic())]),
-            );
+            for child in &mut child_paragraph.children {
+                child
+                    .marks
+                    .push((0..child.text.len(), TextMark::default().italic()));
+            }
+            paragraph.merge(child_paragraph);
         }
         Node::Strong(val) => {
             let mut child_paragraph = Paragraph::default();
-            for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+            for child in &val.children {
+                text.push_str(&parse_paragraph(&mut child_paragraph, child, cx, source));
             }
-            paragraph.push(
-                InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().bold())]),
-            );
+            for child in &mut child_paragraph.children {
+                child
+                    .marks
+                    .push((0..child.text.len(), TextMark::default().bold()));
+            }
+            paragraph.merge(child_paragraph);
         }
         Node::Delete(val) => {
             let mut child_paragraph = Paragraph::default();
-            for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+            for child in &val.children {
+                text.push_str(&parse_paragraph(&mut child_paragraph, child, cx, source));
             }
-            paragraph.push(
-                InlineNode::new(&text)
-                    .marks(vec![(0..text.len(), TextMark::default().strikethrough())]),
-            );
+            for child in &mut child_paragraph.children {
+                child
+                    .marks
+                    .push((0..child.text.len(), TextMark::default().strikethrough()));
+            }
+            paragraph.merge(child_paragraph);
+        }
+        Node::Break(_) => {
+            text = "\n".into();
+            paragraph.push_str(&text);
         }
         Node::InlineCode(val) => {
             text = val.value.clone();
@@ -186,7 +330,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
 
             let mut child_paragraph = Paragraph::default();
             for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx, source));
             }
 
             // FIXME: GPUI InteractiveText does not support inline images yet.
@@ -217,9 +361,12 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         }
         Node::InlineMath(raw) => {
             text = raw.value.clone();
-            paragraph.push(
-                InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().code())]),
-            );
+            let display = raw.position.as_ref().is_some_and(|p| {
+                source
+                    .get(p.start.offset..)
+                    .is_some_and(|s| s.starts_with("$$"))
+            });
+            paragraph.push(InlineNode::formula(&text, display));
         }
         Node::MdxTextExpression(raw) => {
             text = raw.value.clone();
@@ -231,6 +378,15 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
                 if el.is_break() {
                     text = "\n".to_owned();
                     paragraph.push(InlineNode::new(&text));
+                } else if let node::Node::Paragraph(child) = el {
+                    // Inline HTML images (and their inert alt-text fallback)
+                    // participate in the same native paragraph as Markdown.
+                    text = child
+                        .children
+                        .iter()
+                        .map(|node| node.text.as_ref())
+                        .collect();
+                    paragraph.merge(child);
                 } else {
                     if cfg!(debug_assertions) {
                         tracing::warn!("unsupported inline html tag: {:#?}", el);
@@ -259,7 +415,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
             let mut child_paragraph = Paragraph::default();
             let mut child_text = String::new();
             for child in link.children.iter() {
-                child_text.push_str(&parse_paragraph(&mut child_paragraph, child, cx));
+                child_text.push_str(&parse_paragraph(&mut child_paragraph, child, cx, source));
             }
 
             let link_mark = LinkMark {
@@ -268,13 +424,14 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
                 identifier: Some(link.identifier.clone().into()),
             };
 
-            paragraph.push(InlineNode::new(&child_text).marks(vec![(
-                0..child_text.len(),
-                TextMark {
-                    link: Some(link_mark),
-                    ..Default::default()
-                },
-            )]));
+            text = child_text;
+            for child in &mut child_paragraph.children {
+                child.marks.push((
+                    0..child.text.len(),
+                    TextMark::default().link(link_mark.clone()),
+                ));
+            }
+            paragraph.merge(child_paragraph);
         }
         _ => {
             if cfg!(debug_assertions) {
@@ -291,20 +448,21 @@ fn ast_to_node(
     style: &TextViewStyle,
     cx: &mut NodeContext,
     highlight_theme: &HighlightTheme,
+    source: &str,
 ) -> node::Node {
     match value {
         Node::Root(val) => {
             let children = val
                 .children
                 .into_iter()
-                .map(|c| ast_to_node(c, style, cx, highlight_theme))
+                .map(|c| ast_to_node(c, style, cx, highlight_theme, source))
                 .collect();
             node::Node::Root { children }
         }
         Node::Paragraph(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(&mut paragraph, c, cx, source);
             });
 
             node::Node::Paragraph(paragraph)
@@ -313,7 +471,7 @@ fn ast_to_node(
             let children = val
                 .children
                 .into_iter()
-                .map(|c| ast_to_node(c, style, cx, highlight_theme))
+                .map(|c| ast_to_node(c, style, cx, highlight_theme, source))
                 .collect();
             node::Node::Blockquote { children }
         }
@@ -321,10 +479,11 @@ fn ast_to_node(
             let children = list
                 .children
                 .into_iter()
-                .map(|c| ast_to_node(c, style, cx, highlight_theme))
+                .map(|c| ast_to_node(c, style, cx, highlight_theme, source))
                 .collect();
             node::Node::List {
                 ordered: list.ordered,
+                start: list.start.unwrap_or(1),
                 children,
             }
         }
@@ -332,12 +491,13 @@ fn ast_to_node(
             let children = val
                 .children
                 .into_iter()
-                .map(|c| ast_to_node(c, style, cx, highlight_theme))
+                .map(|c| ast_to_node(c, style, cx, highlight_theme, source))
                 .collect();
             node::Node::ListItem {
                 children,
                 spread: val.spread,
                 checked: val.checked,
+                ordinal: None,
             }
         }
         Node::Break(_) => node::Node::Break { html: false },
@@ -350,7 +510,7 @@ fn ast_to_node(
         Node::Heading(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(&mut paragraph, c, cx, source);
             });
 
             node::Node::Heading {
@@ -358,12 +518,17 @@ fn ast_to_node(
                 children: paragraph,
             }
         }
-        Node::Math(val) => node::Node::CodeBlock(CodeBlock::new(
-            val.value.into(),
-            None,
-            style,
-            highlight_theme,
-        )),
+        Node::Math(val) => {
+            let mut paragraph = Paragraph::default();
+            if let Some(position) = &val.position {
+                paragraph.set_span(Span {
+                    start: position.start.offset,
+                    end: position.end.offset,
+                });
+            }
+            paragraph.push(InlineNode::formula(&val.value, true));
+            node::Node::Paragraph(paragraph)
+        }
         Node::Html(val) => match super::html::parse(&val.value, cx) {
             Ok(el) => el,
             Err(err) => {
@@ -395,14 +560,14 @@ fn ast_to_node(
         Node::MdxJsxTextElement(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(&mut paragraph, c, cx, source);
             });
             node::Node::Paragraph(paragraph)
         }
         Node::MdxJsxFlowElement(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(&mut paragraph, c, cx, source);
             });
             node::Node::Paragraph(paragraph)
         }
@@ -417,7 +582,7 @@ fn ast_to_node(
                 .collect();
             val.children.iter().for_each(|c| {
                 if let Node::TableRow(row) = c {
-                    parse_table_row(&mut table, row, cx);
+                    parse_table_row(&mut table, row, cx, source);
                 }
             });
 
@@ -439,7 +604,7 @@ fn ast_to_node(
             )]));
 
             def.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(&mut paragraph, c, cx, source);
             });
             node::Node::Paragraph(paragraph)
         }

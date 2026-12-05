@@ -25,7 +25,14 @@ pub(crate) const DISPATCH: &str = "dispatch_subagent";
 pub(crate) const STATUS: &str = "subagent_status";
 pub(crate) const STOP: &str = "stop_subagent";
 /// Tools a subagent's own turns do not get.
-pub(crate) const WITHHELD: &[&str] = &[DISPATCH, STATUS, STOP, "ask_user", "map_items"];
+pub(crate) const WITHHELD: &[&str] = &[
+    DISPATCH,
+    STATUS,
+    STOP,
+    "ask_user",
+    "map_items",
+    crate::workflows::RUN_SELECTED,
+];
 const MAX_RESULT_CHARS: usize = 6_000;
 const MAX_TITLE_CHARS: usize = 80;
 const POLL: Duration = Duration::from_millis(200);
@@ -92,6 +99,27 @@ pub(crate) struct SubagentSetup {
 }
 
 impl Server {
+    pub(crate) async fn require_subagent_permission_target(
+        &self,
+        project: &str,
+        child: &str,
+    ) -> anyhow::Result<()> {
+        self.own_conversation(project, child).await?;
+        let parent = self
+            .subagent_parent(child)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("This is not a subagent conversation"))?;
+        self.require_owned(&parent, child)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            !self.archived(child).await?,
+            "Archived conversations cannot change permissions"
+        );
+        self.ensure_not_frozen_branch(child).await?;
+        Ok(())
+    }
+
     /// Only the conversation that started a subagent may instruct, read or
     /// stop it, and both must be live in the same project.
     async fn require_owned(&self, parent: &str, child: &str) -> Result<(), String> {
@@ -237,7 +265,7 @@ impl Server {
                     .take(MAX_TITLE_CHARS)
                     .collect();
                 let child = self
-                    .create_conversation(project)
+                    .create_conversation_with_permissions(project, false)
                     .await
                     .map_err(|error| format!("{error:#}"))?;
                 store

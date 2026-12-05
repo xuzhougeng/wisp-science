@@ -12,27 +12,14 @@ use crate::{
 };
 use serde::Serialize;
 use std::{collections::HashSet, path::Path};
+use wisp_core::research_connectors::{ConnectorClass, ConnectorResource};
 use wisp_core::{AgentSkillBinding, AgentSpec, CapabilityRegistry, SpecialistSnapshot};
 use wisp_store::{ExecutionContext, ExecutionContextKind, Store};
 
 pub(crate) const LITERATURE_TOOL_GRANT: &str = "literature_search";
 pub(crate) const EXTERNAL_TOOL_GRANT: &str = "web_search";
-const LITERATURE_CONNECTORS: &[&str] = &["literature", "pubmed", "biorxiv"];
 const SKILL_TOKEN_PREFIX: &str = "wisp_skill:";
 const CONNECTOR_TOKEN_PREFIX: &str = "wisp_connector:";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-enum ConnectorClass {
-    Literature,
-    External,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ConnectorResource {
-    id: String,
-    class: ConnectorClass,
-    fingerprint: String,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct ScientificResourceCatalog {
@@ -352,12 +339,6 @@ impl ScientificResourceCatalog {
         skill_bindings: &[AgentSkillBinding],
         specialist: Option<&SpecialistSnapshot>,
     ) -> ScientificTaskGrant {
-        let literature = capabilities
-            .iter()
-            .any(|capability| capability == "literature_search");
-        let external = capabilities
-            .iter()
-            .any(|capability| capability == "external_research");
         let visualization = capabilities
             .iter()
             .any(|capability| capability == "visualization");
@@ -368,20 +349,13 @@ impl ScientificResourceCatalog {
             .iter()
             .map(|binding| binding.name.clone())
             .collect::<HashSet<_>>();
-        let mut connectors = self
-            .connectors
-            .iter()
-            .filter(|connector| {
-                (literature && connector.class == ConnectorClass::Literature)
-                    || (external && connector.class == ConnectorClass::External)
-            })
-            .map(|connector| connector.id.clone())
-            .collect::<HashSet<_>>();
+        let connectors = wisp_core::research_connectors::granted_connectors(
+            &self.connectors,
+            capabilities,
+            specialist,
+        );
         if let Some(allowed) = specialist.and_then(|specialist| specialist.skills.as_ref()) {
             skills.retain(|skill| allowed.contains(skill));
-        }
-        if let Some(allowed) = specialist.and_then(|specialist| specialist.connectors.as_ref()) {
-            connectors.retain(|connector| allowed.contains(connector));
         }
         let mut runtimes = HashSet::new();
         if visualization && self.python {
@@ -701,11 +675,7 @@ fn bundled_connector_resources(
         .filter(|domain| !disabled.contains(&domain.slug))
         .filter(|domain| !domain.tools.is_empty())
         .map(|domain| ConnectorResource {
-            class: if LITERATURE_CONNECTORS.contains(&domain.slug.as_str()) {
-                ConnectorClass::Literature
-            } else {
-                ConnectorClass::External
-            },
+            class: ConnectorClass::bundled(&domain.slug),
             fingerprint: format!("bundled:{}:{}", domain.slug, domain.tools.join(",")),
             id: domain.slug,
         })

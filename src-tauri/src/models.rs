@@ -112,59 +112,7 @@ pub struct ModelProfile {
     pub proxy_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImageGenerationOptions {
-    pub provider: String,
-    pub user_agent: String,
-    pub send_user_agent: bool,
-    pub send_session_id: Option<bool>,
-    pub session_header_name: String,
-    pub size: String,
-    pub quality: String,
-    pub aspect_ratio: String,
-    pub resolution: String,
-}
-
-impl Default for ImageGenerationOptions {
-    fn default() -> Self {
-        Self {
-            provider: String::new(),
-            user_agent: String::new(),
-            send_user_agent: true,
-            send_session_id: None,
-            session_header_name: String::new(),
-            size: String::new(),
-            quality: String::new(),
-            aspect_ratio: String::new(),
-            resolution: String::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VideoGenerationOptions {
-    pub user_agent: String,
-    pub send_user_agent: bool,
-    pub send_session_id: Option<bool>,
-    pub session_header_name: String,
-    pub duration_secs: u32,
-    pub aspect_ratio: String,
-    pub resolution: String,
-}
-
-impl Default for VideoGenerationOptions {
-    fn default() -> Self {
-        Self {
-            user_agent: String::new(),
-            send_user_agent: true,
-            send_session_id: None,
-            session_header_name: String::new(),
-            duration_secs: 5,
-            aspect_ratio: "16:9".into(),
-            resolution: "720p".into(),
-        }
-    }
-}
+pub(crate) use wisp_dto::media_generation::{ImageGenerationOptions, VideoGenerationOptions};
 
 const PROFILES_KEY: &str = "model_profiles";
 /// Holds the last `model_profiles` value that failed to parse, verbatim.

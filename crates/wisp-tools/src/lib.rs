@@ -5,15 +5,18 @@
 //! the LLM, and dispatches tool calls. Extra tools (Python `repl`, MCP) are
 //! added with [`Registry::add`].
 
-pub mod mime;
 pub mod ask_user;
 pub mod attempt_completion;
 pub mod docx;
 pub mod edit;
 pub mod env;
+pub mod generate_image;
+pub mod generate_video;
 pub mod grep;
 pub mod image;
 pub mod local_env;
+mod media;
+pub mod mime;
 pub mod network;
 pub mod plan;
 pub mod process;
@@ -410,23 +413,30 @@ impl Registry {
     }
 }
 
-async fn run_registered_tool(tool: &dyn Tool, args: &Value, env: &dyn ToolEnv) -> ToolResult {
-    let name = tool.name();
+/// Evaluate the registry's policy gate without running or approving a tool.
+/// Capability reports use the same gate as dispatch; argument-specific checks,
+/// resource acquisition and explicit questions still belong to the tool.
+pub async fn tool_access(
+    name: &str,
+    read_only: bool,
+    minimum_approval: Approval,
+    env: &dyn ToolEnv,
+) -> Result<Approval, String> {
     // Project freeze is stronger than approval/full-permission settings. Keep
     // ordinary conversations usable for research, but fail closed for every
     // tool that is not known to be retrieval-only.
-    if env.project_write_locked() && plan_mode_blocks(name) && !tool.read_only() {
-        return ToolResult::fail(project_write_lock_refusal(name));
+    if env.project_write_locked() && plan_mode_blocks(name) && !read_only {
+        return Err(project_write_lock_refusal(name));
     }
     // Plan-mode gate, ahead of approvals: a session that is only allowed to
     // plan never reaches the approval prompt for a tool that would execute.
-    if env.plan_mode() && plan_mode_blocks(name) && !tool.read_only() {
-        return ToolResult::fail(plan_mode_refusal(name));
+    if env.plan_mode() && plan_mode_blocks(name) && !read_only {
+        return Err(plan_mode_refusal(name));
     }
     // Per-tool approval gate. `Deny` blocks before the call card even shows;
     // `Ask` shows the card then routes through `confirm`; `Allow` runs as before.
     let host_approval = env.approval_mode(name).await;
-    let mutating = plan_mode_blocks(name) && !tool.read_only();
+    let mutating = plan_mode_blocks(name) && !read_only;
     // An unattended turn asks before anything that changes state. One started
     // for someone other than the user asks before everything it did not list.
     let unattended_ask = env.force_ask_mutations()
@@ -445,14 +455,25 @@ async fn run_registered_tool(tool: &dyn Tool, args: &Value, env: &dyn ToolEnv) -
         // minimum approval requirement. Plan mode already gated mutations
         // above, before this branch.
         env::Approval::Allow
-    } else if host_approval == env::Approval::Ask || tool.minimum_approval() == env::Approval::Ask {
+    } else if host_approval == env::Approval::Ask || minimum_approval == env::Approval::Ask {
         env::Approval::Ask
     } else {
         env::Approval::Allow
     };
     if approval == env::Approval::Deny {
-        return ToolResult::fail(format!("tool '{name}' is blocked by the approval policy"));
+        return Err(format!("tool '{name}' is blocked by the approval policy"));
     }
+    Ok(approval)
+}
+
+/// Run a host-selected tool through the same policy, resource and event gates
+/// as `Registry::run`. Protocol bridges must not bypass this entry point.
+pub async fn run_registered_tool(tool: &dyn Tool, args: &Value, env: &dyn ToolEnv) -> ToolResult {
+    let name = tool.name();
+    let approval = match tool_access(name, tool.read_only(), tool.minimum_approval(), env).await {
+        Ok(approval) => approval,
+        Err(reason) => return ToolResult::fail(reason),
+    };
     let preview = tool.preview(args);
     let event_name = if tool.defer_schema() {
         format!("{MCP_EVENT_PREFIX}{name}")
@@ -562,7 +583,7 @@ impl Tool for ViewImageTool {
         };
         if image::needs_resize(&path).unwrap_or(false)
             && !env
-                .confirm(&format!(
+                .confirm_explicit(&format!(
                     "{}Resize large image for model input? The original file will not be changed: {}",
                     image::RESIZE_CONFIRM_PREFIX,
                     path.display()

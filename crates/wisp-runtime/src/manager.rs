@@ -541,6 +541,15 @@ impl RuntimeManager {
             .lookup_registered(key)
             .map(|(_, session)| session)
             .ok_or_else(|| anyhow!("runtime is not started"))?;
+        Self::inspect_session(session).await
+    }
+
+    /// Inspect the selected instance, never a replacement sharing its key.
+    pub async fn inspect_instance(&self, id: &str, generation: u64) -> Result<RuntimeObjectList> {
+        Self::inspect_session(self.lookup_instance(id, generation)?.1).await
+    }
+
+    async fn inspect_session(session: Arc<RuntimeSession>) -> Result<RuntimeObjectList> {
         session.wait_started().await?;
         let (reply, result) = oneshot::channel();
         session
@@ -580,6 +589,54 @@ impl RuntimeManager {
     pub async fn stop(&self, key: &RuntimeKey) -> Option<RuntimeInfo> {
         let found = self.lookup_registered(key)?;
         self.stop_sessions(&[found]).await.pop()
+    }
+
+    fn lookup_instance(
+        &self,
+        id: &str,
+        generation: u64,
+    ) -> Result<(RuntimeKey, Arc<RuntimeSession>)> {
+        self.registry()
+            .sessions
+            .iter()
+            .find_map(|(key, session)| {
+                let info = session.info();
+                (info.runtime_id == id && info.generation == generation)
+                    .then(|| (key.clone(), session.clone()))
+            })
+            .ok_or_else(|| {
+                anyhow!("That interpreter changed or is no longer there; refresh the runtime list")
+            })
+    }
+
+    /// Capture the exact worker under the registry lock before awaiting it.
+    pub async fn stop_instance(&self, id: &str, generation: u64) -> Result<RuntimeInfo> {
+        let found = self.lookup_instance(id, generation)?;
+        Ok(self.stop_sessions(&[found]).await.remove(0))
+    }
+
+    pub async fn restart_instance(
+        &self,
+        id: &str,
+        generation: u64,
+        cwd: PathBuf,
+    ) -> Result<RuntimeInfo> {
+        let found = self.lookup_instance(id, generation)?;
+        self.stop_sessions(&[found.clone()]).await;
+        {
+            let mut registry = self.registry();
+            if !registry
+                .sessions
+                .get(&found.0)
+                .is_some_and(|current| Arc::ptr_eq(current, &found.1))
+            {
+                return Err(anyhow!(
+                    "That interpreter changed or is no longer there; refresh the runtime list"
+                ));
+            }
+            registry.sessions.remove(&found.0);
+        }
+        self.start(found.0, cwd).await
     }
 
     /// Forget exactly the terminated instance selected in the UI. Keeping the
@@ -1692,6 +1749,76 @@ mod tests {
         assert_eq!(objects.objects[0].name, "value");
         assert_eq!(objects.objects[0].summary, "7");
         assert_eq!(launcher.max_active.load(Ordering::SeqCst), 1);
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn instance_controls_refuse_stale_cards_and_leave_other_workers_running() {
+        let launcher = FakeLauncher::default();
+        let manager = manager(&launcher);
+        let key = RuntimeKey::local_python("project-a");
+        let other = RuntimeKey::local_python("project-b");
+        let cwd = PathBuf::from("project-a");
+        let first = manager.start(key.clone(), cwd.clone()).await.unwrap();
+        manager
+            .start(other.clone(), PathBuf::from("project-b"))
+            .await
+            .unwrap();
+        finished(manager.execute(&key, &cwd, "set:7").await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            manager
+                .inspect_instance(&first.runtime_id, first.generation)
+                .await
+                .unwrap()
+                .objects[0]
+                .summary,
+            "7"
+        );
+        assert!(manager
+            .stop_instance(&first.runtime_id, first.generation + 1)
+            .await
+            .is_err());
+        assert!(manager.dismiss_dead(&first.runtime_id).is_err());
+
+        let fresh = manager
+            .restart_instance(&first.runtime_id, first.generation, cwd.clone())
+            .await
+            .unwrap();
+        assert_ne!(fresh.runtime_id, first.runtime_id);
+        assert!(fresh.generation > first.generation);
+        assert!(manager
+            .inspect_instance(&first.runtime_id, first.generation)
+            .await
+            .is_err());
+        assert!(manager
+            .stop_instance(&first.runtime_id, first.generation)
+            .await
+            .is_err());
+        assert!(manager
+            .restart_instance(&first.runtime_id, first.generation, cwd)
+            .await
+            .is_err());
+        assert_eq!(
+            manager
+                .inspect_instance(&fresh.runtime_id, fresh.generation)
+                .await
+                .unwrap()
+                .objects[0]
+                .summary,
+            "0"
+        );
+        assert_eq!(launcher.launches.load(Ordering::SeqCst), 3);
+        manager
+            .stop_instance(&fresh.runtime_id, fresh.generation)
+            .await
+            .unwrap();
+        manager.dismiss_dead(&fresh.runtime_id).unwrap();
+        let rows = manager.list();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, other);
+        assert_eq!(rows[0].status, RuntimeStatus::Ready);
         manager.shutdown_all().await;
     }
 

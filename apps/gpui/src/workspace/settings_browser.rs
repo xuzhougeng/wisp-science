@@ -168,11 +168,19 @@ impl Workspace {
             .child(surfaces::settings_note_help(
                 tr("Lets the model use your own Chrome through the Wisp extension."),
                 tr(
-                    "Lets the model open pages in your own Chrome or Chromium, with its logins, \
-                     through the Wisp extension. A conversation reads and drives only the tabs it \
-                     opened itself; your other tabs are off limits, and every use asks first \
-                     unless you allowed the tool.",
+                    "Lets the model use your own Chrome or Chromium through the Wisp extension. \
+                     A conversation can read and act in tabs it opened or you explicitly shared. \
+                     Sharing an existing tab through an agent tool always asks first; other conversations' tabs stay private. \
+                     Page assets can be saved into the project using the browser's login.",
                 ),
+                cx,
+            ))
+            .child(surfaces::settings_note(
+                tr("Questions from the browser side panel start a saved conversation in the last focused project window. Follow-ups stay in their original project; New chat uses the current project. Asking about a page shares that tab with the conversation."),
+                cx,
+            ))
+            .child(surfaces::settings_note(
+                tr("For an isolated browser, ask Wisp to start this project's browser workspace. It uses a separate external Chromium profile, kept after stopping. Up to three project browsers can run at once."),
                 cx,
             ))
             .child(

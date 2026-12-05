@@ -2,7 +2,8 @@
 //! reuse does: the turns are rendered as a quote the user puts in front of
 //! a message in another conversation, or the conversation's model distills
 //! them into an experience draft the user reads, changes and may keep as a
-//! memory. The source conversation is only read; nothing is saved here.
+//! memory. The source conversation is only read. Preparing a destination may
+//! create an empty conversation; the quote itself stays in the client's draft.
 //!
 //! The excerpt is `wisp_core::ContextManager::render_excerpt`, and the
 //! experience prompt and evidence are `wisp_core::session_experience`,
@@ -10,7 +11,10 @@
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Result};
-use wisp_dto::{SessionExcerpt, SessionExperience};
+use wisp_dto::{
+    native_conversations::{ReuseDestination, ReuseDestinations},
+    SessionExcerpt, SessionExperience,
+};
 use wisp_llm::{Message, Role};
 
 use crate::{desktop::TurnRef, Server};
@@ -32,6 +36,91 @@ struct Range {
 }
 
 impl Server {
+    /// Independently page writable destinations, including conversations that
+    /// the sidebar has not loaded. Filter titles and writability before counting
+    /// the page, so frozen branches cannot hide an older usable destination.
+    pub async fn reuse_destinations(
+        &self,
+        project: &str,
+        source: &str,
+        query: &str,
+        pages: usize,
+    ) -> Result<ReuseDestinations> {
+        self.own_conversation(project, source).await?;
+        let wanted = pages
+            .max(1)
+            .saturating_mul(crate::desktop::CONVERSATION_PAGE);
+        let query = query.trim().to_lowercase();
+        let mut rows = Vec::new();
+        let mut cursor: Option<(i64, String)> = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let batch = self
+                .0
+                .store
+                .list_sessions_page(
+                    project,
+                    cursor.as_ref().map(|(ts, id)| (*ts, id.as_str())),
+                    crate::desktop::CONVERSATION_PAGE,
+                )
+                .await?;
+            let full = batch.len() == crate::desktop::CONVERSATION_PAGE;
+            cursor = batch.last().map(|(id, _, ts, ..)| (*ts, id.clone()));
+            for (id, title, ..) in batch {
+                if id == source
+                    || !seen.insert(id.clone())
+                    || !title.to_lowercase().contains(&query)
+                    || !self.reuse_destination_writable(project, &id).await?
+                {
+                    continue;
+                }
+                if rows.len() == wanted {
+                    return Ok(ReuseDestinations { rows, more: true });
+                }
+                rows.push(ReuseDestination { id, title });
+            }
+            if !full {
+                return Ok(ReuseDestinations { rows, more: false });
+            }
+        }
+    }
+
+    async fn reuse_destination_writable(&self, project: &str, target: &str) -> Result<bool> {
+        let store = &self.0.store;
+        Ok(store.frame_state_scope(target).await?
+            == Some(wisp_store::StateScope::mainline(project))
+            && !store.session_is_shelved(target).await?
+            && store.session_dispatched_from(target).await?.is_none()
+            && !store.session_branch_frozen(target).await?
+            && !self.archived(target).await?)
+    }
+
+    /// Recheck immediately before the client modifies a draft. A destination
+    /// may have been frozen, archived, moved or deleted since the list arrived.
+    /// With no destination, create the ordinary empty conversation. No model is
+    /// called and no quoted text is sent or saved by this operation.
+    pub async fn prepare_reuse_destination(
+        &self,
+        project: &str,
+        source: &str,
+        target: Option<&str>,
+    ) -> Result<String> {
+        self.own_conversation(project, source).await?;
+        match target {
+            Some(target) => {
+                self.own_conversation(project, target).await?;
+                ensure!(
+                    target != source,
+                    "Choose another conversation for the quote."
+                );
+                ensure!(self.reuse_destination_writable(project, target).await?,
+                    "This conversation can no longer receive the quote. Choose another destination.");
+                Ok(target.to_owned())
+            }
+            None => self.create_conversation(project).await,
+        }
+    }
+
     /// Renders the turns from `first` to `last` (in either order) of
     /// `session` as a quote for another conversation. Refused for a
     /// conversation an ACP agent runs, for a turn that is still running and

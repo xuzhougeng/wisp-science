@@ -63,14 +63,7 @@ impl Workspace {
         } else {
             self.palette.reset(mode);
             self.layers.open(Layer::Palette);
-            let placeholder = match mode {
-                Mode::Open => tr("Search conversations, projects and files…"),
-                Mode::Attach => tr(
-                    "Add a file, an artifact, an environment, a conversation, a skill, a workflow or a memo…",
-                ),
-                Mode::Commands => tr("Run a command…"),
-                Mode::Memos => tr("Search memos"),
-            };
+            let placeholder = mode.placeholder();
             self.palette_input.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, window, cx);
                 input.set_value("", window, cx);
@@ -703,7 +696,15 @@ impl Workspace {
                 Entry::Artifact { name, detail, .. } => (name.clone(), detail.clone()),
                 Entry::Environment { label, detail, .. } => (label.clone(), detail.clone()),
                 Entry::Runtime { title, detail, .. } => (title.clone(), detail.clone()),
-                Entry::Workflow { name, goal, .. } => (name.clone(), goal.clone()),
+                Entry::Workflow {
+                    name,
+                    goal,
+                    description,
+                    ..
+                } => (
+                    name.clone(),
+                    crate::workflows::summary_line(description, goal),
+                ),
                 Entry::Memo {
                     heading, preview, ..
                 } => (heading.clone(), preview.clone()),

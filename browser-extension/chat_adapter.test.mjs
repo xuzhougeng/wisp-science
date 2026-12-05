@@ -108,6 +108,42 @@ test("chatSiteKind accepts official chat hosts only", () => {
   assert.equal(api.chatSiteKind("http://gemini.google.com/"), null);
 });
 
+test("chat commands recheck the page before filling or sending", () => {
+  const href = "https://chatgpt.com/c/one";
+  const { api, body, node } = loadAdapter(href);
+  const composer = node({ tag: "TEXTAREA", selectors: ["#prompt-textarea"] });
+  const send = node({ tag: "BUTTON", selectors: ['[data-testid="send-button"]'] });
+  body.children.push(composer, send);
+  for (const method of ["fill", "send"]) {
+    assert.throws(() => api.runChatSiteCommand(method, "private prompt", "gemini", href), /changed/);
+    assert.throws(() => api.runChatSiteCommand(method, "private prompt", "chatgpt", "https://chatgpt.com/c/two"), /changed/);
+    assert.equal(composer.value, "");
+    assert.equal(send.clicked, false);
+  }
+  assert.equal(api.runChatSiteCommand("fill", "authorized prompt", "chatgpt", href).ok, true);
+  assert.equal(composer.value, "authorized prompt");
+  assert.equal(api.runChatSiteCommand("send", "", "chatgpt", href).ok, true);
+  assert.equal(send.clicked, true);
+});
+
+test("chat commands cannot mutate a blocked or streaming composer", () => {
+  const href = "https://chatgpt.com/";
+  const { api, body, node } = loadAdapter(href);
+  const composer = node({ tag: "TEXTAREA", selectors: ["#prompt-textarea"] });
+  const send = node({ tag: "BUTTON", selectors: ['[data-testid="send-button"]'] });
+  const stop = node({ tag: "BUTTON", selectors: ['[data-testid="stop-button"]'] });
+  body.children.push(composer, send, stop);
+  assert.throws(() => api.runChatSiteCommand("fill", "prompt", "chatgpt", href), /still generating/);
+  assert.equal(composer.value, "");
+  body.children.pop();
+  body.innerText = "We have detected unusual traffic";
+  assert.throws(() => api.runChatSiteCommand("send", "", "chatgpt", href), /blocked/);
+  assert.equal(send.clicked, false);
+  // Older hosts omit guards and can still use the common adapter.
+  body.innerText = "";
+  assert.equal(api.runChatSiteCommand("read").site, "chatgpt");
+});
+
 test("ChatGPT adapter fills the composer and reads the last assistant turn", () => {
   const href = "https://chatgpt.com/";
   const { api, body, node } = loadAdapter(href);
@@ -135,6 +171,7 @@ test("ChatGPT adapter fills the composer and reads the last assistant turn", () 
   body.children.push(composer, send, assistant);
   const chat = api.chatgptDomFns();
   assert.equal(chat.ready().has_composer, true);
+  assert.equal(chat.ready().answer_count, 1);
   assert.equal(chat.fill("find ESR1 papers").chars, 16);
   assert.equal(composer.value, "find ESR1 papers");
   const sent = chat.send();
@@ -145,6 +182,7 @@ test("ChatGPT adapter fills the composer and reads the last assistant turn", () 
   assert.equal(read.answer_text, "hello from gpt");
   assert.equal(read.citations[0].href, "https://pubmed.example/1");
   assert.equal(read.site, "chatgpt");
+  assert.equal(read.answer_count, 1);
 });
 
 test("Gemini adapter uses prompt box and model-response", () => {

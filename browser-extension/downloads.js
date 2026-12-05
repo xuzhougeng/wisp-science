@@ -42,6 +42,7 @@ async function downloadAsset(spec) {
     var item = items[0] || {};
     return Object.assign({
       ok: !item.error,
+      state: item.state || "in_progress",
       download_id: downloadId,
       filename: item.filename || target,
       absolute_path: item.filename || "",

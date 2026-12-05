@@ -116,6 +116,49 @@ pub struct Snapshot {
     pub read_only: bool,
 }
 
+/// Whether the saved configuration/detection can supply each interpreter.
+/// This is a read of metadata and local paths; it does not probe a remote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InterpreterAvailability {
+    pub python: bool,
+    pub r: bool,
+}
+
+/// Identity of one listed worker, including its owning conversation. A stale
+/// card must never act on the next interpreter for the same language/context.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeHandle {
+    pub project_id: String,
+    pub session_id: String,
+    pub scope_key: String,
+    pub context_id: String,
+    pub runtime_id: String,
+    pub generation: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ListedRuntime {
+    pub handle: RuntimeHandle,
+    pub project_name: String,
+    pub session_title: String,
+    pub runtime: crate::RuntimeInfo,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct RuntimeInventory {
+    pub availability: InterpreterAvailability,
+    pub runtimes: Vec<ListedRuntime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeControl {
+    Stop,
+    Restart,
+    Dismiss,
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

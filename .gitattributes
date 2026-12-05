@@ -18,6 +18,9 @@
 *.bat   text eol=crlf
 *.svg   text eol=lf
 
+# CTfile M ALS records require four-character fields, including the last symbol.
+crates/wisp-app/tests/fixtures/molecules/atom-list-v2000.mol whitespace=-blank-at-eol
+
 # Binary assets — never normalize
 *.png   binary
 *.jpg   binary

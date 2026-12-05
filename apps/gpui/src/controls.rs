@@ -210,13 +210,7 @@ pub fn can_allow_for_conversation(approval: &PendingToolApproval) -> bool {
 }
 
 /// A question the model asked through `ask_user`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Question {
-    pub question: String,
-    /// Label and optional one-line description.
-    pub options: Vec<(String, String)>,
-    pub allow_freeform: bool,
-}
+pub use wisp_dto::QuestionCard as Question;
 
 /// Reads the question out of an `ask_user` row. A call that failed or whose
 /// result is not the card body is left to show as an ordinary tool row.
@@ -245,19 +239,22 @@ pub fn question(item: &Item) -> Option<Question> {
                         .and_then(|d| d.as_str())
                         .unwrap_or_default()
                         .trim();
-                    (!label.is_empty()).then(|| (label.to_owned(), description.to_owned()))
+                    (!label.is_empty()).then(|| wisp_dto::QuestionOption {
+                        label: label.to_owned(),
+                        description: description.to_owned(),
+                    })
                 })
                 .collect()
         })
         .unwrap_or_default();
-    Some(Question {
-        question: question.to_owned(),
-        options,
-        allow_freeform: body
-            .get("allow_freeform")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true),
-    })
+    let mut card = wisp_dto::parse_question_card(&body);
+    card.question = question.to_owned();
+    card.options = options;
+    // Older built-in cards have no source; they answer with a new message.
+    if body.get("source").is_none() {
+        card.source = wisp_dto::PlanSource::Native;
+    }
+    Some(card)
 }
 
 /// Whether the question in row `index` is still waiting: it is the last thing
@@ -290,12 +287,29 @@ pub fn latest_message(rows: &[Item]) -> Option<usize> {
 }
 
 pub fn awaiting_answer(rows: &[Item], index: usize, running: bool) -> bool {
+    let Some(card) = rows.get(index).and_then(question) else {
+        return false;
+    };
+    if card.state != wisp_dto::QuestionState::Pending {
+        return false;
+    }
+    if card.source == wisp_dto::PlanSource::Acp {
+        return running && card.request_id.is_some();
+    }
     !running
-        && rows.get(index).and_then(question).is_some()
         && rows[index + 1..].iter().all(|row| {
             // Compacting the conversation since is not an answer either.
             (row.role == "assistant" && row.text.trim().is_empty()) || row.role == "compaction"
         })
+}
+
+/// ACP answers resolve a pending tool call while its turn is still running.
+pub fn pending_acp_question(rows: &[Item], running: bool) -> Option<Question> {
+    rows.iter().enumerate().rev().find_map(|(index, row)| {
+        let card = question(row)?;
+        (card.source == wisp_dto::PlanSource::Acp && awaiting_answer(rows, index, running))
+            .then_some(card)
+    })
 }
 
 /// What approving a plan sends when nothing else is typed. The WebView's.
@@ -654,10 +668,19 @@ mod tests {
             Some(Question {
                 question: "Which reference genome?".into(),
                 options: vec![
-                    ("GRCh38".into(), "Current".into()),
-                    ("T2T".into(), String::new())
+                    wisp_dto::QuestionOption {
+                        label: "GRCh38".into(),
+                        description: "Current".into()
+                    },
+                    wisp_dto::QuestionOption {
+                        label: "T2T".into(),
+                        description: String::new()
+                    }
                 ],
                 allow_freeform: false,
+                source: wisp_dto::PlanSource::Native,
+                request_id: None,
+                state: wisp_dto::QuestionState::Pending,
             })
         );
         // Freeform is the default, and options are optional.
@@ -711,6 +734,36 @@ mod tests {
         // Nor is the line saying the conversation was compacted since.
         let compacted = [asked, item("compaction", None, "{}", None)];
         assert!(awaiting_answer(&compacted, 0, false));
+    }
+
+    #[test]
+    fn acp_questions_answer_in_the_running_turn_and_reject_closed_cards() {
+        let mut body = json!({"source":"acp", "request_id":"ask-1", "question":"Which genome?",
+            "options":[{"label":"GRCh38"}], "allow_freeform":false});
+        let card = question(&ask(body.clone())).unwrap();
+        assert_eq!(card.validate_answer(" GRCh38 "), Ok("GRCh38".into()));
+        assert!(card.validate_answer("T2T").is_err());
+        assert!(card.validate_answer(" ").is_err());
+        let rows = [
+            ask(body.clone()),
+            item("assistant", None, "Waiting for your decision", None),
+        ];
+        assert!(awaiting_answer(&rows, 0, true));
+        assert!(!awaiting_answer(&rows, 0, false));
+        assert_eq!(pending_acp_question(&rows, true), Some(card));
+        assert!(pending_acp_question(&rows, false).is_none());
+        for state in ["answered", "expired"] {
+            body["status"] = json!(state);
+            assert!(pending_acp_question(&[ask(body.clone())], true).is_none());
+        }
+        body["status"] = json!("pending");
+        body.as_object_mut().unwrap().remove("request_id");
+        assert!(pending_acp_question(&[ask(body)], true).is_none());
+        let freeform = question(&ask(json!({"question":"Why?"}))).unwrap();
+        assert_eq!(
+            freeform.validate_answer(" free text "),
+            Ok("free text".into())
+        );
     }
 
     #[test]

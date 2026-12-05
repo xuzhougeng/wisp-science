@@ -1,5 +1,6 @@
-//! The Environments tab of the side panel: this computer and the saved SSH
-//! hosts, which of them the conversation's work may run on, and for each a
+//! The Environments tab of the side panel: this computer, saved SSH hosts
+//! and registered WSL distributions, with the conversation's interpreters.
+//! For SSH hosts, which of them the conversation's work may run on, and a
 //! check, a terminal, its folders, the interpreters its last check found,
 //! the conversation's Python and R there, the interpreter paths kept on it,
 //! the project's runs there and the files the project placed there. A run
@@ -26,9 +27,15 @@ use crate::{
     present::Tone,
     settings::{self, Section},
 };
+use wisp_dto::native_runtimes::{ListedRuntime, RuntimeControl, RuntimeHandle};
 use wisp_server::desktop::{
     HostInterpreters, HostRun, RuntimeLanguage, RuntimeRow, RuntimeState, StagedFile, StagedState,
 };
+
+pub(super) struct RuntimeInspection {
+    handle: RuntimeHandle,
+    objects: Option<Result<wisp_dto::RuntimeObjectList, String>>,
+}
 
 /// How many of a host's runs its card lists.
 const HOST_RUNS_SHOWN: usize = 20;
@@ -49,17 +56,70 @@ pub(super) enum HostDetail {
     },
     /// The conversation's Python and R there.
     Runtimes {
-        alias: String,
+        context: String,
         /// The language being started there.
         starting: Option<RuntimeLanguage>,
+        available: Option<Result<wisp_dto::native_runtimes::InterpreterAvailability, String>>,
+        inventory: Option<Result<Vec<ListedRuntime>, String>>,
+        request_id: String,
+        control_busy: Option<String>,
+        inspected: Option<RuntimeInspection>,
     },
     /// The Python and Rscript paths kept on the host, in the form's fields.
     Interpreters {
-        alias: String,
+        context: String,
+        request_id: String,
         kept: Option<Result<HostInterpreters, String>>,
         /// They are being saved.
         busy: bool,
     },
+}
+
+fn interpreter_context(alias: &str) -> String {
+    if alias.is_empty() {
+        "local".into()
+    } else {
+        format!("ssh:{alias}")
+    }
+}
+
+fn interpreter_available(
+    available: &Option<Result<wisp_dto::native_runtimes::InterpreterAvailability, String>>,
+    language: RuntimeLanguage,
+) -> bool {
+    available
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|available| match language {
+            RuntimeLanguage::Python => available.python,
+            RuntimeLanguage::R => available.r,
+        })
+}
+
+fn runtime_owner_title(row: &ListedRuntime) -> String {
+    let project = if row.project_name.trim().is_empty() {
+        &row.handle.project_id
+    } else {
+        &row.project_name
+    };
+    let session = if row.session_title.trim().is_empty() {
+        &row.handle.session_id
+    } else {
+        &row.session_title
+    };
+    format!("{project} · {session}")
+}
+
+fn listed_runtime_actions(state: RuntimeState) -> (bool, bool, Option<RuntimeControl>) {
+    (
+        matches!(state, RuntimeState::Ready | RuntimeState::Busy),
+        !matches!(state, RuntimeState::Starting | RuntimeState::Stopping),
+        match state {
+            RuntimeState::Stopping => None,
+            RuntimeState::Stopped => Some(RuntimeControl::Dismiss),
+            _ => Some(RuntimeControl::Stop),
+        },
+    )
 }
 
 /// Which of those a host's button opens.
@@ -72,13 +132,15 @@ enum DetailKind {
 }
 
 impl HostDetail {
-    fn alias(&self) -> &str {
+    fn context_id(&self) -> String {
         match self {
-            Self::Runs { alias, .. }
-            | Self::Placed { alias, .. }
-            | Self::Runtimes { alias, .. }
-            | Self::Interpreters { alias, .. } => alias,
+            Self::Runs { alias, .. } | Self::Placed { alias, .. } => format!("ssh:{alias}"),
+            Self::Runtimes { context, .. } | Self::Interpreters { context, .. } => context.clone(),
         }
+    }
+
+    fn accepts_interpreters(&self, context: &str, request: &str) -> bool {
+        matches!(self, Self::Interpreters { context: shown, request_id, .. } if shown == context && request_id == request)
     }
 
     fn kind(&self) -> DetailKind {
@@ -114,10 +176,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.toggle_context_detail(interpreter_context(&alias), kind, window, cx);
+    }
+
+    fn toggle_context_detail(
+        &mut self,
+        context: String,
+        kind: DetailKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Storage and host-run actions are SSH-only; runtime forms use the
+        // canonical context ID so WSL names never become SSH aliases.
+        if matches!(kind, DetailKind::Runs | DetailKind::Placed) && !context.starts_with("ssh:") {
+            return;
+        }
+        let alias = context.strip_prefix("ssh:").unwrap_or_default().to_owned();
         let open = self
             .host_detail
             .as_ref()
-            .is_some_and(|detail| detail.alias() == alias && detail.kind() == kind);
+            .is_some_and(|detail| detail.context_id() == context && detail.kind() == kind);
         self.host_detail = None;
         self.staged_removing = None;
         self.layers.close(Layer::HostDetail);
@@ -131,6 +209,7 @@ impl Workspace {
         // One thing under a card at a time.
         self.storage_host = None;
         self.layers.close(Layer::HostStorageForm);
+        let request_id = uuid::Uuid::new_v4().to_string();
         self.host_detail = Some(match kind {
             DetailKind::Runs => HostDetail::Runs {
                 alias: alias.clone(),
@@ -142,11 +221,17 @@ impl Workspace {
                 busy: false,
             },
             DetailKind::Runtimes => HostDetail::Runtimes {
-                alias: alias.clone(),
+                context: context.clone(),
                 starting: None,
+                available: None,
+                inventory: None,
+                request_id: String::new(),
+                control_busy: None,
+                inspected: None,
             },
             DetailKind::Interpreters => HostDetail::Interpreters {
-                alias: alias.clone(),
+                context: context.clone(),
+                request_id: request_id.clone(),
                 kept: None,
                 busy: false,
             },
@@ -156,18 +241,17 @@ impl Workspace {
             for field in &self.interpreter_fields {
                 field.update(cx, |input, cx| input.set_value("", window, cx));
             }
-            let reply = self.backend.host_interpreters(alias.clone());
+            let reply = self.backend.runtime_interpreters(context.clone());
             cx.spawn_in(window, async move |this, cx| {
                 let result = receive(reply).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.show_interpreters(&alias, result, window, cx);
+                    this.show_interpreters(&context, &request_id, result, window, cx);
                     cx.notify();
                 });
             })
             .detach();
         } else if kind == DetailKind::Runtimes {
-            // What it shows is the conversation's own status.
-            self.load_status(window, cx);
+            self.reload_host_runtimes(window, cx);
         } else if kind == DetailKind::Runs {
             let reply = self.backend.host_runs(project, alias.clone());
             cx.spawn_in(window, async move |this, cx| {
@@ -196,6 +280,173 @@ impl Workspace {
         cx.notify();
     }
 
+    fn reload_host_runtimes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(HostDetail::Runtimes {
+            context,
+            available,
+            inventory,
+            request_id,
+            inspected,
+            ..
+        }) = &mut self.host_detail
+        else {
+            return;
+        };
+        *available = None;
+        *inventory = None;
+        *inspected = None;
+        *request_id = uuid::Uuid::new_v4().to_string();
+        let request_id = request_id.clone();
+        let context = context.clone();
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        let reply = self
+            .backend
+            .runtime_inventory(project, session, context.clone());
+        self.load_status(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.state.current(&selection) {
+                    return;
+                }
+                if let Some(HostDetail::Runtimes {
+                    context: shown,
+                    available,
+                    inventory,
+                    request_id: current,
+                    ..
+                }) = &mut this.host_detail
+                    && *shown == context
+                    && *current == request_id
+                {
+                    match result {
+                        Ok(result) => {
+                            *available = Some(Ok(result.availability));
+                            *inventory = Some(Ok(result.runtimes));
+                        }
+                        Err(error) => {
+                            *available = Some(Err(error.clone()));
+                            *inventory = Some(Err(error));
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn inspect_other_runtime(
+        &mut self,
+        handle: RuntimeHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        let Some(HostDetail::Runtimes {
+            request_id,
+            inspected,
+            ..
+        }) = &mut self.host_detail
+        else {
+            return;
+        };
+        let request_id = request_id.clone();
+        *inspected = Some(RuntimeInspection {
+            handle: handle.clone(),
+            objects: None,
+        });
+        let reply = self
+            .backend
+            .inspect_listed_runtime(project, session, handle.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.state.current(&selection) {
+                    return;
+                }
+                if let Some(HostDetail::Runtimes {
+                    request_id: current,
+                    inspected: Some(inspected),
+                    ..
+                }) = &mut this.host_detail
+                    && *current == request_id
+                    && inspected.handle == handle
+                {
+                    inspected.objects = Some(result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn control_other_runtime(
+        &mut self,
+        handle: RuntimeHandle,
+        action: RuntimeControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.state.selection();
+        let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
+        else {
+            return;
+        };
+        let Some(HostDetail::Runtimes {
+            request_id,
+            control_busy,
+            ..
+        }) = &mut self.host_detail
+        else {
+            return;
+        };
+        if control_busy.is_some() {
+            return;
+        }
+        *control_busy = Some(handle.runtime_id.clone());
+        let request_id = request_id.clone();
+        let reply = self
+            .backend
+            .control_listed_runtime(project, session, handle, action);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.state.current(&selection) {
+                    return;
+                }
+                let Some(HostDetail::Runtimes {
+                    request_id: current,
+                    control_busy,
+                    ..
+                }) = &mut this.host_detail
+                else {
+                    return;
+                };
+                if *current != request_id {
+                    return;
+                }
+                *control_busy = None;
+                if let Err(error) = result {
+                    this.error = Some(error);
+                }
+                this.reload_host_runtimes(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Takes the files placed on `alias` that were read, when that host's
     /// list is still the one open.
     fn show_placed(&mut self, alias: &str, result: Result<Vec<StagedFile>, String>) {
@@ -211,27 +462,27 @@ impl Workspace {
         }
     }
 
-    /// Puts the paths kept on `alias` in the form, with what its check
-    /// found as the hint of a field left empty, when that host's form is
+    /// Puts the paths kept on `context` in the form, with what its check
+    /// found as the hint of a field left empty, when that environment's form is
     /// still the one open.
     fn show_interpreters(
         &mut self,
-        alias: &str,
+        context: &str,
+        request_id: &str,
         result: Result<HostInterpreters, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(HostDetail::Interpreters {
-            alias: shown,
-            kept,
-            busy,
-        }) = &mut self.host_detail
-        else {
-            return;
-        };
-        if shown != alias {
+        if !self
+            .host_detail
+            .as_ref()
+            .is_some_and(|detail| detail.accepts_interpreters(context, request_id))
+        {
             return;
         }
+        let Some(HostDetail::Interpreters { kept, busy, .. }) = &mut self.host_detail else {
+            return;
+        };
         *busy = false;
         if let Ok(paths) = &result {
             for (field, (value, found)) in self.interpreter_fields.iter().zip([
@@ -253,29 +504,37 @@ impl Workspace {
     /// Keeps the paths in the form on the host, as the WebView's
     /// interpreter form saves them.
     fn save_interpreters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(HostDetail::Interpreters { alias, busy, .. }) = &mut self.host_detail else {
+        let Some(HostDetail::Interpreters {
+            context,
+            request_id,
+            busy,
+            ..
+        }) = &mut self.host_detail
+        else {
             return;
         };
         if *busy {
             return;
         }
         *busy = true;
-        let alias = alias.clone();
+        let context = context.clone();
+        let request_id = request_id.clone();
         let [python, rscript] =
             [0, 1].map(|at| self.interpreter_fields[at].read(cx).value().to_string());
         self.error = None;
         let reply = self
             .backend
-            .set_host_interpreters(alias.clone(), python, rscript);
+            .set_runtime_interpreters(context.clone(), python, rscript);
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.host_detail.as_ref().is_some_and(|detail| detail.accepts_interpreters(&context, &request_id)) { return; }
                 match result {
                     Ok(paths) => {
-                        this.show_interpreters(&alias, Ok(paths), window, cx);
+                        this.show_interpreters(&context, &request_id, Ok(paths), window, cx);
                         this.notice = Some(crate::i18n::fill(
                             tr("The interpreters for {} are saved. One already running keeps its own until it is restarted."),
-                            &[&alias],
+                            &[&if context == "local" { tr("This computer").to_owned() } else { context.clone() }],
                         ));
                     }
                     // The form stays open with what was typed.
@@ -295,7 +554,7 @@ impl Workspace {
 
     /// Starts the conversation's Python or R on the host whose interpreters
     /// are shown, as the WebView's Start on a server's runtime card.
-    fn start_on_host(
+    fn start_on_context(
         &mut self,
         language: RuntimeLanguage,
         window: &mut Window,
@@ -306,25 +565,43 @@ impl Workspace {
         else {
             return;
         };
-        let Some(HostDetail::Runtimes { alias, starting }) = &mut self.host_detail else {
+        let Some(HostDetail::Runtimes {
+            context,
+            request_id,
+            starting,
+            available,
+            ..
+        }) = &mut self.host_detail
+        else {
             return;
         };
-        if starting.is_some() {
+        let allowed = interpreter_available(available, language);
+        if starting.is_some() || !allowed {
             return;
         }
         *starting = Some(language);
+        let context = context.clone();
+        let request_id = request_id.clone();
         let reply = self
             .backend
-            .start_host_runtime(project, session, alias.clone(), language);
+            .start_editor_runtime(project, session, context.clone(), language);
         self.error = None;
         cx.spawn_in(window, async move |this, cx| {
             let result = receive(reply).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(HostDetail::Runtimes { starting, .. }) = &mut this.host_detail {
-                    *starting = None;
-                }
                 if !this.state.current(&selection) {
                     return;
+                }
+                if let Some(HostDetail::Runtimes {
+                    context: shown,
+                    request_id: current,
+                    starting,
+                    ..
+                }) = &mut this.host_detail
+                    && *shown == context
+                    && *current == request_id
+                {
+                    *starting = None;
                 }
                 if let Err(error) = result {
                     this.error = Some(error);
@@ -411,7 +688,9 @@ impl Workspace {
             .staged_removing
             .as_ref()
             .filter(|_| self.layers.contains(Layer::ConfirmRemoveStaged))?;
-        let alias = self.host_detail.as_ref()?.alias().to_owned();
+        let HostDetail::Placed { alias, .. } = self.host_detail.as_ref()? else {
+            return None;
+        };
         let replaced = file.state == StagedState::Replaced;
         Some(
             surfaces::dialog(
@@ -470,10 +749,18 @@ impl Workspace {
         now: i64,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let detail = self
-            .host_detail
-            .as_ref()
-            .filter(|detail| detail.alias() == alias && self.layers.contains(Layer::HostDetail))?;
+        self.context_detail_card(&interpreter_context(alias), now, cx)
+    }
+
+    fn context_detail_card(
+        &self,
+        context: &str,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let detail = self.host_detail.as_ref().filter(|detail| {
+            detail.context_id() == context && self.layers.contains(Layer::HostDetail)
+        })?;
         let danger = cx.theme().danger;
         let muted = cx.theme().muted_foreground;
         let line = |text: String| div().text_xs().text_color(muted).child(text);
@@ -587,12 +874,32 @@ impl Workspace {
                     }
                 }
             }
-            HostDetail::Runtimes { starting, .. } => {
+            HostDetail::Runtimes {
+                starting,
+                available,
+                inventory,
+                control_busy,
+                inspected,
+                ..
+            } => {
                 card = card.child(line(
-                    tr("This conversation's Python and R on this host, the ones the model's tools use there.")
+                    tr("This conversation's Python and R in this environment, the ones the model's tools use there.")
                         .into(),
                 ));
-                let context = format!("ssh:{alias}");
+                card =
+                    card.child(
+                        Button::new("runtime-refresh")
+                            .label(tr("Refresh"))
+                            .xsmall()
+                            .ghost()
+                            .disabled(control_busy.is_some() || starting.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.reload_host_runtimes(window, cx)
+                            })),
+                    );
+                if let Some(Err(error)) = available {
+                    card = card.child(line(crate::i18n::host(error)));
+                }
                 let rows = self
                     .status
                     .as_ref()
@@ -602,7 +909,8 @@ impl Workspace {
                     .into_iter()
                     .enumerate()
                 {
-                    let row = runtime_on(rows, &context, language);
+                    let row = runtime_on(rows, context, language);
+                    let can_start = interpreter_available(available, language);
                     let mut about = div().v_flex().flex_1().min_w_0();
                     let mut actions = div().h_flex().gap_1();
                     match row {
@@ -623,7 +931,7 @@ impl Workspace {
                                     })
                                     .text_sm(),
                                 )
-                                .child(line(tr("Not started").into()));
+                                .child(line(tr(if available.is_none() { "Loading…" } else if can_start { "Not started" } else { "No usable interpreter is known. Set its path or refresh the environment check." }).into()));
                         }
                     }
                     // One not there, or stopped, can be started; one that
@@ -640,9 +948,11 @@ impl Workspace {
                                 },
                                 cx,
                             )
-                            .disabled(starting.is_some())
+                            .disabled(starting.is_some() || !can_start)
                             .on_click(cx.listener(
-                                move |this, _, window, cx| this.start_on_host(language, window, cx),
+                                move |this, _, window, cx| {
+                                    this.start_on_context(language, window, cx)
+                                },
                             )),
                         );
                     }
@@ -691,10 +1001,126 @@ impl Workspace {
                             .child(actions),
                     );
                 }
+                if let Some(Ok(inventory)) = inventory {
+                    let others: Vec<_> = inventory
+                        .iter()
+                        .filter(|row| Some(&row.handle.project_id) != self.state.project.as_ref())
+                        .collect();
+                    if !others.is_empty() {
+                        card = card.child(surfaces::panel_label(tr("Other projects")));
+                    }
+                    for (index, listed) in others.into_iter().enumerate() {
+                        let Ok(row) = RuntimeRow::try_from(&listed.runtime) else {
+                            continue;
+                        };
+                        let (can_inspect, can_restart, control) = listed_runtime_actions(row.state);
+                        let busy = control_busy.is_some();
+                        let mut item = div()
+                            .v_flex()
+                            .gap_1()
+                            .child(surfaces::panel_label(runtime_owner_title(listed)).text_sm())
+                            .child(line(crate::controls::runtime_label(&row)))
+                            .child(line(crate::controls::runtime_detail(&row, now)));
+                        let mut actions = div().h_flex().flex_wrap().gap_1();
+                        let handle = listed.handle.clone();
+                        actions = actions.child(
+                            Button::new(("other-runtime-open", index))
+                                .label(tr("Open conversation"))
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_session(
+                                        handle.project_id.clone(),
+                                        handle.session_id.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        );
+                        let handle = listed.handle.clone();
+                        actions = actions.child(
+                            Button::new(("other-runtime-inspect", index))
+                                .label(tr("Inspect variables"))
+                                .xsmall()
+                                .ghost()
+                                .disabled(busy || !can_inspect)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.inspect_other_runtime(handle.clone(), window, cx)
+                                })),
+                        );
+                        let handle = listed.handle.clone();
+                        actions = actions.child(
+                            Button::new(("other-runtime-restart", index))
+                                .label(tr("Restart"))
+                                .xsmall()
+                                .ghost()
+                                .disabled(busy || !can_restart)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.control_other_runtime(
+                                        handle.clone(),
+                                        RuntimeControl::Restart,
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        );
+                        if let Some(control) = control {
+                            let handle = listed.handle.clone();
+                            actions = actions.child(
+                                Button::new(("other-runtime-control", index))
+                                    .label(tr(if control == RuntimeControl::Dismiss {
+                                        "Dismiss"
+                                    } else {
+                                        "Stop"
+                                    }))
+                                    .xsmall()
+                                    .ghost()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.control_other_runtime(
+                                            handle.clone(),
+                                            control,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            );
+                        }
+                        item = item.child(actions);
+                        if let Some(inspection) =
+                            inspected.as_ref().filter(|i| i.handle == listed.handle)
+                        {
+                            match &inspection.objects {
+                                None => item = item.child(line(tr("Loading…").into())),
+                                Some(Err(error)) => {
+                                    item = item.child(line(crate::i18n::host(error)))
+                                }
+                                Some(Ok(objects)) => {
+                                    item = item.child(line(crate::i18n::fill(
+                                        tr("Variables: {}"),
+                                        &[&objects.total_count],
+                                    )));
+                                    for object in &objects.objects {
+                                        let size = object
+                                            .size_bytes
+                                            .map(crate::files::size_label)
+                                            .map(|size| format!(" · {size}"))
+                                            .unwrap_or_default();
+                                        item = item.child(line(format!(
+                                            "{} · {}{size}: {}",
+                                            object.name, object.type_name, object.summary
+                                        )));
+                                    }
+                                }
+                            }
+                        }
+                        card = card.child(item);
+                    }
+                }
             }
             HostDetail::Interpreters { kept, busy, .. } => {
                 card = card.child(line(
-                    tr("The Python and Rscript this conversation's interpreters on this host start with, as paths there. Left empty, what its last check found is used.")
+                    tr(if context == "local" { "Python and Rscript paths on this computer, shared with Settings. Leave empty for detected or managed interpreters. Existing interpreters keep their paths until restarted." } else { "Python and Rscript paths in this environment. Leave empty to use what its last check found. Existing interpreters keep their paths until restarted." })
                         .into(),
                 ));
                 match kept {
@@ -970,7 +1396,7 @@ impl Workspace {
             alias.map_or_else(|| tr("This computer").to_owned(), str::to_owned),
         ));
         let mut card = surfaces::panel_entry(cx);
-        let mut actions = div().h_flex().gap_1();
+        let mut actions = div().h_flex().flex_wrap().gap_1();
         match alias {
             None => {
                 heading = heading.child(chip(tr("Always"), Tone::Success, cx));
@@ -1001,7 +1427,40 @@ impl Workspace {
                                 this.show_panel_tab(PanelTab::Files, window, cx)
                             })),
                     );
-                return card.child(actions);
+                actions = actions
+                    .child(
+                        Button::new("local-runtimes")
+                            .icon(glyph("runtime-panel"))
+                            .label(tr("Runtimes"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_host_detail(
+                                    String::new(),
+                                    DetailKind::Runtimes,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new("local-interpreters")
+                            .icon(glyph("edit"))
+                            .label(tr("Interpreter paths"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_host_detail(
+                                    String::new(),
+                                    DetailKind::Interpreters,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    );
+                return card
+                    .child(actions)
+                    .children(self.host_detail_card("", now, cx));
             }
             Some(alias) => {
                 let attached = self
@@ -1200,6 +1659,125 @@ impl Workspace {
         card.child(actions)
     }
 
+    fn find_wsl_in_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        let reply = self.backend.import_wsl_contexts();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receive(reply).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Err(error) = result {
+                    this.error = Some(error);
+                }
+                this.load_environments(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn wsl_card(&self, index: usize, context: &str, now: i64, cx: &mut Context<Self>) -> Div {
+        let check = self
+            .environments
+            .as_ref()
+            .and_then(|view| view.checks.iter().find(|check| check.alias == context));
+        let checking = self.env_checking.contains(context);
+        let muted = cx.theme().muted_foreground;
+        let mut card = surfaces::panel_entry(cx)
+            .child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(surfaces::panel_label(
+                        context.strip_prefix("wsl:").unwrap_or(context).to_owned(),
+                    ))
+                    .child(chip("WSL", Tone::Neutral, cx)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(settings::check_line(check, checking, now)),
+            );
+        if let Some(caution) = settings::host_caution(check) {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child(tr(caution)),
+            );
+        }
+        if let Some(found) = check
+            .and_then(|check| check.found.as_ref())
+            .and_then(settings::host_interpreters)
+        {
+            card = card.child(div().text_xs().text_color(muted).child(found));
+        }
+        let (checked, terminal, runtimes, paths) = (
+            context.to_owned(),
+            context.to_owned(),
+            context.to_owned(),
+            context.to_owned(),
+        );
+        let actions = div()
+            .h_flex()
+            .flex_wrap()
+            .gap_1()
+            .child(
+                Button::new(("wsl-check", index))
+                    .icon(glyph("refresh"))
+                    .label(tr("Check"))
+                    .xsmall()
+                    .ghost()
+                    .disabled(checking)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.check_environment(checked.clone(), window, cx)
+                    })),
+            )
+            .child(
+                Button::new(("wsl-terminal", index))
+                    .icon(glyph("terminal"))
+                    .label(tr("Terminal"))
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_terminal_in(Some(terminal.clone()), None, window, cx)
+                    })),
+            )
+            .child(
+                Button::new(("wsl-runtimes", index))
+                    .icon(glyph("runtime-panel"))
+                    .label(tr("Runtimes"))
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_context_detail(
+                            runtimes.clone(),
+                            DetailKind::Runtimes,
+                            window,
+                            cx,
+                        )
+                    })),
+            )
+            .child(
+                Button::new(("wsl-interpreters", index))
+                    .icon(glyph("edit"))
+                    .label(tr("Interpreter paths"))
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_context_detail(
+                            paths.clone(),
+                            DetailKind::Interpreters,
+                            window,
+                            cx,
+                        )
+                    })),
+            );
+        card.child(actions)
+            .children(self.context_detail_card(context, now, cx))
+    }
+
     pub(super) fn render_hosts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1234,6 +1812,41 @@ impl Workspace {
                 .pb_1(),
             )
             .child(self.host_card(0, None, now, cx));
+        if cfg!(windows) {
+            list = list.child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .child(surfaces::panel_label("WSL"))
+                    .child(
+                        Button::new("hosts-find-wsl")
+                            .icon(glyph("refresh"))
+                            .label(tr("Find installed distributions"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.find_wsl_in_panel(window, cx);
+                            })),
+                    ),
+            );
+            let distributions = self
+                .environments
+                .as_ref()
+                .map(|view| view.wsl.as_slice())
+                .unwrap_or_default();
+            if distributions.is_empty() {
+                list = list.child(surfaces::panel_empty(
+                    tr("No WSL distribution is registered."),
+                    cx,
+                ));
+            }
+            for (index, context) in distributions.iter().enumerate() {
+                list = list.child(self.wsl_card(index, context, now, cx));
+            }
+        }
         let aliases: Vec<String> = self
             .environments
             .as_ref()
@@ -1263,7 +1876,102 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{RuntimeLanguage, RuntimeRow, RuntimeState, runtime_on};
+    use super::{
+        RuntimeLanguage, RuntimeRow, RuntimeState, interpreter_available, interpreter_context,
+        runtime_on,
+    };
+
+    #[test]
+    fn interpreter_forms_use_context_ids_and_ignore_other_or_reopened_forms() {
+        use super::HostDetail;
+        let form = |context: &str, request: &str| HostDetail::Interpreters {
+            context: context.into(),
+            request_id: request.into(),
+            kept: None,
+            busy: false,
+        };
+        let wsl = form("wsl:Ubuntu", "first");
+        assert_eq!(wsl.context_id(), "wsl:Ubuntu");
+        assert!(wsl.accepts_interpreters("wsl:Ubuntu", "first"));
+        assert!(!wsl.accepts_interpreters("ssh:Ubuntu", "first"));
+        assert!(!wsl.accepts_interpreters("local", "first"));
+        assert!(!form("wsl:Ubuntu", "reopened").accepts_interpreters("wsl:Ubuntu", "first"));
+        let placed = HostDetail::Placed {
+            alias: "wsl:Ubuntu".into(),
+            files: None,
+            busy: false,
+        };
+        assert_eq!(placed.context_id(), "ssh:wsl:Ubuntu");
+        assert!(!placed.accepts_interpreters("wsl:Ubuntu", "first"));
+        assert_eq!(interpreter_context("wsl:Ubuntu"), "ssh:wsl:Ubuntu");
+        let rows = [
+            row("local", "local", RuntimeLanguage::Python),
+            row("ssh", "ssh:Ubuntu", RuntimeLanguage::Python),
+            row("wsl", "wsl:Ubuntu", RuntimeLanguage::Python),
+        ];
+        assert_eq!(
+            runtime_on(&rows, &wsl.context_id(), RuntimeLanguage::Python)
+                .unwrap()
+                .id,
+            "wsl"
+        );
+    }
+
+    #[test]
+    fn other_project_cards_keep_owner_labels_and_only_offer_valid_controls() {
+        use super::{listed_runtime_actions, runtime_owner_title};
+        use wisp_dto::native_runtimes::{ListedRuntime, RuntimeControl};
+        let mut listed: ListedRuntime = serde_json::from_value(serde_json::json!({
+            "handle": {"project_id":"p", "session_id":"s", "scope_key":"mainline", "context_id":"local", "runtime_id":"r", "generation":1},
+            "project_name":"Project B", "session_title":"Analysis B",
+            "runtime": {"runtimeId":"r", "key":{"projectId":"folder", "contextId":"local", "language":"python"}, "status":"ready", "generation":1, "startedAtMs":0, "lastActivityAtMs":0}
+        })).unwrap();
+        assert_eq!(runtime_owner_title(&listed), "Project B · Analysis B");
+        listed.project_name.clear();
+        listed.session_title = " ".into();
+        assert_eq!(runtime_owner_title(&listed), "p · s");
+        assert_eq!(
+            listed_runtime_actions(RuntimeState::Starting),
+            (false, false, Some(RuntimeControl::Stop))
+        );
+        assert_eq!(
+            listed_runtime_actions(RuntimeState::Ready),
+            (true, true, Some(RuntimeControl::Stop))
+        );
+        assert_eq!(
+            listed_runtime_actions(RuntimeState::Busy),
+            (true, true, Some(RuntimeControl::Stop))
+        );
+        assert_eq!(
+            listed_runtime_actions(RuntimeState::Stopping),
+            (false, false, None)
+        );
+        assert_eq!(
+            listed_runtime_actions(RuntimeState::Stopped),
+            (false, true, Some(RuntimeControl::Dismiss))
+        );
+    }
+
+    #[test]
+    fn runtime_cards_wait_for_availability_and_keep_local_separate_from_a_host_named_local() {
+        assert_eq!(interpreter_context(""), "local");
+        assert_eq!(interpreter_context("local"), "ssh:local");
+        assert_eq!(interpreter_context("lab"), "ssh:lab");
+        for state in [
+            None,
+            Some(Err("removed environment".into())),
+            Some(Ok(Default::default())),
+        ] {
+            assert!(!interpreter_available(&state, RuntimeLanguage::Python));
+            assert!(!interpreter_available(&state, RuntimeLanguage::R));
+        }
+        let python = Some(Ok(wisp_dto::native_runtimes::InterpreterAvailability {
+            python: true,
+            r: false,
+        }));
+        assert!(interpreter_available(&python, RuntimeLanguage::Python));
+        assert!(!interpreter_available(&python, RuntimeLanguage::R));
+    }
 
     fn row(id: &str, context: &str, language: RuntimeLanguage) -> RuntimeRow {
         RuntimeRow {

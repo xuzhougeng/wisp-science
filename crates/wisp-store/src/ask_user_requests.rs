@@ -21,6 +21,20 @@ pub enum AskUserPoll {
 }
 
 impl Store {
+    /// Expire exactly one native bridge request. UUID ownership prevents an
+    /// old turn's cleanup from expiring questions from a replacement turn.
+    pub async fn expire_ask_user_request(&self, request_id: &str) -> Result<bool> {
+        if let Some(store) = self
+            .route_entity("ask_user_requests", "request_id", request_id)
+            .await?
+        {
+            return Box::pin(store.expire_ask_user_request(request_id)).await;
+        }
+        let updated = sqlx::query("UPDATE ask_user_requests SET status='expired' WHERE request_id=? AND status IN ('pending','answered')")
+            .bind(request_id).execute(&self.pool).await?;
+        Ok(updated.rows_affected() == 1)
+    }
+
     pub async fn insert_ask_user_request(
         &self,
         request_id: &str,
@@ -206,6 +220,33 @@ mod tests {
             store.poll_ask_user_answer("ask-1").await.unwrap(),
             AskUserPoll::Gone,
             "consumption deletes the row"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn exact_expiry_is_idempotent_and_covers_an_unconsumed_answer() {
+        let (store, path) = store_with_frame().await;
+        for id in ["pending", "answered", "replacement"] {
+            store.insert_ask_user_request(id, "f1", "{}").await.unwrap();
+        }
+        assert!(store
+            .answer_ask_user_request("answered", "yes")
+            .await
+            .unwrap());
+        for id in ["pending", "answered"] {
+            assert!(store.expire_ask_user_request(id).await.unwrap());
+            assert!(!store.expire_ask_user_request(id).await.unwrap());
+            assert_eq!(
+                store.poll_ask_user_answer(id).await.unwrap(),
+                AskUserPoll::Gone
+            );
+            assert!(!store.answer_ask_user_request(id, "late").await.unwrap());
+        }
+        assert!(!store.expire_ask_user_request("missing").await.unwrap());
+        assert_eq!(
+            store.poll_ask_user_answer("replacement").await.unwrap(),
+            AskUserPoll::Pending
         );
         let _ = std::fs::remove_file(&path);
     }

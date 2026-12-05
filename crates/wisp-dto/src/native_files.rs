@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA: &str = "wisp.native-files.v1";
+/// Native HTML pages are read whole, including their embedded image data.
+pub const HTML_PREVIEW_MAX_BYTES: u64 = 32 * 1024 * 1024;
 pub const COMMANDS: &[&str] = &[
     "native_conversation_panel_file_locations",
     "native_conversation_panel_file_directory",

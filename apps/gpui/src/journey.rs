@@ -11,6 +11,127 @@ use wisp_dto::{
 
 use crate::present::Tone;
 
+/// Browsing a day must read that day's range again: the month's bounded
+/// response may have omitted it. Output limits are independent for each day.
+#[derive(Default)]
+pub struct Browse {
+    pub day: Option<NaiveDate>,
+    pub marks: [usize; 32],
+    limits: std::collections::HashMap<NaiveDate, usize>,
+}
+
+impl Browse {
+    pub fn range<Tz: TimeZone>(&self, month: Month, zone: &Tz) -> (i64, i64) {
+        self.day
+            .map_or_else(|| month.range(zone), |day| day_range(day, zone))
+    }
+
+    pub fn mark_month<Tz: TimeZone>(&mut self, history: &ResearchJourney, month: Month, zone: &Tz) {
+        self.marks = [0; 32];
+        for entry in &history.entries {
+            let date = local(entry.occurred_at, zone);
+            if (date.year(), date.month()) == (month.year, month.month) {
+                self.marks[date.day() as usize] += 1;
+            }
+        }
+    }
+
+    pub fn limit(&self, day: NaiveDate) -> usize {
+        self.limits.get(&day).copied().unwrap_or(3)
+    }
+
+    pub fn more(&mut self, day: NaiveDate) {
+        self.limits.insert(day, self.limit(day).saturating_add(6));
+    }
+
+    /// Every non-output record stays visible; outputs alone are paged.
+    pub fn visible<'a, 'b>(&self, day: &'a Day<'b>) -> Vec<&'a (String, &'b ResearchJourneyEntry)> {
+        let mut outputs = 0;
+        day.entries
+            .iter()
+            .filter(|(_, entry)| {
+                if entry.kind != "artifact" {
+                    return true;
+                }
+                outputs += 1;
+                outputs <= self.limit(day.date)
+            })
+            .collect()
+    }
+}
+
+/// Only inert formats get small cards. Everything can still be opened by
+/// its existing source action; HTML is never loaded as a browser surface.
+pub fn has_preview(entry: &ResearchJourneyEntry) -> bool {
+    if entry.kind != "artifact" || entry.source_discarded {
+        return false;
+    }
+    entry.content_type.starts_with("image/")
+        || matches!(
+            std::path::Path::new(&entry.title)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str(),
+            "csv"
+                | "tsv"
+                | "tab"
+                | "md"
+                | "txt"
+                | "json"
+                | "py"
+                | "r"
+                | "rs"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "log"
+        )
+}
+
+/// Presentation of an ordinary record is separate from navigating away.
+pub fn record_stamp<Tz: TimeZone>(entry: &ResearchJourneyEntry, zone: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if entry.manual {
+        format!(
+            "{} · {}",
+            local(entry.occurred_at, zone).date_naive(),
+            tr("Manually recorded")
+        )
+    } else {
+        format!(
+            "{} · {}",
+            local_moment(entry.occurred_at, zone),
+            kind_label(&entry.kind)
+        )
+    }
+}
+
+pub fn added_later<Tz: TimeZone>(entry: &ResearchJourneyEntry, zone: &Tz) -> Option<String> {
+    (entry.manual
+        && local(entry.recorded_at, zone).date_naive()
+            != local(entry.occurred_at, zone).date_naive())
+    .then(|| {
+        crate::i18n::fill(
+            tr("Added on {}"),
+            &[&local(entry.recorded_at, zone).date_naive()],
+        )
+    })
+}
+
+/// A manual record belongs to a local date, not the moment it is saved.
+pub fn journal_date<Tz: TimeZone>(text: &str, zone: &Tz) -> Result<i64, &'static str> {
+    let date = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
+        .map_err(|_| tr("Enter a valid date as YYYY-MM-DD."))?;
+    zone.from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
+        .earliest()
+        .map(|at| at.timestamp())
+        .ok_or_else(|| tr("This date does not exist in this time zone."))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Month {
     pub year: i32,
@@ -713,6 +834,126 @@ mod tests {
             ..journey
         };
         assert!(summary(&cut, 3).ends_with("only the newest are shown"));
+    }
+
+    #[test]
+    fn calendar_focus_reads_one_local_day_and_keeps_month_activity_marks() {
+        let noon = 1_794_657_600;
+        let month = Month {
+            year: 2026,
+            month: 11,
+        };
+        let history = ResearchJourney {
+            entries: vec![
+                entry("finding", "today", noon),
+                entry("artifact", "early.csv", noon - 12 * 3_600 - 1_800),
+                entry("finding", "previous month", noon - 30 * 86_400),
+            ],
+            ..Default::default()
+        };
+        let mut browse = Browse::default();
+        browse.mark_month(&history, month, &zone(8));
+        assert_eq!(browse.marks[14], 2);
+        assert_eq!(browse.marks.iter().sum::<usize>(), 2);
+        assert_eq!(browse.range(month, &zone(8)), month.range(&zone(8)));
+        let selected = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+        browse.day = Some(selected); // No mark is not proof a day is empty.
+        let (from, until) = browse.range(month, &zone(8));
+        assert_eq!(local(from, &zone(8)).date_naive(), selected);
+        assert_eq!(
+            local(until, &zone(8)).date_naive(),
+            selected.succ_opt().unwrap()
+        );
+        assert_eq!(until - from, 86_400);
+        assert_eq!(browse.marks[14], 2);
+        browse.day = None;
+        assert_eq!(browse.range(month, &zone(8)), month.range(&zone(8)));
+        browse.mark_month(&ResearchJourney::default(), month.next(), &zone(8));
+        assert_eq!(browse.marks, [0; 32]);
+    }
+
+    #[test]
+    fn output_pages_keep_notes_and_other_days_and_search_finds_hidden_outputs() {
+        let noon = 1_794_657_600;
+        let mut entries: Vec<_> = (0..12)
+            .map(|n| entry("artifact", &format!("figure{n}.png"), noon))
+            .collect();
+        entries.insert(4, entry("finding", "a note between outputs", noon));
+        entries.push(entry("run", "done", noon));
+        entries.push(entry("artifact", "yesterday.csv", noon - 86_400));
+        let history = ResearchJourney {
+            entries,
+            ..Default::default()
+        };
+        let days = days(&history, "", &zone(0));
+        let mut browse = Browse::default();
+        let shown: Vec<_> = browse
+            .visible(&days[0])
+            .into_iter()
+            .map(|(_, e)| e.title.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "figure0.png",
+                "figure1.png",
+                "figure2.png",
+                "a note between outputs",
+                "done"
+            ]
+        );
+        browse.more(days[0].date);
+        assert_eq!(browse.visible(&days[0]).len(), 11);
+        assert_eq!(browse.limit(days[1].date), 3);
+        browse.more(days[0].date);
+        assert_eq!(browse.visible(&days[0]).len(), 14);
+        let matches = super::days(&history, "figure11", &zone(0));
+        assert_eq!(
+            Browse::default().visible(&matches[0])[0].1.title,
+            "figure11.png"
+        );
+    }
+
+    #[test]
+    fn manual_record_details_keep_the_occurrence_date_and_actual_added_date() {
+        let tokyo = zone(9);
+        let date = journal_date("2026-11-14", &tokyo).unwrap();
+        let mut note = entry("finding", "检查", date);
+        note.manual = true;
+        note.recorded_at = date + 2 * 86_400;
+        assert_eq!(
+            record_stamp(&note, &tokyo),
+            "2026-11-14 · Manually recorded"
+        );
+        assert_eq!(
+            added_later(&note, &tokyo).as_deref(),
+            Some("Added on 2026-11-16")
+        );
+        note.recorded_at = date + 3_600;
+        assert!(added_later(&note, &tokyo).is_none());
+        note.manual = false;
+        assert_eq!(record_stamp(&note, &tokyo), "2026-11-14 12:00 · Finding");
+        for bad in ["", "2026-02-29", "2026-13-01", "14/11/2026"] {
+            assert!(journal_date(bad, &tokyo).is_err(), "{bad}");
+        }
+        assert!(journal_date("2024-02-29", &tokyo).is_ok());
+    }
+
+    #[test]
+    fn small_previews_are_inert_and_never_read_discarded_sources() {
+        let mut output = entry("artifact", "result.CSV", 0);
+        assert!(has_preview(&output));
+        output.source_discarded = true;
+        assert!(!has_preview(&output));
+        output.source_discarded = false;
+        output.title = "app.html".into();
+        output.content_type = "text/html".into();
+        assert!(!has_preview(&output));
+        output.title = "figure.png".into();
+        output.content_type = "image/png".into();
+        assert!(has_preview(&output));
+        output.kind = "session".into();
+        assert!(!has_preview(&output));
     }
 
     #[test]

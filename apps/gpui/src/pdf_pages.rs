@@ -1,7 +1,7 @@
 //! A PDF's pages drawn as pictures for the Files preview, as the WebView
 //! shows them with pdf.js. The pages are drawn on the CPU by `hayro`, in
 //! pure Rust, so they look the same on macOS and Windows; the first few
-//! are drawn, and the rest are left to the system's application.
+//! are drawn at a time, with a native text layer for selection.
 use crate::i18n::{fill, tr};
 
 /// Maximum concurrent page images in one reader.
@@ -18,9 +18,10 @@ pub fn is_pdf(path: &str) -> bool {
 }
 
 /// The pages drawn, as PNG, and how many the document has.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Drawn {
     pub pages: Vec<Vec<u8>>,
+    pub text: Vec<crate::pdf_text::Page>,
     pub total: usize,
     pub first: usize,
 }
@@ -46,6 +47,8 @@ pub fn draw(
     let interpreter = hayro::hayro_interpret::InterpreterSettings::default();
     let render = hayro::RenderSettings::default();
     let mut drawn = Vec::new();
+    let mut text = Vec::new();
+    let text_cache = hayro::hayro_interpret::InterpreterCache::new();
     for page in pages.iter().skip(first).take(limit) {
         let (width, height) = page.render_dimensions();
         // An outsized page is drawn smaller, never larger than asked.
@@ -65,9 +68,11 @@ pub fn draw(
             .into_png()
             .map_err(|error| fill(tr("A page could not be drawn: {}"), &[&error]))?;
         drawn.push(png);
+        text.push(crate::pdf_text::extract(page, &text_cache, &interpreter));
     }
     Ok(Drawn {
         pages: drawn,
+        text,
         total,
         first,
     })

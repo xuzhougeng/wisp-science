@@ -11,12 +11,14 @@
 //! conversations. Its saved models come with their keys, which go from
 //! the keychain to the keychain under this desktop's names.
 //!
-//! Its lists come by group as well, each only while this desktop has none
+//! Its lists come by group as well, normally only while this desktop has none
 //! of its own and each item only as it is: its own MCP servers and its
 //! decision model, their secrets going from the keychain to the keychain;
 //! its workflows and the quick actions that start them; and its
 //! favorites. What this desktop cannot hold as the WebView has it stays
-//! behind, and the reply says why.
+//! behind, and the reply says why. Media profiles can also join an existing
+//! native library: source identities preserve earlier imports and deletions,
+//! and native selections are never replaced.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -28,9 +30,13 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use crate::desktop::SecretStore;
 use crate::mcp::{McpServer, McpTransport};
+use crate::media_generation::MediaImport;
 use crate::quick_actions::QuickAction;
 use crate::workflows::{AgentSettings, Workflow, WorkflowApproval, WorkflowTask};
 use crate::Server;
+use wisp_dto::media_generation::{
+    ImageGenerationOptions, MediaConfiguration, MediaKind, VideoGenerationOptions,
+};
 use wisp_dto::{DecisionModelSettings, DecisionPreset, DECISION_PRESETS};
 use wisp_store::LibraryRecord;
 
@@ -42,11 +48,43 @@ const SCRATCH: &str = "webview-import";
 const MODELS: &str = "model_profiles";
 /// The id of the WebView's everyday model.
 const ACTIVE_MODEL: &str = "active_model_id";
+const SELECTION_POPUP: &str = "desktop.ui.selection_popup";
+const APPEARANCE: &str = "appearance_prefs";
+const NATIVE_APPEARANCE: &[&str] = &[
+    "desktop.ui.appearance",
+    "desktop.ui.light_palette",
+    "desktop.ui.dark_palette",
+    "desktop.ui.text_size",
+    "desktop.ui.code_size",
+    "desktop.ui.text_font",
+    "desktop.ui.code_font",
+];
+const SEND_KEY: &str = "desktop.ui.send_key";
+const RESUME_PROJECT: &str = "desktop.ui.resume_project";
+const LANGUAGE: &str = "desktop.ui.language";
+const NATIVE_NOTIFICATIONS: &[&str] = &[
+    "desktop.ui.notifications",
+    "desktop.ui.notification_sound",
+    "desktop.ui.notification_tone",
+];
+const LEGACY_NOTIFICATIONS: &[&str] = &[
+    "notifications_enabled",
+    "notification_sound_enabled",
+    "notification_sound",
+];
+const IMAGE_MODEL: &str = "image_generation_model_id";
+const VIDEO_MODEL: &str = "video_generation_model_id";
 
 /// The WebView's settings that mean the same here, in the groups they
 /// are offered by: a group's name and its keys. The decision model, whose
 /// keys are kept under other names, comes as one of [`LIST_GROUPS`].
 pub const SETTING_GROUPS: &[(&str, &[&str])] = &[
+    ("appearance", NATIVE_APPEARANCE),
+    ("send_key", &[SEND_KEY]),
+    ("selection_popup", &[SELECTION_POPUP]),
+    ("notifications", NATIVE_NOTIFICATIONS),
+    ("resume_project", &[RESUME_PROJECT]),
+    ("language", &[LANGUAGE]),
     ("network", &["network_settings", "proxy_url"]),
     ("skills", &["disabled_skills", "skill_tags"]),
     ("connectors", &["disabled_connectors"]),
@@ -57,7 +95,14 @@ pub const SETTING_GROUPS: &[(&str, &[&str])] = &[
     ("browser", &["browser_url_filters"]),
     ("review", &["auto_review_default_enabled"]),
     ("failure_analysis", &["auto_failure_analysis"]),
-    ("compaction", &["auto_compact", "auto_compact_percent"]),
+    (
+        "compaction",
+        &[
+            "auto_compact",
+            "auto_compact_percent",
+            "semantic_compact_idle_hours",
+        ],
+    ),
     ("continuing", &["auto_continue", "auto_continue_limit"]),
     ("memory", &["memory_enabled"]),
     ("follow_ups", &["follow_up_questions"]),
@@ -68,11 +113,12 @@ pub const SETTING_GROUPS: &[(&str, &[&str])] = &[
 
 /// The WebView's lists that come by what they hold, in the order they are
 /// offered: its own MCP servers, the decision model, its workflows, its
-/// quick actions and its favorites. Each comes only while this desktop
-/// has none of its own.
+/// quick actions and its favorites. Media profiles merge by source identity;
+/// other lists come only while this desktop has none of its own.
 pub const LIST_GROUPS: &[&str] = &[
     "mcp_servers",
     "decision_model",
+    "media_generation",
     "workflows",
     "quick_actions",
     "favorites",
@@ -86,14 +132,9 @@ const WEBVIEW_WORKFLOWS: &str = "workflow_templates";
 const WEBVIEW_ACTIONS: &str = "quick_actions";
 const WEBVIEW_EXPERTS: &str = "specialists";
 /// The WebView's own workflows and quick action, made by its code and
-/// not the user's; this desktop has its own.
-const BUILT_IN_WORKFLOWS: &[&str] = &[
-    "literature_evidence_review",
-    "roundtable",
-    "data_driven_research_design",
-    "develop_computational_method",
-];
-const BUILT_IN_ACTION: &str = "literature_research";
+/// not the user's; compiled workflows now come from the shared native catalog.
+const BUILT_IN_WORKFLOWS: &[&str] = &wisp_core::builtin_workflows::IDS;
+const BUILT_IN_ACTION: &str = wisp_dto::native_quick_actions::LITERATURE_ACTION_ID;
 /// The WebView's favorites, beside its database.
 const LIBRARY: &str = "library.sqlite";
 
@@ -106,18 +147,16 @@ pub enum WebViewHold {
     /// A program the WebView starts in a folder of its own; servers here
     /// start where the app does.
     OwnFolder,
-    /// A server the WebView signs in to with OAuth, which is not done here.
-    OAuth,
     /// One of its tasks runs an activity on a host instead of an agent.
     Activity,
     /// One of its tasks is bound to skills.
     Skills,
     /// A task's named model was not available to this import.
     NamedModel,
-    /// One of its tasks is done by an ACP or other outside agent.
+    /// One of its tasks uses an unsupported executor.
     Executor,
-    /// One of its tasks is limited in tool calls or cost.
-    Budget,
+    /// A task's ACP agent was not available to this import.
+    AcpAgent(String),
     /// One of its tasks may do what agents here are not given: this.
     Capability(String),
     /// One of its tasks is done as an expert that is not here: its id.
@@ -225,6 +264,42 @@ fn webview_key(id: &str) -> String {
     format!("model_key:{id}")
 }
 
+/// The old desktop's media classification, shared by both import pickers.
+/// Role flags indicate capability here; only the separate assignment settings
+/// can select a profile. Model recognition is always exact, never by prefix.
+fn media_profile_matches(entry: &Value, kind: MediaKind) -> bool {
+    let model = entry
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let provider = entry
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let flag = |name| entry.get(name).and_then(Value::as_bool) == Some(true);
+    match kind {
+        MediaKind::Image => {
+            flag("image_generation_capable")
+                || flag("use_for_image_generation")
+                || wisp_dto::is_gemini_provider(provider)
+                || wisp_dto::is_image_generation_model(model)
+        }
+        MediaKind::Video => {
+            flag("use_for_video_generation") || wisp_dto::is_video_generation_model(model)
+        }
+    }
+}
+
+fn media_profile_label(entry: &Value) -> String {
+    ["label", "model", "id"]
+        .into_iter()
+        .filter_map(|field| entry.get(field).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// The WebView's saved models, each entry read on its own so one it
 /// cannot read does not hide the rest, and its everyday model's id.
 async fn webview_profiles(pool: &SqlitePool) -> Result<(Vec<WebViewProfile>, String)> {
@@ -237,11 +312,24 @@ async fn webview_profiles(pool: &SqlitePool) -> Result<(Vec<WebViewProfile>, Str
             .fetch_optional(pool)
             .await
     };
+    let assigned = [
+        read(IMAGE_MODEL).await?.unwrap_or_default(),
+        read(VIDEO_MODEL).await?.unwrap_or_default(),
+    ];
     let profiles = read(MODELS)
         .await?
         .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(&raw).ok())
         .unwrap_or_default()
         .into_iter()
+        .filter(|entry| {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+            !assigned
+                .iter()
+                .any(|assigned| !assigned.is_empty() && assigned == id)
+                && !MediaKind::ALL
+                    .into_iter()
+                    .any(|kind| media_profile_matches(entry, kind))
+        })
         .filter_map(|entry| serde_json::from_value::<WebViewProfile>(entry).ok())
         .filter(|profile| !profile.id.trim().is_empty() && !profile.model.trim().is_empty())
         .collect();
@@ -407,11 +495,18 @@ async fn setting_values(pool: &SqlitePool) -> Result<HashMap<String, String>> {
         WEBVIEW_DECISION,
         WEBVIEW_WORKFLOWS,
         WEBVIEW_ACTIONS,
+        MODELS,
+        IMAGE_MODEL,
+        VIDEO_MODEL,
+        APPEARANCE,
+        "resume_last_session",
+        "locale",
     ];
     for key in SETTING_GROUPS
         .iter()
         .flat_map(|(_, keys)| keys.iter())
         .chain(lists.iter())
+        .chain(LEGACY_NOTIFICATIONS.iter())
     {
         let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key=?")
             .bind(key)
@@ -421,7 +516,163 @@ async fn setting_values(pool: &SqlitePool) -> Result<HashMap<String, String>> {
             values.insert((*key).to_owned(), value);
         }
     }
+    // Convert only explicit legacy values. Native-prefixed keys in the source
+    // database are not a substitute for its actual appearance preferences.
+    let appearance = native_appearance(values.get(APPEARANCE).map(String::as_str));
+    for key in NATIVE_APPEARANCE
+        .iter()
+        .copied()
+        .chain([SEND_KEY, SELECTION_POPUP])
+    {
+        values.remove(key);
+    }
+    values.extend(
+        appearance
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value)),
+    );
+    let notifications = native_notifications(&values);
+    for key in NATIVE_NOTIFICATIONS {
+        values.remove(*key);
+    }
+    values.extend(
+        notifications
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value)),
+    );
+    values.remove(LANGUAGE);
+    if let Some(value) = native_language(values.get("locale").map(String::as_str)) {
+        values.insert(LANGUAGE.into(), value.into());
+    }
+    values.remove(RESUME_PROJECT);
+    if let Some(value) = values
+        .get("resume_last_session")
+        .and_then(|v| v.trim().parse::<bool>().ok())
+    {
+        values.insert(RESUME_PROJECT.into(), value.to_string());
+    }
+    // Read only snapshots referenced by the templates being offered. Draft
+    // conversion sources and unrelated settings stay in the old database.
+    let template_ids: Vec<String> = entries(values.get(WEBVIEW_WORKFLOWS))
+        .into_iter()
+        .filter_map(|entry| {
+            entry
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    for id in template_ids {
+        let key = format!("workflow_source:{id}");
+        let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key=?")
+            .bind(&key)
+            .fetch_optional(pool)
+            .await?;
+        if let Some(value) = value {
+            values.insert(key, value);
+        }
+    }
     Ok(values)
+}
+
+/// Only explicit supported legacy choices are imported. Missing/invalid values
+/// do not turn an OS-derived language into a newly saved native preference.
+fn native_language(value: Option<&str>) -> Option<&'static str> {
+    match value.map(str::trim) {
+        Some("en") => Some("en"),
+        Some("zh" | "zh-CN" | "zh-TW") => Some("zh"),
+        _ => None,
+    }
+}
+
+fn native_notifications(values: &HashMap<String, String>) -> Vec<(&'static str, String)> {
+    let mut mapped = Vec::new();
+    for index in 0..2 {
+        if let Some(value) = values
+            .get(LEGACY_NOTIFICATIONS[index])
+            .and_then(|v| v.trim().parse::<bool>().ok())
+        {
+            mapped.push((NATIVE_NOTIFICATIONS[index], value.to_string()));
+        }
+    }
+    if let Some(value) = values
+        .get(LEGACY_NOTIFICATIONS[2])
+        .and_then(|v| wisp_dto::notification_sounds::imported(v))
+    {
+        mapped.push((NATIVE_NOTIFICATIONS[2], value.to_owned()));
+    }
+    mapped
+}
+
+fn native_appearance(appearance: Option<&str>) -> Vec<(&'static str, String)> {
+    use wisp_dto::native_appearance::{FontSize, DARK_PALETTES, LIGHT_PALETTES};
+    let Some(Value::Object(appearance)) = appearance.and_then(|raw| serde_json::from_str(raw).ok())
+    else {
+        return Vec::new();
+    };
+    let mut mapped = Vec::new();
+    for (source, target, choices) in [
+        (
+            "theme",
+            NATIVE_APPEARANCE[0],
+            &["system", "light", "dark"][..],
+        ),
+        ("light_palette", NATIVE_APPEARANCE[1], LIGHT_PALETTES),
+        ("dark_palette", NATIVE_APPEARANCE[2], DARK_PALETTES),
+    ] {
+        if let Some(value) = appearance
+            .get(source)
+            .and_then(Value::as_str)
+            .and_then(|value| {
+                choices
+                    .iter()
+                    .find(|choice| choice.eq_ignore_ascii_case(value.trim()))
+            })
+        {
+            mapped.push((target, (*value).to_owned()));
+        }
+    }
+    for (source, target) in [
+        ("ui_font_size", NATIVE_APPEARANCE[3]),
+        ("code_font_size", NATIVE_APPEARANCE[4]),
+    ] {
+        if let Some(size) = appearance
+            .get(source)
+            .and_then(Value::as_u64)
+            .filter(|n| *n <= 30)
+            .and_then(|n| FontSize::pixels(n as f32))
+        {
+            mapped.push((target, size.saved()));
+        }
+    }
+    for (source, target) in [
+        ("ui_font_family", NATIVE_APPEARANCE[5]),
+        ("code_font_family", NATIVE_APPEARANCE[6]),
+    ] {
+        if let Some(font) = appearance
+            .get(source)
+            .and_then(Value::as_str)
+            .filter(|font| font.chars().count() <= 100 && !font.chars().any(char::is_control))
+        {
+            mapped.push((target, font.trim().to_owned()));
+        }
+    }
+    if let Some(enabled) = appearance
+        .get("send_with_modifier")
+        .and_then(Value::as_bool)
+    {
+        mapped.push((
+            SEND_KEY,
+            if enabled { "modifier_enter" } else { "enter" }.into(),
+        ));
+    }
+    if let Some(enabled) = appearance
+        .get("selection_popup_enabled")
+        .and_then(Value::as_bool)
+    {
+        mapped.push((SELECTION_POPUP, enabled.to_string()));
+    }
+    mapped
 }
 
 /// The groups that can come: the WebView has made one of their settings
@@ -621,6 +872,7 @@ struct PlannedServer {
     server: McpServer,
     values: BTreeMap<String, String>,
     missing: Vec<String>,
+    oauth_credential: Option<wisp_mcp::oauth::Credential>,
 }
 
 /// One of the WebView's servers as this desktop keeps it, or why it
@@ -636,27 +888,36 @@ fn plan_server(
     if id.is_empty() {
         return Err(WebViewHold::Unreadable);
     }
-    let (transport, slots, program) = match entry.transport {
-        WebViewTransport::Stdio { cwd: Some(cwd), .. } if !cwd.trim().is_empty() => {
-            return Err(WebViewHold::OwnFolder)
-        }
+    let (transport, slots, program, oauth) = match entry.transport {
         WebViewTransport::Stdio {
-            command, args, env, ..
-        } => (McpTransport::Stdio { command, args }, env, true),
+            command,
+            args,
+            env,
+            cwd,
+        } => (
+            McpTransport::Stdio {
+                command,
+                args,
+                cwd: cwd.filter(|path| !path.trim().is_empty()),
+            },
+            env,
+            true,
+            false,
+        ),
         WebViewTransport::Http { url, headers, auth } => {
-            match auth.as_deref().map(str::trim).unwrap_or_default() {
-                "" | "none" => {}
-                "oauth" => return Err(WebViewHold::OAuth),
+            let oauth = match auth.as_deref().map(str::trim).unwrap_or_default() {
+                "" | "none" => false,
+                "oauth" => true,
                 _ => return Err(WebViewHold::Unreadable),
-            }
-            (McpTransport::Http { url }, headers, false)
+            };
+            (McpTransport::Http { url }, headers, false, oauth)
         }
     };
     let what = if program { "variable" } else { "header" };
     let mut names = BTreeSet::new();
     for slot in &slots {
         let name = slot.name.trim();
-        if name.is_empty() {
+        if name.is_empty() || (oauth && name.eq_ignore_ascii_case("authorization")) {
             continue;
         }
         let valid = if program {
@@ -708,7 +969,19 @@ fn plan_server(
     } else {
         (Vec::new(), names)
     };
+    let oauth_credential = if let McpTransport::Http { url } = &transport {
+        oauth
+            .then(|| secrets.get(&format!("mcp_oauth:{id}")))
+            .flatten()
+            .and_then(|raw| wisp_mcp::oauth::Credential::from_legacy(&raw, url).ok())
+    } else {
+        None
+    };
+    if oauth && oauth_credential.is_none() {
+        missing.push("OAuth sign-in".into());
+    }
     let server = McpServer {
+        oauth,
         id,
         name: entry.name.trim().to_owned(),
         enabled: entry.enabled,
@@ -724,6 +997,7 @@ fn plan_server(
         server,
         values,
         missing,
+        oauth_credential,
     })
 }
 
@@ -825,9 +1099,9 @@ fn plan_decision(
 struct WebViewTemplate {
     id: String,
     name: String,
-    /// Shown in the WebView's library only; workflows here have none.
-    #[serde(default, rename = "description")]
-    _description: serde::de::IgnoredAny,
+    /// Library metadata, kept independently of the execution proposal.
+    #[serde(default)]
+    description: String,
     proposal: WebViewProposal,
     #[serde(default)]
     builtin: bool,
@@ -896,20 +1170,61 @@ struct WebViewBudget {
 }
 
 /// A WebView template as a workflow of this desktop that does what it
-/// does, or why there is none: every task an agent, with only what agents
-/// here are given, as an expert that is in `experts`. Tasks are put in an
+/// does, or why there is none: agents with supported grants, or local method
+/// searches with their frozen-spec input binding. Tasks are put in an
 /// order in which each needs only tasks before it, the template's order
 /// kept where it can be, and titled from their ids.
 fn workflow_of(
     template: WebViewTemplate,
     experts: &HashSet<String>,
     profiles: &HashSet<String>,
+    acp_agents: &HashSet<String>,
 ) -> std::result::Result<Workflow, WebViewHold> {
     let proposal = template.proposal;
     let tasks = &proposal.tasks;
     for task in tasks {
-        if task.task_kind != wisp_core::WorkflowTaskKind::Agent || task.run_activity.is_some() {
-            return Err(WebViewHold::Activity);
+        match (task.task_kind, &task.run_activity) {
+            (wisp_core::WorkflowTaskKind::Agent, None) => {}
+            (wisp_core::WorkflowTaskKind::RunActivity, Some(raw)) => {
+                let activity: wisp_dto::RunActivityProposal =
+                    serde_json::from_value(raw.clone()).map_err(|_| WebViewHold::Activity)?;
+                if activity.activity != "method_search"
+                    || activity.context_id != "local"
+                    || activity.spec_output_pointer != "method_search_spec_artifact_version_id"
+                    || raw.as_object().is_none_or(|fields| {
+                        fields.keys().any(|key| {
+                            ![
+                                "activity",
+                                "context_id",
+                                "input_task_id",
+                                "spec_output_pointer",
+                                "max_candidates",
+                                "max_wall_seconds",
+                                "max_evaluator_seconds",
+                                "max_cost_microunits",
+                            ]
+                            .contains(&key.as_str())
+                        })
+                    })
+                {
+                    return Err(WebViewHold::Activity);
+                }
+                if !task.capabilities.is_empty()
+                    || task.specialist_id.is_some()
+                    || task.output_schema.is_some()
+                    || task.isolated
+                    || task.model_id.is_some()
+                    || task.model_tier.is_some()
+                    || task.executor.is_some()
+                    || task.budget.is_some()
+                    || task.timeout_secs.is_some()
+                {
+                    return Err(WebViewHold::Refused(
+                        "A method search also selects agent settings".into(),
+                    ));
+                }
+            }
+            _ => return Err(WebViewHold::Activity),
         }
         if !task.skill_ids.is_empty() {
             return Err(WebViewHold::Skills);
@@ -929,15 +1244,24 @@ fn workflow_of(
                         .profile_id
                         .as_deref()
                         .is_none_or(|profile| profile.trim().is_empty()) => {}
-            Some(executor) if matches!(executor.kind.as_str(), "acp" | "external") => {
-                return Err(WebViewHold::Executor)
+            Some(executor) if executor.kind == "acp" => {
+                let id = executor.profile_id.as_deref().unwrap_or_default().trim();
+                if id.is_empty() || !acp_agents.contains(id) {
+                    return Err(WebViewHold::AcpAgent(id.into()));
+                }
+                if task.model_tier.is_some()
+                    || task
+                        .model_id
+                        .as_deref()
+                        .is_some_and(|id| !id.trim().is_empty())
+                {
+                    return Err(WebViewHold::Refused(
+                        "An ACP task also selects a native model".into(),
+                    ));
+                }
             }
+            Some(executor) if executor.kind == "external" => return Err(WebViewHold::Executor),
             Some(_) => return Err(WebViewHold::Unreadable),
-        }
-        if task.budget.as_ref().is_some_and(|budget| {
-            budget.max_tool_calls.is_some() || budget.max_cost_microunits.is_some()
-        }) {
-            return Err(WebViewHold::Budget);
         }
         if let Some(capability) = task
             .capabilities
@@ -983,7 +1307,24 @@ fn workflow_of(
         .iter()
         .map(|&index| {
             let task = &tasks[index];
-            WorkflowTask {
+            let method_search = task
+                .run_activity
+                .as_ref()
+                .map(|raw| {
+                    let activity: wisp_dto::RunActivityProposal =
+                        serde_json::from_value(raw.clone()).map_err(|_| WebViewHold::Activity)?;
+                    Ok(wisp_dto::WorkflowMethodSearch {
+                        input_task: place(&activity.input_task_id).ok_or(WebViewHold::Activity)?,
+                        max_candidates: activity.max_candidates,
+                        max_wall_seconds: activity.max_wall_seconds,
+                        max_evaluator_seconds: activity.max_evaluator_seconds,
+                        max_cost_microunits: activity.max_cost_microunits,
+                    })
+                })
+                .transpose()?;
+            Ok(WorkflowTask {
+                id: task.id.clone(),
+                method_search,
                 title: crate::workflows::task_title(&task.id),
                 instructions: task.instruction.clone(),
                 after: task.depends_on.iter().filter_map(|id| place(id)).collect(),
@@ -1012,14 +1353,28 @@ fn workflow_of(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
+                    acp_agent_id: task
+                        .executor
+                        .as_ref()
+                        .filter(|executor| executor.kind == "acp")
+                        .and_then(|executor| executor.profile_id.as_deref())
+                        .map(|id| id.trim().to_owned()),
                     output_schema: task.output_schema.clone(),
                     isolated: task.isolated,
                     max_tokens: task.budget.as_ref().and_then(|budget| budget.max_tokens),
+                    max_tool_calls: task
+                        .budget
+                        .as_ref()
+                        .and_then(|budget| budget.max_tool_calls),
+                    max_cost_microunits: task
+                        .budget
+                        .as_ref()
+                        .and_then(|budget| budget.max_cost_microunits),
                     timeout_secs: task.timeout_secs,
                 },
-            }
+            })
         })
-        .collect();
+        .collect::<std::result::Result<Vec<_>, WebViewHold>>()?;
     let id = template.id.trim().to_owned();
     if id.is_empty() {
         return Err(WebViewHold::Unreadable);
@@ -1027,21 +1382,33 @@ fn workflow_of(
     crate::workflows::checked(&Workflow {
         id,
         name: template.name,
+        description: template.description,
         goal: proposal.goal,
         tasks: converted,
         context: proposal.context,
         approval: proposal.approval_policy,
+        conversion: None,
     })
     .map_err(|error| WebViewHold::Refused(error.to_string()))
+}
+
+/// The same validated graph conversion for compiled shared templates and imported
+/// records. This is data conversion only; no browser runtime participates.
+pub(crate) fn workflow_from_contract(template: wisp_dto::WorkflowTemplate) -> Result<Workflow> {
+    let template = serde_json::from_value(serde_json::to_value(template)?)?;
+    workflow_of(template, &HashSet::new(), &HashSet::new(), &HashSet::new())
+        .map_err(|reason| anyhow::anyhow!("Unsupported compiled workflow: {reason:?}"))
 }
 
 /// The WebView's own workflows that come after the workflows `here`, in
 /// its order; its built-in ones are its own and are left out.
 fn plan_workflows(
     raw: Option<&String>,
+    values: &HashMap<String, String>,
     here: &[Workflow],
     experts: &HashSet<String>,
     profiles: &HashSet<String>,
+    acp_agents: &HashSet<String>,
 ) -> Planned<Workflow> {
     let mut plan = Planned::new("workflows");
     let ids: HashSet<&str> = here.iter().map(|workflow| workflow.id.as_str()).collect();
@@ -1049,7 +1416,11 @@ fn plan_workflows(
         .iter()
         .map(|workflow| workflow.name.to_lowercase())
         .collect();
-    let mut room = crate::workflows::LIMIT.saturating_sub(here.len());
+    let mut room = crate::workflows::LIMIT.saturating_sub(
+        here.iter()
+            .filter(|workflow| !workflow.is_builtin())
+            .count(),
+    );
     for entry in entries(raw) {
         let name = entry_name(&entry);
         let Ok(template) = serde_json::from_value::<WebViewTemplate>(entry) else {
@@ -1059,13 +1430,44 @@ fn plan_workflows(
         if template.builtin || BUILT_IN_WORKFLOWS.contains(&template.id.trim()) {
             continue;
         }
-        let workflow = match workflow_of(template, experts, profiles) {
+        let mut workflow = match workflow_of(template, experts, profiles, acp_agents) {
             Ok(workflow) => workflow,
             Err(why) => {
                 plan.hold(name, why);
                 continue;
             }
         };
+        if let Some(raw) = values.get(&format!("workflow_source:{}", workflow.id)) {
+            let restored = (|| -> Result<Workflow> {
+                let source: wisp_core::workflow_conversion::WorkflowSource =
+                    serde_json::from_str(raw)?;
+                source.verify()?;
+                workflow.conversion = Some(wisp_dto::WorkflowConversionProvenance {
+                    planner_profile_id: None,
+                    planner_provider: String::new(),
+                    planner_model: String::new(),
+                    rationale: String::new(),
+                    source_skills: source
+                        .skill_name
+                        .split(',')
+                        .map(|name| name.trim().to_owned())
+                        .collect(),
+                    source_sha256: source.sha256,
+                    files: source.files,
+                });
+                crate::workflows::checked(&workflow)
+            })();
+            match restored {
+                Ok(restored) => workflow = restored,
+                Err(error) => {
+                    plan.hold(
+                        name,
+                        WebViewHold::Refused(format!("Workflow conversion source: {error}")),
+                    );
+                    continue;
+                }
+            }
+        }
         if ids.contains(workflow.id.as_str()) || !names.insert(workflow.name.to_lowercase()) {
             plan.hold(workflow.name, WebViewHold::NameTaken);
         } else if room == 0 {
@@ -1084,11 +1486,10 @@ fn plan_workflows(
 struct WebViewAction {
     id: String,
     name: String,
-    /// Shown in the WebView only, as is its icon.
-    #[serde(default, rename = "description")]
-    _description: serde::de::IgnoredAny,
-    #[serde(default, rename = "icon")]
-    _icon: serde::de::IgnoredAny,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    icon: String,
     /// What it runs on: the passage selected, the only kind there is.
     context: String,
     workflow_template_id: String,
@@ -1116,7 +1517,9 @@ fn plan_actions(
     for entry in entries(raw) {
         let name = entry_name(&entry);
         match serde_json::from_value::<WebViewAction>(entry) {
-            Ok(action) if action.context == "selection" => read.push(action),
+            Ok(action) if action.context == "selection" || action.id == BUILT_IN_ACTION => {
+                read.push(action)
+            }
             _ => plan.hold(name, WebViewHold::Unreadable),
         }
     }
@@ -1125,24 +1528,36 @@ fn plan_actions(
             .cmp(&right.sort_order)
             .then_with(|| left.name.cmp(&right.name))
     });
-    let ids: HashSet<&str> = here.iter().map(|action| action.id.as_str()).collect();
+    let mut ids: HashSet<String> = here
+        .iter()
+        .filter(|action| !action.is_builtin())
+        .map(|action| action.id.clone())
+        .collect();
     let mut names: HashSet<String> = here
         .iter()
+        .filter(|action| !action.is_builtin())
         .map(|action| action.name.trim().to_lowercase())
         .collect();
-    let mut room = crate::quick_actions::LIMIT.saturating_sub(here.len());
-    for action in read {
-        if action.builtin || action.id == BUILT_IN_ACTION {
+    let mut room = crate::quick_actions::LIMIT
+        .saturating_sub(here.iter().filter(|action| !action.is_builtin()).count());
+    for mut action in read {
+        let builtin = action.id == BUILT_IN_ACTION;
+        if action.builtin && !builtin {
             continue;
+        }
+        if builtin {
+            let canonical = crate::quick_actions::builtin_literature();
+            action.workflow_template_id = canonical.workflow;
+            action.description = canonical.description;
+            action.icon = canonical.icon;
         }
         let name = action.name.trim().to_owned();
         let id = action.id.trim();
         let workflow = action.workflow_template_id.trim();
         let limit = crate::quick_actions::NAME_LIMIT;
-        let why = if !action.enabled {
-            Some(WebViewHold::Off)
-        } else if BUILT_IN_WORKFLOWS.contains(&workflow) {
-            Some(WebViewHold::BuiltInWorkflow)
+        let metadata = crate::quick_actions::metadata(&action.description, &action.icon);
+        let why = if let Err(error) = &metadata {
+            Some(WebViewHold::Refused(error.to_string()))
         } else if !workflows.contains(workflow) {
             Some(WebViewHold::NoWorkflow)
         } else if name.is_empty() || id.is_empty() {
@@ -1153,7 +1568,7 @@ fn plan_actions(
             )))
         } else if ids.contains(id) || !names.insert(name.to_lowercase()) {
             Some(WebViewHold::NameTaken)
-        } else if room == 0 {
+        } else if !builtin && room == 0 {
             Some(WebViewHold::Full)
         } else {
             None
@@ -1161,7 +1576,10 @@ fn plan_actions(
         match why {
             Some(why) => plan.hold(name, why),
             None => {
-                room -= 1;
+                if !builtin {
+                    room -= 1;
+                }
+                ids.insert(id.to_owned());
                 plan.items.push((
                     name.clone(),
                     QuickAction {
@@ -1169,6 +1587,9 @@ fn plan_actions(
                         name,
                         prompt: String::new(),
                         workflow: workflow.to_owned(),
+                        description: metadata.as_ref().unwrap().0.clone(),
+                        icon: metadata.as_ref().unwrap().1.clone(),
+                        enabled: action.enabled,
                     },
                 ));
             }
@@ -1222,6 +1643,167 @@ fn webview_experts(values: &HashMap<String, String>) -> impl Iterator<Item = Str
 }
 
 impl Server {
+    /// Keep the whole supported media library, separate from chat models.
+    /// Assigned entries come first so an unassigned entry cannot initialize
+    /// a kind before its actual assignment has been considered.
+    async fn webview_media_plan(
+        &self,
+        values: &HashMap<String, String>,
+    ) -> Result<Planned<MediaImport>> {
+        let mut plan = Planned::new("media_generation");
+        let profiles: Vec<Value> = match values.get(MODELS).map(|raw| serde_json::from_str(raw)) {
+            Some(Ok(profiles)) => profiles,
+            Some(Err(_)) => {
+                plan.hold(String::new(), WebViewHold::Unreadable);
+                return Ok(plan);
+            }
+            None => Vec::new(),
+        };
+        let imported = self.imported_media_profiles().await?;
+        for (kind, setting) in [
+            (MediaKind::Image, IMAGE_MODEL),
+            (MediaKind::Video, VIDEO_MODEL),
+        ] {
+            let assigned = values
+                .get(setting)
+                .filter(|id| !id.trim().is_empty())
+                .map(String::as_str);
+            let id_of = |entry: &Value| {
+                entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            if let Some(id) = assigned {
+                if !profiles.iter().any(|entry| id_of(entry) == id)
+                    && !imported
+                        .iter()
+                        .any(|(saved_kind, saved_id)| *saved_kind == kind && saved_id == id)
+                {
+                    plan.hold(id.to_owned(), WebViewHold::Unreadable);
+                }
+            }
+            let mut matching: Vec<_> = profiles
+                .iter()
+                .filter(|entry| {
+                    assigned.is_some_and(|id| id_of(entry) == id)
+                        || media_profile_matches(entry, kind)
+                })
+                .collect();
+            matching.sort_by_key(|entry| Some(id_of(entry).as_str()) != assigned);
+            let mut seen = HashSet::new();
+            for source in matching {
+                let id = id_of(source);
+                if id.trim().is_empty() || id.chars().any(char::is_control) {
+                    plan.hold(media_profile_label(source), WebViewHold::Unreadable);
+                    continue;
+                }
+                if !seen.insert(id.clone()) || imported.contains(&(kind, id.clone())) {
+                    continue;
+                }
+                if profiles.iter().filter(|entry| id_of(entry) == id).count() != 1 {
+                    plan.hold(media_profile_label(source), WebViewHold::Unreadable);
+                    continue;
+                }
+                let mut entry = source.clone();
+                // Older persisted profiles used null for an inherited route;
+                // the cross-client DTO uses an empty string for the same value.
+                if entry.get("proxy_url").is_some_and(Value::is_null) {
+                    entry["proxy_url"] = Value::String(String::new());
+                }
+                let Ok(profile) = serde_json::from_value::<wisp_dto::ModelProfile>(entry) else {
+                    plan.hold(media_profile_label(source), WebViewHold::Unreadable);
+                    continue;
+                };
+                let name = profile.display_label();
+                let provider = if wisp_dto::is_gemini_provider(&profile.provider)
+                    && kind == MediaKind::Image
+                {
+                    "gemini"
+                } else if matches!(
+                    profile.provider.trim(),
+                    "openai"
+                        | "openai_compatible"
+                        | "openai_responses"
+                        | "openai-responses"
+                        | "responses"
+                ) {
+                    "openai"
+                } else {
+                    plan.hold(
+                        name,
+                        WebViewHold::Refused("Unsupported media generation protocol".into()),
+                    );
+                    continue;
+                };
+                let base = profile.api_url.trim().trim_end_matches('/');
+                let suffix = profile.endpoint_suffix.trim().trim_matches('/');
+                let defaults = VideoGenerationOptions::default();
+                let config = MediaConfiguration {
+                    enabled: true,
+                    api_url: if suffix.is_empty() {
+                        base.into()
+                    } else {
+                        format!("{base}/{suffix}")
+                    },
+                    model: profile.model,
+                    proxy: profile.proxy_url,
+                    image: ImageGenerationOptions {
+                        provider: provider.into(),
+                        user_agent: profile.user_agent.clone(),
+                        send_user_agent: profile.send_user_agent,
+                        send_session_id: profile.send_session_id,
+                        session_header_name: profile.session_header_name.clone(),
+                        size: profile.image_size,
+                        quality: profile.image_quality,
+                        aspect_ratio: profile.image_aspect_ratio,
+                        resolution: profile.image_resolution,
+                    },
+                    video: VideoGenerationOptions {
+                        user_agent: profile.user_agent,
+                        send_user_agent: profile.send_user_agent,
+                        send_session_id: profile.send_session_id,
+                        session_header_name: profile.session_header_name,
+                        duration_secs: profile
+                            .video_duration_secs
+                            .unwrap_or(defaults.duration_secs),
+                        aspect_ratio: profile.video_aspect_ratio.unwrap_or(defaults.aspect_ratio),
+                        resolution: profile.video_resolution.unwrap_or(defaults.resolution),
+                    },
+                };
+                let config = match crate::media_generation::checked(kind, config) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        plan.hold(name, WebViewHold::Refused(error.to_string()));
+                        continue;
+                    }
+                };
+                let key = self
+                    .0
+                    .secrets
+                    .get(&webview_key(&id))
+                    .map(|key| key.trim().to_owned())
+                    .filter(|key| !key.is_empty() && !key.chars().any(char::is_control));
+                if key.is_none() {
+                    plan.without_secret.push(name.clone());
+                }
+                plan.items.push((
+                    name.clone(),
+                    MediaImport {
+                        kind,
+                        assigned: Some(id.as_str()) == assigned,
+                        source_id: id,
+                        label: name,
+                        config,
+                        api_key: key,
+                    },
+                ));
+            }
+        }
+        Ok(plan)
+    }
+
     /// The ids of the experts here, the built-in one among them.
     async fn expert_ids(&self) -> HashSet<String> {
         crate::experts::list(&self.0.store)
@@ -1249,7 +1831,8 @@ impl Server {
     }
 
     /// The WebView's lists that can come now, with what of each would
-    /// come: each only while this desktop has none of it. `settings` are
+    /// come: media profiles merge by identity; other lists require no native
+    /// entries. `settings` are
     /// the groups of settings that can come, as experts a workflow needs
     /// may come with theirs; the library is its favorites.
     async fn webview_lists(
@@ -1277,6 +1860,10 @@ impl Server {
                 groups.push(plan.shown());
             }
         }
+        let media = self.webview_media_plan(values).await?;
+        if !media.is_empty() {
+            groups.push(media.shown());
+        }
         let here = crate::workflows::list(store).await;
         let mut workflows: HashSet<String> =
             here.iter().map(|workflow| workflow.id.clone()).collect();
@@ -1285,7 +1872,26 @@ impl Server {
             if settings.iter().any(|group| group == "experts") {
                 experts.extend(webview_experts(values));
             }
-            let plan = plan_workflows(values.get(WEBVIEW_WORKFLOWS), &here, &experts, profiles);
+            let mut acp_agents: HashSet<String> = crate::acp_agents::list(store)
+                .await
+                .into_iter()
+                .map(|agent| agent.id)
+                .collect();
+            if settings.iter().any(|group| group == "acp_agents") {
+                let agents: Vec<crate::acp_agents::AcpAgent> = values
+                    .get("acp_agent_profiles")
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_default();
+                acp_agents.extend(agents.into_iter().map(|agent| agent.id));
+            }
+            let plan = plan_workflows(
+                values.get(WEBVIEW_WORKFLOWS),
+                values,
+                &here,
+                &experts,
+                profiles,
+                &acp_agents,
+            );
             workflows.extend(plan.items.iter().map(|(_, workflow)| workflow.id.clone()));
             if !plan.is_empty() {
                 groups.push(plan.shown());
@@ -1323,6 +1929,8 @@ impl Server {
         let secrets = self.0.secrets.as_ref();
         let picked = |group: &str| chosen.iter().any(|chosen| chosen == group);
         let mut done = Vec::new();
+        // The settings import must not race the native MCP editor or sign-out.
+        let access = self.0.mcp_access.write().await;
         if picked("mcp_servers") && crate::mcp::load(store).await.is_empty() {
             let plan = plan_servers(values.get(WEBVIEW_MCP), secrets);
             if !plan.is_empty() {
@@ -1333,6 +1941,22 @@ impl Server {
                     let key_id = self.key_id().await?;
                     for (_, planned) in plan.items {
                         let mut missing = !planned.missing.is_empty();
+                        if planned.server.oauth {
+                            let raw = planned
+                                .oauth_credential
+                                .as_ref()
+                                .map(serde_json::to_string)
+                                .transpose()?
+                                .unwrap_or_default();
+                            let key = self.mcp_oauth_secret(&planned.server.id).await?;
+                            // Never leave a credential from a deleted connection
+                            // behind when the source has no usable sign-in.
+                            if raw.is_empty() {
+                                secrets.set(&key, "")?;
+                            } else {
+                                missing |= secrets.set(&key, &raw).is_err();
+                            }
+                        }
                         if !planned.values.is_empty() {
                             let (env, headers) = match planned.server.transport {
                                 McpTransport::Stdio { .. } => (planned.values, BTreeMap::new()),
@@ -1354,6 +1978,7 @@ impl Server {
                 done.push(shown);
             }
         }
+        drop(access);
         if picked("decision_model")
             && store
                 .get_setting(crate::decision_model::SETTINGS_KEY)
@@ -1379,6 +2004,29 @@ impl Server {
                 done.push(shown);
             }
         }
+        if picked("media_generation") {
+            let plan = self.webview_media_plan(values).await?;
+            if !plan.is_empty() {
+                let mut shown = plan.shown();
+                shown.items.clear();
+                shown.without_secret.clear();
+                for (name, import) in plan.items {
+                    match self.adopt_media_profile(import).await {
+                        Ok(Some(profile)) => {
+                            if !profile.has_api_key {
+                                shown.without_secret.push(name.clone());
+                            }
+                            shown.items.push(name);
+                        }
+                        Ok(None) => {} // Already imported, possibly since preview.
+                        Err(error) => shown
+                            .held
+                            .push((name, WebViewHold::Refused(error.to_string()))),
+                    }
+                }
+                done.push(shown);
+            }
+        }
         if picked("workflows") && store.get_setting(crate::workflows::KEY).await?.is_none() {
             let mut here = crate::workflows::list(store).await;
             let experts = self.expert_ids().await;
@@ -1389,7 +2037,19 @@ impl Server {
                 .into_iter()
                 .map(|p| p.id)
                 .collect();
-            let plan = plan_workflows(values.get(WEBVIEW_WORKFLOWS), &here, &experts, &profiles);
+            let acp_agents = crate::acp_agents::list(store)
+                .await
+                .into_iter()
+                .map(|agent| agent.id)
+                .collect();
+            let plan = plan_workflows(
+                values.get(WEBVIEW_WORKFLOWS),
+                values,
+                &here,
+                &experts,
+                &profiles,
+                &acp_agents,
+            );
             if !plan.is_empty() {
                 let shown = plan.shown();
                 if !plan.items.is_empty() {
@@ -1399,6 +2059,7 @@ impl Server {
                 done.push(shown);
             }
         }
+        let _quick_actions_write = self.0.quick_action_write.lock().await;
         if picked("quick_actions")
             && store
                 .get_setting(crate::quick_actions::KEY)
@@ -1415,12 +2076,16 @@ impl Server {
             if !plan.is_empty() {
                 let shown = plan.shown();
                 if !plan.items.is_empty() {
+                    if plan.items.iter().any(|(_, action)| action.is_builtin()) {
+                        here.retain(|action| !action.is_builtin());
+                    }
                     here.extend(plan.items.into_iter().map(|(_, action)| action));
                     crate::quick_actions::save(store, &here).await?;
                 }
                 done.push(shown);
             }
         }
+        drop(_quick_actions_write);
         if picked("favorites") {
             if let Some(plan) = self.favorites_plan(library).await? {
                 let mut shown = plan.shown();
@@ -1559,9 +2224,36 @@ impl Server {
             {
                 continue;
             }
-            for key in *keys {
-                if let Some(value) = values.get(*key) {
-                    self.0.store.set_setting(key, value).await?;
+            if matches!(
+                *group,
+                "appearance"
+                    | "send_key"
+                    | "selection_popup"
+                    | "notifications"
+                    | "resume_project"
+                    | "language"
+                    | "pet"
+            ) {
+                let imported: Vec<_> = keys
+                    .iter()
+                    .filter_map(|key| values.get(*key).map(|value| (*key, value.as_str())))
+                    .collect();
+                if self.0.store.import_global_settings(keys, &imported).await? {
+                    brought.push((*group).to_owned());
+                }
+                continue;
+            }
+            if *group == "network" {
+                let network = crate::network::imported(
+                    values.get("network_settings").map(String::as_str),
+                    values.get("proxy_url").map(String::as_str),
+                )?;
+                self.save_network_while_admitted(network).await?;
+            } else {
+                for key in *keys {
+                    if let Some(value) = values.get(*key) {
+                        self.0.store.set_setting(key, value).await?;
+                    }
                 }
             }
             brought.push((*group).to_owned());
@@ -1683,4 +2375,223 @@ async fn copy_webview_projects(
     let _ = std::fs::remove_dir_all(&scratch);
 
     Ok((done, values, (profiles, active)))
+}
+
+#[cfg(test)]
+mod workflow_activity_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn language_import_maps_only_explicit_supported_legacy_locales() {
+        for value in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("fr"),
+            Some("system"),
+            Some("english"),
+            Some("zh-not-a-locale"),
+        ] {
+            assert_eq!(native_language(value), None);
+        }
+        assert_eq!(native_language(Some("en")), Some("en"));
+        for value in ["zh", "zh-CN", "zh-TW", " zh "] {
+            assert_eq!(native_language(Some(value)), Some("zh"));
+        }
+    }
+
+    #[test]
+    fn notification_import_maps_independent_switches_and_known_cross_platform_sounds() {
+        for tone in ["Notification.Mail", "Ping", "bell", ""] {
+            let values = HashMap::from([
+                ("notifications_enabled".into(), "false".into()),
+                ("notification_sound_enabled".into(), "true".into()),
+                ("notification_sound".into(), tone.into()),
+            ]);
+            let mapped: HashMap<_, _> = native_notifications(&values).into_iter().collect();
+            assert_eq!(mapped[NATIVE_NOTIFICATIONS[0]], "false");
+            assert_eq!(mapped[NATIVE_NOTIFICATIONS[1]], "true");
+            assert_eq!(mapped[NATIVE_NOTIFICATIONS[2]], tone);
+        }
+    }
+
+    #[test]
+    fn notification_import_does_not_invent_defaults_or_import_paths_and_bad_values() {
+        assert!(native_notifications(&HashMap::new()).is_empty());
+        let mut values = HashMap::from([
+            ("notifications_enabled".into(), "1".into()),
+            ("notification_sound_enabled".into(), "maybe".into()),
+            ("notification_sound".into(), "C:/secret.wav".into()),
+        ]);
+        assert!(native_notifications(&values).is_empty());
+        values.insert("notification_sound_enabled".into(), " false ".into());
+        assert_eq!(
+            native_notifications(&values),
+            [(NATIVE_NOTIFICATIONS[1], "false".into())]
+        );
+    }
+
+    #[test]
+    fn native_appearance_import_maps_only_supported_explicit_fields() {
+        let raw = json!({"theme":" DARK ","light_palette":"github","dark_palette":"gruvbox",
+            "ui_font_size":0,"code_font_size":30,"ui_font_family":"思源黑体","code_font_family":"JetBrains Mono",
+            "send_with_modifier":true,"selection_popup_enabled":false,"custom_css":"body{color:red}"}).to_string();
+        let mapped: HashMap<_, _> = native_appearance(Some(&raw)).into_iter().collect();
+        assert_eq!(mapped.len(), 9);
+        assert_eq!(mapped[NATIVE_APPEARANCE[0]], "dark");
+        assert_eq!(mapped[NATIVE_APPEARANCE[1]], "github");
+        assert_eq!(mapped[NATIVE_APPEARANCE[2]], "gruvbox");
+        assert_eq!(mapped[NATIVE_APPEARANCE[3]], "px:0");
+        assert_eq!(mapped[NATIVE_APPEARANCE[4]], "30");
+        assert_eq!(mapped[NATIVE_APPEARANCE[5]], "思源黑体");
+        assert_eq!(mapped[NATIVE_APPEARANCE[6]], "JetBrains Mono");
+        assert_eq!(mapped[SEND_KEY], "modifier_enter");
+        assert_eq!(mapped[SELECTION_POPUP], "false");
+    }
+
+    #[test]
+    fn native_appearance_import_skips_invalid_fields_without_inventing_defaults() {
+        for raw in [None, Some("broken"), Some("[]"), Some("{}"), Some("null")] {
+            assert!(native_appearance(raw).is_empty());
+        }
+        let raw = json!({"theme":"unknown", "light_palette":"gruvbox", "dark_palette":"paper",
+            "ui_font_size":31, "code_font_size":-1, "ui_font_family":"bad\nfont", "code_font_family":"x".repeat(101),
+            "send_with_modifier":"true", "selection_popup_enabled":0}).to_string();
+        assert!(native_appearance(Some(&raw)).is_empty());
+        let raw = json!({"theme":"light", "ui_font_size":"14", "code_font_size":12.5, "send_with_modifier":false, "ui_font_family":""}).to_string();
+        let mapped: HashMap<_, _> = native_appearance(Some(&raw)).into_iter().collect();
+        assert_eq!(mapped.len(), 3);
+        assert_eq!(mapped[SEND_KEY], "enter");
+        assert_eq!(mapped[NATIVE_APPEARANCE[5]], "");
+        assert!(!mapped.contains_key(NATIVE_APPEARANCE[3]));
+    }
+
+    #[test]
+    fn builtin_literature_import_keeps_user_fields_and_pins_the_selection_action() {
+        let raw = json!([
+            {"id":"custom", "name":"Custom", "context":"selection", "workflow_template_id":"literature_evidence_review", "sort_order":0},
+            {"id":"literature_research", "name":"我的综述", "context":"forged", "workflow_template_id":"forged", "icon":"../forged", "description":"forged", "builtin":false, "enabled":false, "sort_order":1},
+            {"id":"literature_research", "name":"Duplicate", "context":"selection", "workflow_template_id":"literature_evidence_review", "sort_order":2}
+        ]).to_string();
+        let workflows = HashSet::from(["literature_evidence_review".to_string()]);
+        let here = vec![crate::quick_actions::builtin_literature()];
+        let plan = plan_actions(Some(&raw), &here, &workflows);
+        assert_eq!(plan.items.len(), 2);
+        assert_eq!(plan.items[0].1.id, "custom");
+        assert!(plan.items[0].1.starts_workflow());
+        let builtin = &plan.items[1].1;
+        assert_eq!(builtin.name, "我的综述");
+        assert!(!builtin.enabled);
+        assert!(!builtin.starts_workflow());
+        let canonical = crate::quick_actions::builtin_literature();
+        assert_eq!(builtin.workflow, canonical.workflow);
+        assert_eq!(builtin.icon, canonical.icon);
+        assert_eq!(builtin.description, canonical.description);
+        assert_eq!(plan.held.len(), 1);
+    }
+
+    #[test]
+    fn quick_metadata_import_keeps_disabled_actions_descriptions_icons_and_order() {
+        let entry = |id: &str, order: i64, enabled: bool| {
+            json!({
+                "id": id, "name": id, "description": " 中文说明 ", "icon": "sparkles",
+                "context": "selection", "workflow_template_id": "w", "enabled": enabled, "sort_order": order
+            })
+        };
+        let raw = serde_json::to_string(&vec![
+            entry("last", i64::MAX, true),
+            entry("first", i64::MIN, false),
+        ])
+        .unwrap();
+        let plan = plan_actions(Some(&raw), &[], &HashSet::from(["w".into()]));
+        assert!(plan.shown().held.is_empty());
+        let actions: Vec<_> = plan.items.into_iter().map(|(_, a)| a).collect();
+        assert_eq!(
+            actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        assert!(!actions[0].enabled);
+        assert!(actions[1].enabled);
+        assert_eq!(actions[0].description, "中文说明");
+        assert_eq!(actions[0].icon, "sparkles");
+        assert_eq!(actions[0].workflow, "w");
+        assert!(actions[0].prompt.is_empty());
+        let mut edited = actions.clone();
+        edited[0].description = "native edit".into();
+        let repeated = plan_actions(Some(&raw), &edited, &HashSet::from(["w".into()]));
+        assert!(repeated.items.is_empty());
+        assert_eq!(edited[0].description, "native edit");
+
+        for (field, invalid) in [
+            ("description", json!(false)),
+            ("description", json!("文".repeat(4001))),
+            ("icon", json!("../search")),
+            ("icon", json!({"html": "<svg>"})),
+        ] {
+            let mut changed = entry("invalid", 0, true);
+            changed[field] = invalid;
+            let raw = serde_json::to_string(&vec![changed]).unwrap();
+            let held = plan_actions(Some(&raw), &[], &HashSet::from(["w".into()]));
+            assert!(held.items.is_empty());
+            assert_eq!(held.shown().held.len(), 1);
+        }
+        let old = r#"[{"id":"old","name":"Old","context":"selection","workflow_template_id":"w"}]"#
+            .to_owned();
+        let old = plan_actions(Some(&old), &[], &HashSet::from(["w".into()]));
+        assert!(old.items[0].1.enabled);
+        assert!(old.items[0].1.description.is_empty());
+    }
+
+    #[test]
+    fn local_method_search_import_keeps_its_input_after_topological_ordering() {
+        let source = json!({"id":"search-template", "name":"Search", "proposal":{
+        "goal":"Find a method", "approval_policy":"review_all", "tasks":[
+            {"id":"search", "instruction":"Search", "task_kind":"run_activity", "depends_on":["prepare"],
+             "run_activity":{"activity":"method_search", "context_id":"local", "input_task_id":"prepare",
+                "spec_output_pointer":"method_search_spec_artifact_version_id", "max_candidates":3,
+                "max_wall_seconds":600, "max_evaluator_seconds":30, "max_cost_microunits":123456}},
+            {"id":"prepare", "instruction":"Prepare the contract", "capabilities":["code_run"],
+             "output_schema":{"type":"object", "properties":{"method_search_spec_artifact_version_id":{"type":"string"}},
+                "required":["method_search_spec_artifact_version_id"]}}
+        ]}});
+        let convert = |value| {
+            workflow_of(
+                serde_json::from_value(value).unwrap(),
+                &HashSet::new(),
+                &HashSet::new(),
+                &HashSet::new(),
+            )
+        };
+        let imported = convert(source.clone()).unwrap();
+        assert_eq!(imported.tasks[0].title, "Prepare");
+        assert_eq!(imported.tasks[1].after, [0]);
+        assert_eq!(
+            imported.tasks[1].method_search.as_ref().unwrap().input_task,
+            0
+        );
+        assert_eq!(
+            imported.batch()["tasks"][1]["run_activity"],
+            source["proposal"]["tasks"][0]["run_activity"]
+        );
+        for (field, value) in [
+            ("activity", json!("unknown")),
+            ("context_id", json!("ssh:lab")),
+            ("input_task_id", json!("absent")),
+            ("spec_output_pointer", json!("other")),
+            ("max_candidates", json!(51)),
+            ("max_cost_microunits", json!(0)),
+            ("unknown_field", json!(true)),
+        ] {
+            let mut bad = source.clone();
+            bad["proposal"]["tasks"][0]["run_activity"][field] = value;
+            assert!(convert(bad).is_err(), "{field}");
+        }
+        let mut mixed = source.clone();
+        mixed["proposal"]["tasks"][0]["capabilities"] = json!(["code_run"]);
+        assert!(convert(mixed).is_err());
+        let mut missing_contract = source;
+        missing_contract["proposal"]["tasks"][1]["output_schema"] = json!({});
+        assert!(convert(missing_contract).is_err());
+    }
 }

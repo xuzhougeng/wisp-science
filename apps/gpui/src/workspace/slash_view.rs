@@ -83,7 +83,21 @@ impl Workspace {
             Slash::Memo => self.show_panel_tab(PanelTab::Memos, window, cx),
             Slash::Remember => self.show_panel_tab(PanelTab::Memory, window, cx),
             Slash::Archive => self.open_research_archive(window, cx),
-            Slash::Compact => self.open_compact(cx),
+            Slash::Compact => {
+                if let Some((kind, instruction)) = crate::compaction::request(&rest) {
+                    if !self.compacting {
+                        self.open_compact(window, cx);
+                        self.compact_kind = kind;
+                        self.compact_instruction
+                            .update(cx, |input, cx| input.set_value(instruction, window, cx));
+                    }
+                } else {
+                    self.error = Some(
+                        tr("Use /compact --semantic followed by an optional summary instruction")
+                            .to_owned(),
+                    );
+                }
+            }
             Slash::Timer => self.set_timer(rest, window, cx),
             // These act on the conversation as it stands: its latest row.
             Slash::Fork => {
@@ -169,6 +183,8 @@ impl Workspace {
 
     /// Reads the open conversation's timer from the host.
     pub(super) fn load_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.timer_load = self.timer_load.wrapping_add(1);
+        let ticket = self.timer_load;
         let selection = self.state.selection();
         let (Some(project), Some(session)) = (selection.project.clone(), selection.session.clone())
         else {
@@ -186,7 +202,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = crate::backend::receive(reply).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.state.current(&selection) {
+                if !this.state.current(&selection) || this.timer_load != ticket {
                     return;
                 }
                 // A timer that cannot be read is left as it was shown.
@@ -212,9 +228,13 @@ impl Workspace {
             return;
         }
         self.timer_busy = true;
+        let selection = self.state.selection();
         let backend = self.backend.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = match call {
+                TimerCall::Transfer { id } => {
+                    crate::backend::receive(backend.transfer_conversation_timer(id)).await
+                }
                 TimerCall::SetEnabled { id, enabled } => {
                     crate::backend::receive(backend.set_schedule_enabled(id, enabled)).await
                 }
@@ -226,6 +246,10 @@ impl Workspace {
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.timer_busy = false;
+                if !this.state.current(&selection) {
+                    cx.notify();
+                    return;
+                }
                 if let Err(error) = result {
                     this.error = Some(error);
                 }
@@ -239,7 +263,7 @@ impl Workspace {
 
     /// The strip above the composer while the conversation has a timer:
     /// what it repeats, how often and when next, or that it is paused, with
-    /// Pause or Resume and Cancel.
+    /// Edit, Pause or Resume and Cancel.
     pub(super) fn timer_strip(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let row = self
             .timer
@@ -269,7 +293,22 @@ impl Workspace {
                                 .truncate()
                                 .child(crate::present::one_line(&row.prompt)),
                         )
-                        .child(div().text_xs().text_color(muted).child(line)),
+                        .child(div().text_xs().text_color(muted).child(line))
+                        .children(row.needs_transfer.then(|| div().text_xs().text_color(muted).child(tr("Close the legacy desktop before moving this timer. Its paused state and history are kept; the next run is about one interval from now.")))),
+                )
+                .children(row.needs_transfer.then(|| Button::new("timer-transfer")
+                    .label(tr("Move to GPUI")).xsmall().primary().disabled(self.timer_busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.act_on_timer(TimerAct::Transfer, window, cx)))))
+                .child(
+                    Button::new("timer-edit")
+                        .icon(glyph("edit"))
+                        .label(tr("Edit timer"))
+                        .xsmall()
+                        .ghost()
+                        .disabled(self.timer_busy || row.needs_transfer)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_timer_editor(window, cx)),
+                        ),
                 )
                 .child(
                     Button::new("timer-toggle")
@@ -277,7 +316,7 @@ impl Workspace {
                         .label(if enabled { tr("Pause") } else { tr("Resume") })
                         .xsmall()
                         .ghost()
-                        .disabled(self.timer_busy)
+                        .disabled(self.timer_busy || row.needs_transfer)
                         .tooltip(if enabled {
                             tr("Stop firing; the prompt and the interval are kept")
                         } else {
@@ -530,7 +569,7 @@ impl Workspace {
                     (
                         workflow.id.clone(),
                         workflow.name.clone(),
-                        crate::present::one_line(&workflow.goal),
+                        crate::workflows::summary_line(&workflow.description, &workflow.goal),
                     )
                 })
                 .collect();

@@ -3,14 +3,14 @@
 //! take a screenshot in the user's own browser session.
 //!
 //! The extension runs in the user's existing profile, so pages keep its
-//! cookies and logins; no separate automation browser is started. The
+//! cookies and logins by default. Explicit project workspaces launch an
+//! external Chromium profile with their own listener and tab grants. The
 //! wire protocol is the extension's (`browser-extension/`), as spoken by
 //! `src-tauri/src/browser_bridge`. The rules both desktops share (the two
 //! Browser settings, the human-verification handoff, the extension's
 //! version check, its managed copy and how the user's browser is started)
-//! come from `wisp_runs::browser`. This is a smaller bridge than the Tauri
-//! shell's: one session, and a conversation may only touch tabs it opened
-//! itself, so pages the user has open are never read or driven.
+//! come from `wisp_runs::browser`. A conversation may only touch tabs it opened
+//! itself or the user explicitly shared after a native confirmation.
 //!
 //! What it keeps for the app: the tabs each turn opened, offered for
 //! closing (or closed, with **Automatically close browser tabs**) when the
@@ -59,10 +59,18 @@ use wisp_tools::{Approval, ImageData, Tool, ToolEnv, ToolResult};
 
 use crate::browser_filters::{self, BrowserFilters};
 
+#[path = "browser_assets.rs"]
+mod assets;
+#[path = "browser_chat.rs"]
+mod chat;
+#[path = "browser_panel.rs"]
+mod panel;
+#[path = "browser_workspace.rs"]
+mod workspace;
+
 /// Where the extension looks for Wisp.
 pub const BRIDGE_ADDR: &str = "127.0.0.1:18765";
-/// The name the WebView gives its shared browser, which is this bridge's
-/// only one; tabs in prompts carry it.
+/// The default daily browser. Isolated project browsers have generated lanes.
 const LANE: &str = "shared";
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const MAX_TIMEOUT_MS: u64 = 60_000;
@@ -115,6 +123,18 @@ struct Reply {
     new_tabs: Vec<i64>,
 }
 
+// A stopped tool drops its request future. Do not retain its reply channel
+// indefinitely when the extension never sends a result.
+struct PendingRequest<'a> {
+    state: &'a Mutex<State>,
+    id: String,
+}
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.state.lock().unwrap().pending.remove(&self.id);
+    }
+}
+
 /// A tab a turn opened, as it was opened and as it was last seen.
 #[derive(Clone, Debug)]
 struct Tracked {
@@ -125,9 +145,9 @@ struct Tracked {
 }
 
 impl Tracked {
-    fn item(&self) -> BrowserTabCleanupItem {
+    fn item(&self, lane: &str) -> BrowserTabCleanupItem {
         BrowserTabCleanupItem {
-            session: LANE.into(),
+            session: lane.into(),
             tab_id: self.tab,
             url: self.url.clone(),
             title: self.title.clone(),
@@ -166,6 +186,7 @@ struct State {
     refused: Option<String>,
     link: Option<Link>,
     seen: Option<Seen>,
+    browser_instance: Option<String>,
     tabs: Vec<Tab>,
     pending: HashMap<String, oneshot::Sender<Result<Reply, String>>>,
     /// The tabs each conversation opened, oldest first.
@@ -178,6 +199,8 @@ struct State {
     cleanups: Vec<Pending>,
     /// Tabs whose page waits for a human, by tab.
     needs_human: BTreeMap<i64, BrowserNeedsHumanTab>,
+    /// The answer that preceded the last prompt, so waiting cannot return it.
+    chat_pending: HashMap<i64, chat::PendingAnswer>,
 }
 
 /// The bridge as Settings shows it.
@@ -283,6 +306,10 @@ pub(crate) struct Options {
     pub(crate) launcher: Option<Launcher>,
     /// How long a started browser is waited for.
     pub(crate) launch_wait: Duration,
+    pub(crate) workspace_root: Option<PathBuf>,
+    pub(crate) lane: String,
+    pub(crate) connection_path: Option<String>,
+    pub(crate) workspace_project: Option<String>,
 }
 
 pub(crate) struct Bridge {
@@ -299,6 +326,12 @@ pub(crate) struct Bridge {
     #[cfg(test)]
     addr: std::net::SocketAddr,
     accepting: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    side_sink: Mutex<Option<mpsc::UnboundedSender<panel::Request>>>,
+    lane: String,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    workspaces: Mutex<HashMap<String, workspace::ProjectWorkspace>>,
+    workspace_lifecycle: tokio::sync::Mutex<()>,
+    panel_host: Mutex<std::sync::Weak<crate::Inner>>,
 }
 
 fn parse_tab(value: &Value) -> Option<Tab> {
@@ -369,8 +402,9 @@ fn render(value: &Value) -> String {
 
 fn out_of_scope(tab: i64) -> String {
     format!(
-        "tab {tab} was not opened by this conversation. Only tabs opened with web_open_tab \
-         here (and tabs they open) can be read or driven; the user's own tabs are off limits."
+        "tab {tab} is outside this conversation's scope. Only tabs it opened or the user \
+         shared may be read or driven. List tabs with web_scan; unscoped_tabs may be shared \
+         after confirmation, while other conversations' tabs remain private."
     )
 }
 
@@ -402,7 +436,20 @@ impl Bridge {
         let listener = TcpListener::bind(addr).await.with_context(|| {
             format!("cannot listen on {addr}; quit any other Wisp that is using the browser bridge")
         })?;
+        Self::from_listener(listener, options)
+    }
+
+    fn from_listener(listener: TcpListener, options: Options) -> Result<Arc<Self>> {
         let bridge = Arc::new(Self {
+            lane: if options.lane.is_empty() {
+                LANE.into()
+            } else {
+                options.lane.clone()
+            },
+            shutdown: tokio::sync::watch::channel(false).0,
+            workspaces: Mutex::default(),
+            workspace_lifecycle: tokio::sync::Mutex::new(()),
+            panel_host: Mutex::default(),
             state: Mutex::default(),
             next: AtomicU64::new(1),
             bundled_version: options.extension.bundled_version(),
@@ -413,6 +460,7 @@ impl Bridge {
             #[cfg(test)]
             addr: listener.local_addr()?,
             accepting: Mutex::default(),
+            side_sink: Mutex::default(),
         });
         let accepting = Arc::downgrade(&bridge);
         let task = tokio::spawn(async move {
@@ -423,7 +471,16 @@ impl Bridge {
                 let Some(bridge) = accepting.upgrade() else {
                     break;
                 };
-                tokio::spawn(async move { bridge.serve(stream).await });
+                let mut shutdown = bridge.shutdown.subscribe();
+                tokio::spawn(async move {
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = shutdown.changed() => {},
+                        _ = bridge.serve(stream) => {},
+                    }
+                });
             }
         });
         *bridge.accepting.lock().unwrap() = Some(task);
@@ -438,6 +495,9 @@ impl Bridge {
     /// Stops listening and drops the extension, and with it what the app
     /// was to be asked about tabs it can no longer reach.
     pub(crate) fn stop(&self) {
+        self.shutdown.send_replace(true);
+        self.workspaces.lock().unwrap().clear();
+        self.side_sink.lock().unwrap().take();
         if let Some(task) = self.accepting.lock().unwrap().take() {
             task.abort();
         }
@@ -448,6 +508,7 @@ impl Bridge {
         state.ledgers.clear();
         state.cleanups.clear();
         state.needs_human.clear();
+        state.chat_pending.clear();
         for (_, waiting) in state.pending.drain() {
             let _ = waiting.send(Err("the browser bridge was switched off".into()));
         }
@@ -478,12 +539,17 @@ impl Bridge {
     async fn serve(self: Arc<Self>, stream: TcpStream) {
         let refused: Arc<Mutex<Option<String>>> = Arc::default();
         let seen = refused.clone();
+        let path = self.options.connection_path.clone();
         let socket = accept_hdr_async(stream, move |request: &Request, response: Response| {
             let origin = request
                 .headers()
                 .get("origin")
                 .and_then(|value| value.to_str().ok());
-            if origin == Some(EXTENSION_ORIGIN) {
+            if origin == Some(EXTENSION_ORIGIN)
+                && path
+                    .as_deref()
+                    .is_none_or(|path| request.uri().path() == path)
+            {
                 return Ok(response);
             }
             *seen.lock().unwrap() = Some(origin.unwrap_or_default().to_owned());
@@ -504,6 +570,9 @@ impl Bridge {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         {
             let mut state = self.state.lock().unwrap();
+            if *self.shutdown.borrow() {
+                return;
+            }
             state.refused = None;
             for (_, waiting) in state.pending.drain() {
                 let _ = waiting.send(Err("the browser extension reconnected".into()));
@@ -518,8 +587,16 @@ impl Bridge {
             });
         }
         let (mut sink, mut stream) = socket.split();
+        let mut writer_shutdown = self.shutdown.subscribe();
         let writer = tokio::spawn(async move {
-            while let Some(text) = rx.recv().await {
+            loop {
+                if *writer_shutdown.borrow() {
+                    break;
+                }
+                let text = tokio::select! {
+                    _ = writer_shutdown.changed() => break,
+                    text = rx.recv() => match text { Some(text) => text, None => break },
+                };
                 if sink.send(Message::Text(text.into())).await.is_err() {
                     break;
                 }
@@ -568,6 +645,22 @@ impl Bridge {
         }
         match message.get("type").and_then(Value::as_str) {
             Some("ext_ready") => {
+                let instance = message
+                    .get("browser_instance")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if state.browser_instance != instance {
+                    // Browser tab ids can be reused by a different process.
+                    // Losing an identity cannot inherit the previous one's grants.
+                    state.owned.clear();
+                    state.selected.clear();
+                    state.ledgers.clear();
+                    state.cleanups.clear();
+                    state.needs_human.clear();
+                    state.chat_pending.clear();
+                }
+                state.browser_instance = instance;
                 state.tabs = message
                     .get("tabs")
                     .and_then(Value::as_array)
@@ -600,14 +693,23 @@ impl Bridge {
                         .unwrap_or(false);
                 }
                 state.seen = Some(seen);
-                // A tab that is gone is nobody's any more, and nothing is
-                // asked about it.
-                let open: HashSet<i64> = state.tabs.iter().map(|tab| tab.id).collect();
+                // `tabs` contains only scriptable HTTP(S) pages. A loading
+                // tab or a browser page is still owned until `tab_ids` says
+                // it closed. Older extensions only report the visible list.
+                let open: HashSet<i64> = message
+                    .get("tab_ids")
+                    .and_then(Value::as_array)
+                    .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
+                    .unwrap_or_else(|| state.tabs.iter().map(|tab| tab.id).collect());
                 for tabs in state.owned.values_mut() {
                     tabs.retain(|tab| open.contains(tab));
                 }
                 state.selected.retain(|_, tab| open.contains(tab));
                 state.needs_human.retain(|tab, _| open.contains(tab));
+                state.chat_pending.retain(|tab, _| open.contains(tab));
+                for ledger in state.ledgers.values_mut() {
+                    ledger.tabs.retain(|tracked| open.contains(&tracked.tab));
+                }
                 for pending in &mut state.cleanups {
                     pending.prompt.tabs.retain(|tab| open.contains(&tab.tab_id));
                 }
@@ -615,6 +717,22 @@ impl Bridge {
                     .cleanups
                     .retain(|pending| !pending.prompt.tabs.is_empty());
                 true
+            }
+            Some("side_ask" | "side_stop" | "side_approval_response") => {
+                if state
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| link.protocol == REQUIRED_PROTOCOL)
+                {
+                    if let Some(sink) = self.side_sink.lock().unwrap().as_ref() {
+                        let _ = sink.send(panel::Request {
+                            connection,
+                            reply: tx.clone(),
+                            message: message.clone(),
+                        });
+                    }
+                }
+                false
             }
             Some("ping") => {
                 let _ = tx.send(json!({"type": "pong"}).to_string());
@@ -648,7 +766,7 @@ impl Bridge {
     /// connect, and waits a while for it. Never in a test that did not hand
     /// the bridge a launcher of its own.
     async fn ensure_extension(&self, url: Option<&str>) {
-        if self.connected() {
+        if *self.shutdown.borrow() || self.connected() {
             return;
         }
         let (Some(launcher), Some(store)) = (&self.options.launcher, &self.options.store) else {
@@ -658,7 +776,7 @@ impl Bridge {
             return;
         }
         let _one = self.launching.lock().await;
-        if self.connected() {
+        if *self.shutdown.borrow() || self.connected() {
             return;
         }
         if let Err(error) = (launcher.browser)(url.map(str::to_owned)) {
@@ -709,6 +827,10 @@ impl Bridge {
             }
             state.pending.insert(id.clone(), answer);
         }
+        let _pending = PendingRequest {
+            state: &self.state,
+            id: id.clone(),
+        };
         match tokio::time::timeout(timeout + REPLY_GRACE, waiting).await {
             Ok(Ok(reply)) => reply,
             Ok(Err(_)) => Err(DISCONNECTED.into()),
@@ -794,6 +916,92 @@ impl Bridge {
             .is_some_and(|tabs| tabs.contains(&tab))
     }
 
+    /// A model can name an existing tab, but only the user's explicit answer
+    /// grants it. This confirmation is not the generic tool-approval question,
+    /// so allowing web_scan (or full access) cannot silently share user tabs.
+    async fn authorize_tab(
+        &self,
+        scope: &str,
+        requested: Option<i64>,
+        env: &dyn ToolEnv,
+    ) -> Result<(), String> {
+        let Some(id) = requested else { return Ok(()) };
+        let (tab, connection) = {
+            let state = self.state.lock().unwrap();
+            if state
+                .owned
+                .get(scope)
+                .is_some_and(|owned| owned.contains(&id))
+            {
+                return Ok(());
+            }
+            if scope.is_empty() {
+                return Err("Sharing a browser tab requires a conversation".into());
+            }
+            if state.owned.values().any(|owned| owned.contains(&id)) {
+                return Err(out_of_scope(id));
+            }
+            let tab = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .ok_or("This browser tab is no longer open; list the tabs again")?
+                .clone();
+            let connection = state.link.as_ref().ok_or(DISCONNECTED)?.id;
+            (tab, connection)
+        };
+        if !matches!(url::Url::parse(&tab.url), Ok(url) if matches!(url.scheme(), "http" | "https"))
+        {
+            return Err("Only HTTP(S) browser tabs can be shared".into());
+        }
+        if let Some(store) = &self.options.store {
+            let filters = browser_filters::load(store).await;
+            if let Some(rule) = filters.blocked(&tab.url) {
+                return Err(browser_filters::block_message(&tab.url, rule));
+            }
+        }
+        let message = format!("Share browser tab {id} “{}” ({}) with this conversation? Sharing lets the agent read this tab and act in it. It will not be closed automatically at the end of the turn.", tab.title, tab.url);
+        let accepted = tokio::select! {
+            biased;
+            _ = async { while !env.is_cancelled() { tokio::time::sleep(Duration::from_millis(50)).await; } } => false,
+            accepted = env.confirm_explicit(&message) => accepted,
+        };
+        if !accepted || env.is_cancelled() {
+            return Err("The browser tab was not shared".into());
+        }
+        let mut state = self.state.lock().unwrap();
+        // A delayed Yes cannot authorize a replacement tab, a new connection,
+        // a navigation since the prompt, or a tab another conversation claimed.
+        if !state
+            .link
+            .as_ref()
+            .is_some_and(|link| link.id == connection)
+            || !state
+                .tabs
+                .iter()
+                .any(|live| live.id == id && live.url == tab.url)
+        {
+            return Err(
+                "The browser tab changed while sharing was pending; list the tabs and try again"
+                    .into(),
+            );
+        }
+        if state
+            .owned
+            .iter()
+            .any(|(owner, owned)| owner != scope && owned.contains(&id))
+        {
+            return Err(out_of_scope(id));
+        }
+        let owned = state.owned.entry(scope.into()).or_default();
+        if !owned.contains(&id) {
+            owned.push(id);
+        }
+        state.selected.insert(scope.into(), id);
+        // Deliberately no turn ledger entry: the user opened this tab.
+        Ok(())
+    }
+
     /// The tab a call works on: the one named, else the one worked on
     /// last, else the one opened last. Always one this conversation owns.
     fn target(&self, scope: &str, named: Option<i64>) -> Result<i64, String> {
@@ -813,7 +1021,7 @@ impl Bridge {
                 .or(owned.last())
                 .copied()
                 .ok_or_else(|| {
-                    "this conversation has no tab yet; open one with web_open_tab first".into()
+                    "this conversation has no tab yet; open one with web_open_tab or list unscoped_tabs with web_scan and request sharing with switch_tab_id".into()
                 }),
         }
     }
@@ -830,7 +1038,7 @@ impl Bridge {
         self.state.lock().unwrap().needs_human.contains_key(&tab)
     }
 
-    /// The tabs this conversation opened, as the browser last reported them.
+    /// In-scope tabs plus unclaimed HTTP(S) tabs the user may choose to share.
     fn owned_tabs(&self, scope: &str) -> Value {
         let state = self.state.lock().unwrap();
         let owned = state
@@ -844,9 +1052,16 @@ impl Bridge {
             .filter(|tab| owned.contains(&tab.id))
             .map(|tab| json!({"id": tab.id, "url": tab.url, "title": tab.title, "active": tab.active}))
             .collect();
+        let unscoped: Vec<Value> = state.tabs.iter()
+            .filter(|tab| !state.owned.values().any(|owned| owned.contains(&tab.id)))
+            .filter(|tab| matches!(url::Url::parse(&tab.url), Ok(url) if matches!(url.scheme(), "http" | "https")))
+            .map(|tab| json!({"id":tab.id,"url":tab.url,"title":tab.title,"active":tab.active}))
+            .collect();
         json!({
             "tabs": tabs,
-            "scope": "Only the tabs this conversation opened are listed; the user's own tabs are off limits.",
+            "unscoped_tabs": unscoped,
+            "scope": "Only tabs this conversation opened or the user shared may be read or driven. Other conversations' tabs are not listed.",
+            "unscoped_note": "These are the user's own tabs. To request sharing, pass an id as switch_tab_id; a native confirmation is required before reading or acting.",
         })
     }
 
@@ -1111,6 +1326,7 @@ impl Bridge {
             .cleanups
             .retain(|pending| !pending.prompt.tabs.is_empty());
         state.needs_human.retain(|tab, _| !closed.contains(tab));
+        state.chat_pending.retain(|tab, _| !closed.contains(tab));
         Ok(closed)
     }
 
@@ -1126,7 +1342,7 @@ impl Bridge {
             .needs_human
             .entry(tab)
             .or_insert_with(|| BrowserNeedsHumanTab {
-                session: LANE.into(),
+                session: self.lane.clone(),
                 tab_id: tab,
                 frame_id: frame.to_owned(),
                 turn_id: turn.to_owned(),
@@ -1180,14 +1396,23 @@ impl Bridge {
         };
         let mut result = BrowserNeedsHumanConfirmResult::default();
         for tab in targets {
-            let gone = {
+            let (gone, loading) = {
                 let state = self.state.lock().unwrap();
-                state.link.is_some() && !state.tabs.iter().any(|open| open.id == tab.tab_id)
+                (
+                    !state.needs_human.contains_key(&tab.tab_id),
+                    state.link.is_some() && !state.tabs.iter().any(|open| open.id == tab.tab_id),
+                )
             };
             if gone {
                 // Closed in the browser: nothing waits on it any more.
                 self.state.lock().unwrap().needs_human.remove(&tab.tab_id);
                 result.cleared.push(tab);
+                continue;
+            }
+            if loading {
+                // Still open, but not a scriptable page. Loading is not proof
+                // that the human challenge was completed.
+                result.still_required.push(tab);
                 continue;
             }
             let code = json!({"cmd": "scan", "mode": "text"});
@@ -1246,12 +1471,20 @@ impl Bridge {
                 .filter_map(|tracked| {
                     if !connected {
                         // Away: kept until the extension says what is open.
-                        return Some(tracked.item());
+                        return Some(tracked.item(&self.lane));
                     }
-                    let live = state.tabs.iter().find(|tab| tab.id == tracked.tab)?;
-                    let mut item = tracked.item();
-                    item.url = live.url.clone();
-                    item.title = live.title.clone();
+                    if !state
+                        .owned
+                        .get(&ledger.frame)
+                        .is_some_and(|owned| owned.contains(&tracked.tab))
+                    {
+                        return None;
+                    }
+                    let mut item = tracked.item(&self.lane);
+                    if let Some(live) = state.tabs.iter().find(|tab| tab.id == tracked.tab) {
+                        item.url = live.url.clone();
+                        item.title = live.title.clone();
+                    }
                     Some(item)
                 })
                 .collect();
@@ -1525,7 +1758,7 @@ impl Tool for BrowserSetupTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "description": "Omit for the status. update_extension refreshes the extension's folder and reloads a compatible extension."},
+                    "action": {"type": "string", "enum":["update_extension","start_workspace","stop_workspace"], "description": "Omit for status. update_extension refreshes the shared extension. start_workspace launches this project's isolated external browser only when the user explicitly requests isolation; stop_workspace closes it while keeping its profile. At most three project workspaces run at once."},
                     "url": {"type": "string", "description": "An http(s) address to open when the browser has to be started; otherwise its new-tab page"}
                 },
                 "additionalProperties": false
@@ -1541,7 +1774,7 @@ impl Tool for BrowserSetupTool {
         "check the real-browser bridge".into()
     }
 
-    async fn run(&self, args: &Value, _: &dyn ToolEnv) -> ToolResult {
+    async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
         let action = args
             .get("action")
             .and_then(Value::as_str)
@@ -1549,6 +1782,8 @@ impl Tool for BrowserSetupTool {
             .filter(|action| !action.is_empty());
         match action {
             None => {}
+            Some("start_workspace") => return finish(self.bridge.start_workspace(env).await),
+            Some("stop_workspace") => return finish(self.bridge.stop_workspace(env).await),
             Some("update_extension") => {
                 let result = self.bridge.update_extension().await;
                 return match serde_json::to_value(result) {
@@ -1558,7 +1793,11 @@ impl Tool for BrowserSetupTool {
                     )),
                 };
             }
-            Some(_) => return ToolResult::fail("action must be update_extension"),
+            Some(_) => {
+                return ToolResult::fail(
+                    "action must be update_extension, start_workspace or stop_workspace",
+                )
+            }
         }
         let filters = browser_filters::load(&self.store).await;
         let url = args
@@ -1578,6 +1817,7 @@ impl Tool for BrowserSetupTool {
         self.bridge.ensure_extension(url).await;
         let status = self.bridge.status();
         let mut report = json!({
+            "workspace": self.bridge.workspace_status(env.project_id()),
             "connected": status.connected,
             "extension_version": status.extension_version,
             "update_required": status.update_required,
@@ -1588,7 +1828,7 @@ impl Tool for BrowserSetupTool {
                 "prefer": filters.prefer.iter().map(|rule| &rule.host).collect::<Vec<_>>(),
                 "blocked_hosts": filters.block.len(),
             },
-            "scope": "A conversation reads and drives only the tabs it opened with web_open_tab.",
+            "scope": "A conversation reads and drives only tabs it opened or the user explicitly shared. List unscoped_tabs with web_scan to request sharing.",
         });
         if !status.connected {
             report["instruction"] = json!(DISCONNECTED);
@@ -1624,6 +1864,7 @@ impl Tool for WebOpenTabTool {
             json!({
                 "type": "object",
                 "properties": {
+                    "session": {"type":"string", "enum":["shared", "workspace"], "description":"shared by default; workspace only after the user requests an isolated browser"},
                     "url": {"type": "string", "description": "Absolute http:// or https:// URL to open"},
                     "active": {"type": "boolean", "description": "Focus the new tab (default false)"}
                 },
@@ -1642,6 +1883,10 @@ impl Tool for WebOpenTabTool {
     }
 
     async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
+        let bridge = match self.bridge.for_tool(args, env) {
+            Ok(bridge) => bridge,
+            Err(error) => return ToolResult::fail(error),
+        };
         let Some(url) = args
             .get("url")
             .and_then(Value::as_str)
@@ -1653,7 +1898,7 @@ impl Tool for WebOpenTabTool {
         let active = args.get("active").and_then(Value::as_bool).unwrap_or(false);
         let filters = browser_filters::load(&self.store).await;
         finish(
-            self.bridge
+            bridge
                 .open_tab(&scope(env), &turn(env), url, active, &filters)
                 .await,
         )
@@ -1673,18 +1918,19 @@ impl Tool for WebScanTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             self.name(),
-            "Read visible content and actionable elements from a tab this conversation opened \
+            "Read visible content and actionable elements from a tab this conversation opened or the user shared \
              in the user's real Chrome/Chromium session. Waits until the tab's document is \
              complete before reading (or until timeout). The result includes ready; if ready \
              is false, scan again instead of acting on a partial page. Use tabs_only to list \
-             this conversation's tabs. If the result contains human_intervention.required=true, \
+             this conversation's tabs and unscoped_tabs; pass an unscoped id as switch_tab_id to ask the user to share it. If the result contains human_intervention.required=true, \
              a verification prompt has been shown to the user: stop browser automation, do not \
              call ask_user, do not click the challenge, and end your turn.",
             json!({
                 "type": "object",
                 "properties": {
+                    "session": {"type":"string", "enum":["shared", "workspace"], "description":"shared by default; workspace only after the user requests an isolated browser"},
                     "tabs_only": {"type": "boolean", "description": "List this conversation's tabs without reading a page"},
-                    "switch_tab_id": {"type": ["integer", "string"], "description": "Tab id returned by web_open_tab; selects that tab for this and later calls"},
+                    "switch_tab_id": {"type": ["integer", "string"], "description": "Tab id from web_open_tab or web_scan; unscoped tabs require explicit user confirmation"},
                     "text_only": {"type": "boolean", "description": "Return page text without the actionable-element snapshot"},
                     "mode": {"type": "string", "description": "default | text | article. article adds images[], figures[], code_blocks[]"}
                 }
@@ -1712,18 +1958,25 @@ impl Tool for WebScanTool {
     }
 
     async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
+        let bridge = match self.bridge.for_tool(args, env) {
+            Ok(bridge) => bridge,
+            Err(error) => return ToolResult::fail(error),
+        };
         let scope = scope(env);
         if args
             .get("tabs_only")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            return ToolResult::ok(render(&self.bridge.owned_tabs(&scope)));
+            return ToolResult::ok(render(&bridge.owned_tabs(&scope)));
         }
         let tab = match tab_arg(args) {
             Ok(tab) => tab,
             Err(problem) => return ToolResult::fail(problem),
         };
+        if let Err(problem) = bridge.authorize_tab(&scope, tab, env).await {
+            return ToolResult::fail(problem);
+        }
         let text_only = args
             .get("text_only")
             .and_then(Value::as_bool)
@@ -1733,7 +1986,7 @@ impl Tool for WebScanTool {
             None if text_only => "text",
             None => "default",
         };
-        finish(self.bridge.scan(&scope, &turn(env), tab, mode).await)
+        finish(bridge.scan(&scope, &turn(env), tab, mode).await)
     }
 }
 
@@ -1751,7 +2004,7 @@ impl Tool for WebExecuteJsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             self.name(),
-            "Execute JavaScript in a tab this conversation opened in the user's real \
+            "Execute JavaScript in a tab this conversation opened or the user shared in the user's real \
              Chrome/Chromium session. The extension waits until the tab's document is \
              complete before running the script, and waits again if the script navigates. \
              The result includes ready; if ready is false, scan again before clicking. Call \
@@ -1763,6 +2016,7 @@ impl Tool for WebExecuteJsTool {
             json!({
                 "type": "object",
                 "properties": {
+                    "session": {"type":"string", "enum":["shared", "workspace"], "description":"shared by default; workspace only after the user requests an isolated browser"},
                     "script": {"type": "string", "description": "JavaScript to run in the page, or the tabs close command"},
                     "switch_tab_id": {"type": ["integer", "string"], "description": "Tab id returned by web_open_tab"},
                     "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MS, "description": "Execution timeout in milliseconds (default 15000)"}
@@ -1789,6 +2043,10 @@ impl Tool for WebExecuteJsTool {
     }
 
     async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
+        let bridge = match self.bridge.for_tool(args, env) {
+            Ok(bridge) => bridge,
+            Err(error) => return ToolResult::fail(error),
+        };
         let script = args
             .get("script")
             .and_then(Value::as_str)
@@ -1803,8 +2061,11 @@ impl Tool for WebExecuteJsTool {
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(1, MAX_TIMEOUT_MS);
         let filters = browser_filters::load(&self.store).await;
+        if let Err(problem) = bridge.authorize_tab(&scope(env), tab, env).await {
+            return ToolResult::fail(problem);
+        }
         finish(
-            self.bridge
+            bridge
                 .execute(
                     &scope(env),
                     &turn(env),
@@ -1835,7 +2096,7 @@ impl Tool for WebScreenshotTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             self.name(),
-            "Look at what a tab this conversation opened in the user's real Chrome/Chromium \
+            "Look at what a tab this conversation opened or the user shared in the user's real Chrome/Chromium \
              session is showing. Waits until the tab's document is complete before capturing. \
              Use it when web_scan's text and element snapshot is not enough: rendered layout, a \
              chart or diagram, a canvas/WebGL page, a QR code, a PDF or image viewer, or a page \
@@ -1846,7 +2107,8 @@ impl Tool for WebScreenshotTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "switch_tab_id": {"type": ["integer", "string"], "description": "Tab id returned by web_open_tab; selects that tab for this and later calls"},
+                    "session": {"type":"string", "enum":["shared", "workspace"], "description":"shared by default; workspace only after the user requests an isolated browser"},
+                    "switch_tab_id": {"type": ["integer", "string"], "description": "Tab id from web_open_tab or web_scan; unscoped tabs require explicit user confirmation"},
                     "question": {"type": "string", "description": "What to look for in the screenshot, e.g. 'is the login QR code visible and not expired?'"},
                     "full_page": {"type": "boolean"},
                     "selector": {"type": "string"},
@@ -1868,6 +2130,10 @@ impl Tool for WebScreenshotTool {
     }
 
     async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
+        let bridge = match self.bridge.for_tool(args, env) {
+            Ok(bridge) => bridge,
+            Err(error) => return ToolResult::fail(error),
+        };
         let tab = match tab_arg(args) {
             Ok(tab) => tab,
             Err(problem) => return ToolResult::fail(problem),
@@ -1891,8 +2157,10 @@ impl Tool for WebScreenshotTool {
             },
             None => None,
         };
-        let (tab, data) = match self
-            .bridge
+        if let Err(problem) = bridge.authorize_tab(&scope(env), tab, env).await {
+            return ToolResult::fail(problem);
+        }
+        let (tab, data) = match bridge
             .screenshot(&scope(env), tab, persist.then_some((full_page, selector)))
             .await
         {
@@ -1948,6 +2216,7 @@ pub(crate) struct Slot {
     addr: Mutex<String>,
     /// How the user's browser is started; none in a test.
     launcher: Mutex<Option<Launcher>>,
+    panel: panel::State,
 }
 
 impl Default for Slot {
@@ -1957,6 +2226,7 @@ impl Default for Slot {
             problem: Mutex::default(),
             addr: Mutex::new(BRIDGE_ADDR.into()),
             launcher: Mutex::new((!cfg!(test)).then(Launcher::system)),
+            panel: panel::State::default(),
         }
     }
 }
@@ -2118,11 +2388,14 @@ impl crate::Server {
             extension,
             launcher: slot.launcher.lock().unwrap().clone(),
             launch_wait: AUTO_LAUNCH_WAIT,
+            workspace_root: Some(self.0.config.data.clone()),
+            ..Default::default()
         };
         let addr = slot.addr.lock().unwrap().clone();
         match Bridge::start_with(&addr, options).await {
             Ok(bridge) => {
                 *bridge.extension_error.lock().unwrap() = synced;
+                panel::start(self, &bridge);
                 *slot.bridge.lock().unwrap() = Some(bridge);
                 *slot.problem.lock().unwrap() = None;
             }
@@ -2134,8 +2407,10 @@ impl crate::Server {
     /// settled without holding up what comes after the turn.
     pub(crate) fn browser_turn_over(&self, turn: &str) {
         if let Some(bridge) = self.0.browser.bridge() {
-            let turn = turn.to_owned();
-            tokio::spawn(async move { bridge.complete_turn(&turn).await });
+            for bridge in bridge.all_bridges() {
+                let turn = turn.to_owned();
+                tokio::spawn(async move { bridge.complete_turn(&turn).await });
+            }
         }
     }
 
@@ -2161,14 +2436,24 @@ impl crate::Server {
             extension: status.update_required.then_some(status),
             ..Default::default()
         };
-        for prompt in bridge.cleanups() {
-            if self.frame_in_project(&prompt.frame_id, project).await {
-                alerts.cleanups.push(prompt);
+        for bridge in bridge.all_bridges() {
+            for prompt in bridge.cleanups() {
+                if self.frame_in_project(&prompt.frame_id, project).await {
+                    if let Some(existing) = alerts
+                        .cleanups
+                        .iter_mut()
+                        .find(|p| p.turn_id == prompt.turn_id)
+                    {
+                        existing.tabs.extend(prompt.tabs);
+                    } else {
+                        alerts.cleanups.push(prompt);
+                    }
+                }
             }
-        }
-        for tab in bridge.needs_human() {
-            if self.frame_in_project(&tab.frame_id, project).await {
-                alerts.needs_human.push(tab);
+            for tab in bridge.needs_human() {
+                if self.frame_in_project(&tab.frame_id, project).await {
+                    alerts.needs_human.push(tab);
+                }
             }
         }
         Ok(alerts)
@@ -2189,19 +2474,42 @@ impl crate::Server {
     ) -> Result<Vec<i64>> {
         let bridge = self.running_bridge()?;
         if tabs.is_empty() {
-            bridge.dismiss_cleanup(turn);
+            for bridge in bridge.all_bridges() {
+                bridge.dismiss_cleanup(turn);
+            }
             return Ok(Vec::new());
         }
-        bridge
-            .confirm_cleanup(turn, &tabs)
-            .await
-            .map_err(anyhow::Error::msg)
+        let mut closed = Vec::new();
+        // Validate every lane before closing anything. Generation-specific
+        // names prevent old prompts from reaching a restarted browser.
+        for tab in &tabs {
+            bridge.on_lane(&tab.session).map_err(anyhow::Error::msg)?;
+        }
+        for target in bridge.all_bridges() {
+            if !target.cleanups().iter().any(|p| p.turn_id == turn) {
+                continue;
+            }
+            let chosen: Vec<_> = tabs
+                .iter()
+                .filter(|t| t.session == target.lane)
+                .cloned()
+                .collect();
+            closed.extend(
+                target
+                    .confirm_cleanup(turn, &chosen)
+                    .await
+                    .map_err(anyhow::Error::msg)?,
+            );
+        }
+        Ok(closed)
     }
 
     /// Keeps all the tabs of an ended turn.
     pub async fn dismiss_browser_tab_cleanup(&self, turn: &str) -> Result<()> {
         if let Some(bridge) = self.0.browser.bridge() {
-            bridge.dismiss_cleanup(turn);
+            for bridge in bridge.all_bridges() {
+                bridge.dismiss_cleanup(turn);
+            }
         }
         Ok(())
     }
@@ -2211,16 +2519,36 @@ impl crate::Server {
         &self,
         tabs: Vec<BrowserNeedsHumanTab>,
     ) -> Result<BrowserNeedsHumanConfirmResult> {
-        self.running_bridge()?
-            .confirm_needs_human(&tabs)
-            .await
-            .map_err(anyhow::Error::msg)
+        let bridge = self.running_bridge()?;
+        for tab in &tabs {
+            bridge.on_lane(&tab.session).map_err(anyhow::Error::msg)?;
+        }
+        let mut result = BrowserNeedsHumanConfirmResult::default();
+        for target in bridge.all_bridges() {
+            let chosen: Vec<_> = tabs
+                .iter()
+                .filter(|t| t.session == target.lane)
+                .cloned()
+                .collect();
+            if !tabs.is_empty() && chosen.is_empty() {
+                continue;
+            }
+            let checked = target
+                .confirm_needs_human(&chosen)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            result.cleared.extend(checked.cleared);
+            result.still_required.extend(checked.still_required);
+        }
+        Ok(result)
     }
 
     /// Shows a tab that waits for a human in the browser.
-    pub async fn focus_browser_needs_human(&self, tab: i64) -> Result<()> {
+    pub async fn focus_browser_needs_human(&self, tab: BrowserNeedsHumanTab) -> Result<()> {
         self.running_bridge()?
-            .focus_needs_human(tab)
+            .on_lane(&tab.session)
+            .map_err(anyhow::Error::msg)?
+            .focus_needs_human(tab.tab_id)
             .await
             .map_err(anyhow::Error::msg)
     }
@@ -2270,6 +2598,25 @@ pub(crate) fn tools(bridge: &Arc<Bridge>, store: &Store) -> Vec<Box<dyn Tool>> {
         Box::new(WebScreenshotTool {
             bridge: bridge.clone(),
         }),
+        Box::new(assets::WebSaveAssetsTool {
+            bridge: bridge.clone(),
+            store: store.clone(),
+        }),
+        Box::new(chat::ChatTool::new(
+            bridge.clone(),
+            store.clone(),
+            chat::Action::Send,
+        )),
+        Box::new(chat::ChatTool::new(
+            bridge.clone(),
+            store.clone(),
+            chat::Action::Wait,
+        )),
+        Box::new(chat::ChatTool::new(
+            bridge.clone(),
+            store.clone(),
+            chat::Action::Read,
+        )),
     ]
 }
 
@@ -2277,6 +2624,8 @@ pub(crate) fn tools(bridge: &Arc<Bridge>, store: &Store) -> Vec<Box<dyn Tool>> {
 mod tests {
     use super::*;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    include!("browser_chat_tests.rs");
 
     type Socket = tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -2296,11 +2645,15 @@ mod tests {
             .map_err(|error| error.to_string())
     }
 
-    const CAPABILITIES: [&str; 4] = [
+    const CAPABILITIES: [&str; 8] = [
         "tab_scope",
         "runtime_reload",
         "full_page_screenshot",
         "selector_screenshot",
+        "asset_download",
+        "chat_turn",
+        "conditional_wait",
+        "chat_page_guard",
     ];
 
     async fn hello(socket: &mut Socket, tabs: Value) {
@@ -2440,7 +2793,7 @@ mod tests {
             .scan("c", "t", Some(7), "default")
             .await
             .unwrap_err()
-            .contains("not opened"));
+            .contains("outside this conversation's scope"));
         assert!(bridge
             .scan("c", "t", None, "default")
             .await
@@ -2686,6 +3039,90 @@ mod tests {
 
     const CAPTCHA: &str =
         "Are you a robot?\nPlease confirm you are a human by completing the captcha challenge.";
+
+    #[tokio::test]
+    async fn loading_tabs_keep_grants_human_holds_and_cleanup_until_closed() {
+        let bridge = Bridge::start("127.0.0.1:0").await.unwrap();
+        let mut extension = connect(&bridge, EXTENSION_ORIGIN).await.unwrap();
+        hello(&mut extension, json!([])).await;
+        settled(&bridge, |status| status.extension_version == "0.5.1").await;
+        let (connection, tx) = {
+            let state = bridge.state.lock().unwrap();
+            let link = state.link.as_ref().unwrap();
+            (link.id, link.tx.clone())
+        };
+        let snapshot = |tabs: Value, live: Option<Vec<i64>>, instance: &str| {
+            let mut message = json!({
+                "type":"ext_ready", "protocol_version":2,
+                "extension_version":"0.5.1", "capabilities":CAPABILITIES,
+                "browser_instance":instance, "tabs":tabs,
+            });
+            if let Some(ids) = live {
+                message["tab_ids"] = json!(ids);
+            }
+            assert!(bridge.receive(connection, &message, &tx));
+        };
+        snapshot(json!([]), Some(vec![]), "browser-1");
+        let paper = open_as(&bridge, &mut extension, "turn", 21, "https://paper.example").await;
+        let held = open_as(
+            &bridge,
+            &mut extension,
+            "held",
+            22,
+            "https://captcha.example",
+        )
+        .await;
+        bridge.select("c", 21);
+        bridge.apply_human_verification(22, &json!({"text":CAPTCHA}), "c", "held");
+        assert!(bridge.waits_for_human(22));
+
+        snapshot(json!([]), Some(vec![21, 22]), "browser-1");
+        assert!(bridge.owns("c", 21) && bridge.owns("c", 22));
+        assert_eq!(bridge.target("c", None).unwrap(), 21);
+        assert!(bridge.target("other", Some(21)).is_err());
+        assert!(bridge.owned_tabs("c")["tabs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(bridge.waits_for_human(22));
+        let TabCleanup::Prompt(prompt) = bridge.complete_turn("turn").await else {
+            panic!("a loading tab remains available for cleanup");
+        };
+        assert_eq!(prompt.tabs[0].tab_id, 21);
+        assert_eq!(prompt.tabs[0].url, "https://paper.example");
+        assert_eq!(bridge.complete_turn("held").await, TabCleanup::None);
+        let checked = bridge.confirm_needs_human(&[]).await.unwrap();
+        assert!(checked.cleared.is_empty());
+        assert_eq!(checked.still_required.len(), 1);
+
+        snapshot(
+            json!([paper.clone(), held.clone()]),
+            Some(vec![21, 22]),
+            "browser-1",
+        );
+        assert!(bridge.owns("c", 21));
+        assert_eq!(bridge.cleanups(), vec![prompt]);
+        snapshot(json!([held.clone()]), Some(vec![22]), "browser-1");
+        assert!(!bridge.owns("c", 21));
+        assert!(bridge.cleanups().is_empty());
+
+        // Reusing a closed id cannot resurrect its old grant.
+        snapshot(json!([paper, held]), Some(vec![21, 22]), "browser-1");
+        assert!(!bridge.owns("c", 21));
+        assert!(bridge.owns("c", 22));
+        // The fallback for older extensions still treats absence as closed.
+        snapshot(json!([]), None, "browser-1");
+        assert!(!bridge.owns("c", 22));
+        assert!(!bridge.waits_for_human(22));
+
+        bridge.adopt("c", "unended", &[(23, None)]);
+        snapshot(json!([]), Some(vec![23]), "browser-1");
+        assert!(bridge.owns("c", 23));
+        snapshot(json!([]), Some(vec![23]), "browser-2");
+        assert!(!bridge.owns("c", 23));
+        assert_eq!(bridge.complete_turn("unended").await, TabCleanup::None);
+        bridge.stop();
+    }
 
     #[tokio::test]
     async fn the_tabs_a_turn_opened_are_offered_for_closing_when_it_ends() {
@@ -3015,6 +3452,444 @@ mod tests {
         root: PathBuf,
     }
 
+    struct AssetEnv {
+        root: PathBuf,
+        stopped: std::sync::atomic::AtomicBool,
+        changed: Mutex<Vec<String>>,
+    }
+
+    struct ShareEnv {
+        accepted: bool,
+        prompts: Mutex<Vec<String>>,
+        during: Option<Box<dyn Fn() + Send + Sync>>,
+        wait: bool,
+        stopped: std::sync::atomic::AtomicBool,
+    }
+    impl ShareEnv {
+        fn new(accepted: bool) -> Self {
+            Self {
+                accepted,
+                prompts: Default::default(),
+                during: None,
+                wait: false,
+                stopped: false.into(),
+            }
+        }
+    }
+    #[async_trait]
+    impl ToolEnv for ShareEnv {
+        fn project_root(&self) -> &std::path::Path {
+            std::path::Path::new(".")
+        }
+        fn frame_id(&self) -> Option<&str> {
+            Some("c")
+        }
+        fn turn_id(&self) -> Option<&str> {
+            Some("sharing-turn")
+        }
+        fn is_cancelled(&self) -> bool {
+            self.stopped.load(Ordering::Relaxed)
+        }
+        async fn emit(&self, _: wisp_tools::ToolEvent) {}
+        async fn confirm(&self, message: &str) -> bool {
+            self.prompts.lock().unwrap().push(message.into());
+            if let Some(during) = &self.during {
+                during();
+            }
+            if self.wait {
+                std::future::pending::<()>().await;
+            }
+            self.accepted
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_tab_sharing_requires_yes_keeps_other_conversations_private_and_skips_cleanup()
+    {
+        let bridge = bridge_with(Options::default()).await;
+        let mut extension = connect(&bridge, EXTENSION_ORIGIN).await.unwrap();
+        hello(
+            &mut extension,
+            json!([
+                {"id":7,"url":"https://example.org/article","title":"User article"},
+                {"id":8,"url":"chrome://extensions","title":"Internal"},
+                {"id":9,"url":"https://other.example/private","title":"Other conversation"}
+            ]),
+        )
+        .await;
+        settled(&bridge, |status| status.tabs == 3).await;
+        bridge.adopt("other", "other-turn", &[(9, None)]);
+        let denied = ShareEnv::new(false);
+        let tool = WebScanTool {
+            bridge: bridge.clone(),
+        };
+        let list = tool.run(&json!({"tabs_only":true}), &denied).await;
+        let list: Value = serde_json::from_str(&list.content).unwrap();
+        assert_eq!(list["tabs"], json!([]));
+        assert_eq!(list["unscoped_tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(list["unscoped_tabs"][0]["id"], 7);
+        assert!(denied.prompts.lock().unwrap().is_empty());
+        let result = tool.run(&json!({"switch_tab_id":7}), &denied).await;
+        assert!(!result.success && result.content.contains("not shared"));
+        assert!(!bridge.owns("c", 7));
+        assert!(bridge.state.lock().unwrap().pending.is_empty());
+        let question = denied.prompts.lock().unwrap()[0].clone();
+        assert!(
+            question.contains("https://example.org/article") && question.contains("User article")
+        );
+        assert!(!tool.run(&json!({"switch_tab_id":9}), &denied).await.success);
+        assert_eq!(denied.prompts.lock().unwrap().len(), 1);
+        let accepted = Arc::new(ShareEnv::new(true));
+        let scan = {
+            let env = accepted.clone();
+            tokio::spawn(async move { tool.run(&json!({"switch_tab_id":7}), env.as_ref()).await })
+        };
+        let request = asked(&mut extension).await;
+        assert_eq!(request["tabId"], 7);
+        answer(
+            &mut extension,
+            &request,
+            json!({"result":{"text":"Article text"}}),
+        )
+        .await;
+        assert!(scan.await.unwrap().success);
+        assert!(bridge.owns("c", 7));
+        assert_eq!(bridge.target("c", None).unwrap(), 7);
+        assert!(bridge.owned_tabs("c")["unscoped_tabs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        bridge
+            .authorize_tab("c", Some(7), accepted.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(accepted.prompts.lock().unwrap().len(), 1);
+        assert_eq!(bridge.complete_turn("sharing-turn").await, TabCleanup::None);
+        assert!(bridge.owns("c", 7));
+        bridge.stop();
+    }
+
+    #[tokio::test]
+    async fn browser_tab_sharing_rechecks_navigation_connection_and_ownership_after_yes() {
+        for race in ["navigation", "closed", "reconnected", "claimed"] {
+            let bridge = bridge_with(Options::default()).await;
+            let mut extension = connect(&bridge, EXTENSION_ORIGIN).await.unwrap();
+            hello(
+                &mut extension,
+                json!([{"id":7,"url":"https://example.org/old","title":"Old"}]),
+            )
+            .await;
+            settled(&bridge, |status| status.tabs == 1).await;
+            let mut env = ShareEnv::new(true);
+            let changing = bridge.clone();
+            env.during = Some(Box::new(move || {
+                let mut state = changing.state.lock().unwrap();
+                match race {
+                    "navigation" => state.tabs[0].url = "https://changed.example/".into(),
+                    "closed" => state.tabs.clear(),
+                    "reconnected" => state.link.as_mut().unwrap().id += 1,
+                    "claimed" => {
+                        state.owned.insert("other".into(), vec![7]);
+                    }
+                    _ => unreachable!(),
+                }
+            }));
+            assert!(
+                bridge.authorize_tab("c", Some(7), &env).await.is_err(),
+                "{race}"
+            );
+            assert!(!bridge.owns("c", 7), "{race}");
+            assert!(bridge.state.lock().unwrap().pending.is_empty());
+            bridge.stop();
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_tab_sharing_stop_releases_a_pending_confirmation() {
+        let bridge = bridge_with(Options::default()).await;
+        let mut extension = connect(&bridge, EXTENSION_ORIGIN).await.unwrap();
+        hello(
+            &mut extension,
+            json!([{"id":7,"url":"https://example.org/","title":"User"}]),
+        )
+        .await;
+        settled(&bridge, |status| status.tabs == 1).await;
+        let mut pending = ShareEnv::new(true);
+        pending.wait = true;
+        let env = Arc::new(pending);
+        let waiting = {
+            let (bridge, env) = (bridge.clone(), env.clone());
+            tokio::spawn(async move { bridge.authorize_tab("c", Some(7), env.as_ref()).await })
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while env.prompts.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        env.stopped.store(true, Ordering::Relaxed);
+        assert!(tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        assert!(!bridge.owns("c", 7));
+        bridge.stop();
+    }
+    #[async_trait]
+    impl ToolEnv for AssetEnv {
+        fn project_root(&self) -> &std::path::Path {
+            &self.root
+        }
+        fn frame_id(&self) -> Option<&str> {
+            Some("c")
+        }
+        fn is_cancelled(&self) -> bool {
+            self.stopped.load(Ordering::Relaxed)
+        }
+        async fn confirm(&self, _: &str) -> bool {
+            true
+        }
+        async fn emit(&self, event: wisp_tools::ToolEvent) {
+            if let wisp_tools::ToolEvent::FileChanged { path } = event {
+                self.changed.lock().unwrap().push(path);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_assets_download_files_without_overwriting_and_reject_unrelated_staged_paths() {
+        let (store, _temp) = settings_store().await;
+        let project = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let staging = downloads.path().join("WispBrowserStaging");
+        std::fs::create_dir(&staging).unwrap();
+        let bridge = bridge_with(Options::default()).await;
+        let mut extension = connect(&bridge, EXTENSION_ORIGIN).await.unwrap();
+        hello(&mut extension, json!([])).await;
+        settled(&bridge, |status| {
+            status.connected && !status.extension_version.is_empty()
+        })
+        .await;
+        open_as(
+            &bridge,
+            &mut extension,
+            "t1",
+            21,
+            "https://example.org/paper",
+        )
+        .await;
+        let env = Arc::new(AssetEnv {
+            root: project.path().into(),
+            stopped: Default::default(),
+            changed: Default::default(),
+        });
+        for (index, bytes) in [
+            b"first pdf".as_slice(),
+            b"second pdf".as_slice(),
+            b"must not copy".as_slice(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tool = assets::WebSaveAssetsTool {
+                bridge: bridge.clone(),
+                store: store.clone(),
+            };
+            assert_eq!(tool.minimum_approval(), Approval::Ask);
+            let running = {
+                let env = env.clone();
+                tokio::spawn(async move {
+                    tool.run(&json!({"urls":["https://example.org/paper.pdf"],"referrer":"https://example.org/paper"}), env.as_ref()).await
+                })
+            };
+            let request = asked(&mut extension).await;
+            assert_eq!(request["tabId"], 21);
+            let command: Value = serde_json::from_str(request["code"].as_str().unwrap()).unwrap();
+            assert_eq!(command["cmd"], "download");
+            assert_eq!(command["referrer"], "https://example.org/paper");
+            let name = command["filename"].as_str().unwrap();
+            let file = staging.join(if index == 2 {
+                "unrelated-secret.txt"
+            } else {
+                name
+            });
+            std::fs::write(&file, bytes).unwrap();
+            answer(&mut extension, &request, json!({"result":{"ok":true,"state":"complete","absolute_path":file,"bytes":bytes.len(),"final_url":"https://cdn.example.org/paper.pdf"}})).await;
+            let result = running.await.unwrap();
+            if index == 2 {
+                assert!(
+                    !result.success && result.content.contains("staging path"),
+                    "{}",
+                    result.content
+                );
+                assert_eq!(env.changed.lock().unwrap().len(), 2);
+            } else {
+                assert!(result.success, "{}", result.content);
+                let value: Value = serde_json::from_str(&result.content).unwrap();
+                let path = value["saved"][0]["path"].as_str().unwrap();
+                assert_eq!(std::fs::read(project.path().join(path)).unwrap(), bytes);
+                assert_eq!(
+                    value["saved"][0]["sha256"],
+                    hex::encode(Sha256::digest(bytes))
+                );
+                assert_eq!(env.changed.lock().unwrap().last().unwrap(), path);
+            }
+        }
+        assert_eq!(
+            std::fs::read(project.path().join("browser-assets/paper.pdf")).unwrap(),
+            b"first pdf"
+        );
+        bridge.stop();
+    }
+
+    #[tokio::test]
+    async fn browser_assets_stop_drops_pending_requests_and_writes_no_file() {
+        let (store, _temp) = settings_store().await;
+        let project = tempfile::tempdir().unwrap();
+        let bridge = bridge_with(Options::default()).await;
+        let mut extension = connect(&bridge, EXTENSION_ORIGIN).await.unwrap();
+        hello(&mut extension, json!([])).await;
+        settled(&bridge, |status| {
+            status.connected && !status.extension_version.is_empty()
+        })
+        .await;
+        open_as(&bridge, &mut extension, "t1", 21, "https://example.org").await;
+        let env = Arc::new(AssetEnv {
+            root: project.path().into(),
+            stopped: Default::default(),
+            changed: Default::default(),
+        });
+        let tool = assets::WebSaveAssetsTool {
+            bridge: bridge.clone(),
+            store,
+        };
+        let running = {
+            let env = env.clone();
+            tokio::spawn(async move {
+                tool.run(
+                    &json!({"urls":["https://example.org/data.zip"]}),
+                    env.as_ref(),
+                )
+                .await
+            })
+        };
+        let request = asked(&mut extension).await;
+        env.stopped.store(true, Ordering::Relaxed);
+        let result = tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!result.success && result.content.contains("stopped"));
+        assert!(bridge.state.lock().unwrap().pending.is_empty());
+        assert!(env.changed.lock().unwrap().is_empty());
+        assert!(!project.path().join("browser-assets").exists());
+        // A late extension response must not revive a cancelled operation.
+        answer(&mut extension, &request, json!({"result":{"ok":true}})).await;
+        bridge.stop();
+    }
+
+    #[tokio::test]
+    async fn browser_assets_report_successful_files_when_a_later_download_fails() {
+        let (store, _temp) = settings_store().await;
+        let project = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let staging = downloads.path().join("WispBrowserStaging");
+        std::fs::create_dir(&staging).unwrap();
+        let bridge = bridge_with(Options::default()).await;
+        let mut extension = connect(&bridge, EXTENSION_ORIGIN).await.unwrap();
+        hello(&mut extension, json!([])).await;
+        settled(&bridge, |status| !status.extension_version.is_empty()).await;
+        open_as(&bridge, &mut extension, "t1", 21, "https://example.org").await;
+        let tool = assets::WebSaveAssetsTool {
+            bridge: bridge.clone(),
+            store,
+        };
+        let env = Arc::new(AssetEnv {
+            root: project.path().into(),
+            stopped: Default::default(),
+            changed: Default::default(),
+        });
+        let downloading = {
+            let env = env.clone();
+            tokio::spawn(async move {
+                tool.run(
+                    &json!({"urls":["https://example.org/one.pdf","https://example.org/two.pdf"]}),
+                    env.as_ref(),
+                )
+                .await
+            })
+        };
+        let request = asked(&mut extension).await;
+        let command: Value = serde_json::from_str(request["code"].as_str().unwrap()).unwrap();
+        let file = staging.join(command["filename"].as_str().unwrap());
+        std::fs::write(&file, b"one").unwrap();
+        answer(
+            &mut extension,
+            &request,
+            json!({"result":{"ok":true,"state":"complete","absolute_path":file,"bytes":3}}),
+        )
+        .await;
+        let request = asked(&mut extension).await;
+        answer(
+            &mut extension,
+            &request,
+            json!({"result":{"ok":false,"state":"interrupted"}}),
+        )
+        .await;
+        let result = downloading.await.unwrap();
+        assert!(
+            !result.success && result.content.contains("Already saved assets"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.contains("browser-assets/one.pdf"));
+        assert_eq!(*env.changed.lock().unwrap(), ["browser-assets/one.pdf"]);
+        assert_eq!(
+            std::fs::read(project.path().join("browser-assets/one.pdf")).unwrap(),
+            b"one"
+        );
+        assert!(!project.path().join("browser-assets/two.pdf").exists());
+        bridge.stop();
+    }
+
+    #[tokio::test]
+    async fn browser_assets_validate_the_whole_batch_and_scope_before_downloading() {
+        let (store, _temp) = settings_store().await;
+        store
+            .set_setting(
+                "browser_url_filters",
+                r#"{"block":[{"host":"blocked.example","reason":"private"}],"prefer":[]}"#,
+            )
+            .await
+            .unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let env = Env {
+            root: project.path().into(),
+        };
+        let bridge = bridge_with(Options::default()).await;
+        let tool = assets::WebSaveAssetsTool {
+            bridge: bridge.clone(),
+            store,
+        };
+        for args in [
+            json!({"urls":[]}),
+            json!({"urls":["https://ok.example/a",null]}),
+            json!({"urls":["file:///secret"]}),
+            json!({"urls":["https://blocked.example/a"]}),
+            json!({"urls":["https://ok.example/a"],"dest_dir":"../outside"}),
+            json!({"urls":["https://ok.example/a"],"switch_tab_id":42}),
+            json!({"urls":["https://ok.example/a"],"session":"workspace"}),
+        ] {
+            let result = tool.run(&args, &env).await;
+            assert!(!result.success, "{args}: {}", result.content);
+        }
+        assert!(bridge.state.lock().unwrap().pending.is_empty());
+        assert!(!project.path().join("browser-assets").exists());
+        bridge.stop();
+    }
+
     #[async_trait]
     impl ToolEnv for Env {
         fn project_root(&self) -> &std::path::Path {
@@ -3159,6 +4034,12 @@ mod tests {
         bridge.ensure_extension(None).await;
         assert_eq!(launches.lock().unwrap().len(), 3);
         bridge.stop();
+        bridge.ensure_extension(None).await;
+        assert_eq!(
+            launches.lock().unwrap().len(),
+            3,
+            "a disabled bridge never auto-launches a browser"
+        );
     }
 
     /// The extension the repository ships, and a managed copy's folder.

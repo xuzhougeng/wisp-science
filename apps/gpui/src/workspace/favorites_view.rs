@@ -219,10 +219,14 @@ impl Workspace {
                 if this.reveal_request != request || !this.state.current(&selection) {
                     return;
                 }
-                if let Some(index) = found.and_then(|seq| {
-                    this.rows.iter().position(|item| {
-                        item.seq == Some(seq) && matches!(item.role.as_str(), "user" | "assistant")
-                    })
+                if let Some((index, found)) = found.and_then(|found| {
+                    this.rows
+                        .iter()
+                        .position(|item| {
+                            item.seq == Some(found.seq)
+                                && matches!(item.role.as_str(), "user" | "assistant")
+                        })
+                        .map(|index| (index, found))
                 }) {
                     this.show_centre(None, window, cx);
                     let row = &this.rows[index];
@@ -233,7 +237,13 @@ impl Workspace {
                             .insert(format!("question-{}", crate::present::tool_key(row, index)));
                         this.list.splice(index..index + 1, 1);
                     }
-                    this.list.scroll_to_reveal_item(index);
+                    this.precise_reveal = found.excerpt.map(|text| (found.seq, text));
+                    // First measure the row; its text view then supplies the
+                    // exact line position inside even a very tall answer.
+                    this.list.scroll_to(ListOffset {
+                        item_ix: index,
+                        offset_in_item: px(0.),
+                    });
                 } else {
                     this.notice =
                         Some(tr("This passage could not be found in the conversation.").into());
@@ -309,6 +319,7 @@ impl Workspace {
                     .xsmall()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.reveal_request = this.reveal_request.wrapping_add(1);
+                        this.precise_reveal = None;
                         this.pending_reveal = Some(passage.clone());
                         this.reveal_after_history(window, cx);
                     })),

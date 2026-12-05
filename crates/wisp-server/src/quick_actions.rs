@@ -9,36 +9,14 @@
 //! start, those this desktop can hold as they are.
 
 use anyhow::{bail, ensure, Result};
-use serde::{Deserialize, Serialize};
+pub use wisp_dto::native_quick_actions::{QuickAction, QuickActionInput};
 use wisp_store::Store;
 
 pub(crate) const KEY: &str = "desktop.quick_actions";
 pub(crate) const NAME_LIMIT: usize = 60;
 pub(crate) const PROMPT_LIMIT: usize = 8_000;
 pub(crate) const LIMIT: usize = 40;
-
-/// A named request.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QuickAction {
-    pub id: String,
-    pub name: String,
-    /// What is put into the composer, or, with a workflow, told to its
-    /// tasks before what was typed. Optional with a workflow.
-    pub prompt: String,
-    /// The library's workflow it starts as agents; empty puts the prompt
-    /// into the composer instead.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub workflow: String,
-}
-
-/// What the form sends: `id` empty adds an action.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QuickActionInput {
-    pub id: String,
-    pub name: String,
-    pub prompt: String,
-    pub workflow: String,
-}
+pub(crate) const DESCRIPTION_LIMIT: usize = 4_000;
 
 /// What a desktop that never saved any starts with. They are the user's
 /// from then on: changed or removed like any other.
@@ -79,16 +57,56 @@ pub(crate) fn starters() -> Vec<QuickAction> {
         name: name.into(),
         prompt: prompt.into(),
         workflow: String::new(),
+        ..Default::default()
     })
     .collect()
 }
 
+pub(crate) fn builtin_literature() -> QuickAction {
+    use wisp_dto::native_quick_actions::{LITERATURE_ACTION_ID, LITERATURE_DESCRIPTION};
+    QuickAction {
+        id: LITERATURE_ACTION_ID.into(),
+        name: "Research literature".into(),
+        description: LITERATURE_DESCRIPTION.into(),
+        icon: "search".into(),
+        workflow: wisp_core::builtin_workflows::LITERATURE_TEMPLATE_ID.into(),
+        ..Default::default()
+    }
+}
+
+/// Only the compiled action's label, enable state and list position are editable.
+fn pin_builtin(action: &mut QuickAction) {
+    if action.is_builtin() {
+        let canonical = builtin_literature();
+        action.prompt = canonical.prompt;
+        action.workflow = canonical.workflow;
+        action.description = canonical.description;
+        action.icon = canonical.icon;
+    }
+}
+
 pub(crate) async fn list(store: &Store) -> Vec<QuickAction> {
-    match store.get_setting(KEY).await.ok().flatten() {
+    let mut actions: Vec<QuickAction> = match store.get_setting(KEY).await.ok().flatten() {
         // Saved, even as an empty list: the user removed them all.
         Some(saved) => serde_json::from_str(&saved).unwrap_or_default(),
         None => starters(),
+    };
+    let mut found = false;
+    actions.retain_mut(|action| {
+        if !action.is_builtin() {
+            return true;
+        }
+        if found {
+            return false;
+        }
+        found = true;
+        pin_builtin(action);
+        true
+    });
+    if !found {
+        actions.push(builtin_literature());
     }
+    actions
 }
 
 pub(crate) async fn save(store: &Store, actions: &[QuickAction]) -> Result<()> {
@@ -98,7 +116,9 @@ pub(crate) async fn save(store: &Store, actions: &[QuickAction]) -> Result<()> {
 }
 
 /// Adds an action or changes one.
-pub(crate) async fn upsert(store: &Store, input: QuickActionInput) -> Result<Vec<QuickAction>> {
+pub(crate) async fn upsert(store: &Store, mut input: QuickActionInput) -> Result<Vec<QuickAction>> {
+    pin_builtin(&mut input);
+    let (description, icon) = metadata(&input.description, &input.icon)?;
     let name = input.name.trim();
     // What follows a prompt is typed after it: its end is kept as written.
     let prompt = input.prompt.trim_start();
@@ -125,13 +145,20 @@ pub(crate) async fn upsert(store: &Store, input: QuickActionInput) -> Result<Vec
         "A request is at most {PROMPT_LIMIT} characters"
     );
     let mut actions = list(store).await;
-    let taken = actions.iter().any(|action| {
-        action.id != input.id && action.name.trim().to_lowercase() == name.to_lowercase()
-    });
+    // Introducing a compiled label must not prevent editing an older personal
+    // action that already used it. Renames/new actions still require a free name.
+    let keeps_name = !input.id.is_empty()
+        && actions
+            .iter()
+            .any(|action| action.id == input.id && action.name == name);
+    let taken = !keeps_name
+        && actions.iter().any(|action| {
+            action.id != input.id && action.name.trim().to_lowercase() == name.to_lowercase()
+        });
     ensure!(!taken, "Another action is already called \"{name}\"");
     if input.id.is_empty() {
         ensure!(
-            actions.len() < LIMIT,
+            actions.iter().filter(|action| !action.is_builtin()).count() < LIMIT,
             "There are already {LIMIT} quick actions; remove one first"
         );
         actions.push(QuickAction {
@@ -139,6 +166,9 @@ pub(crate) async fn upsert(store: &Store, input: QuickActionInput) -> Result<Vec
             name: name.into(),
             prompt: prompt.into(),
             workflow: workflow.into(),
+            description: description.clone(),
+            icon: icon.clone(),
+            enabled: input.enabled,
         });
     } else {
         let Some(action) = actions.iter_mut().find(|action| action.id == input.id) else {
@@ -147,12 +177,70 @@ pub(crate) async fn upsert(store: &Store, input: QuickActionInput) -> Result<Vec
         action.name = name.into();
         action.prompt = prompt.into();
         action.workflow = workflow.into();
+        action.description = description;
+        action.icon = icon;
+        action.enabled = input.enabled;
     }
     save(store, &actions).await?;
     Ok(actions)
 }
 
+/// Presentation metadata never becomes an agent instruction.
+pub(crate) fn metadata(description: &str, icon: &str) -> Result<(String, String)> {
+    let description = description.trim();
+    ensure!(
+        description.chars().count() <= DESCRIPTION_LIMIT,
+        "A quick action description is at most {DESCRIPTION_LIMIT} characters"
+    );
+    let icon = icon.trim();
+    ensure!(
+        icon.len() <= 64
+            && icon
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'),
+        "A quick action icon must be a name of at most 64 lowercase letters, digits or hyphens"
+    );
+    Ok((description.into(), icon.into()))
+}
+
+pub(crate) async fn set_enabled(
+    store: &Store,
+    id: &str,
+    enabled: bool,
+) -> Result<Vec<QuickAction>> {
+    let mut actions = list(store).await;
+    let action = actions
+        .iter_mut()
+        .find(|action| action.id == id)
+        .ok_or_else(|| anyhow::anyhow!("That action is no longer there"))?;
+    action.enabled = enabled;
+    save(store, &actions).await?;
+    Ok(actions)
+}
+
+pub(crate) async fn shift(store: &Store, id: &str, earlier: bool) -> Result<Vec<QuickAction>> {
+    let mut actions = list(store).await;
+    let index = actions
+        .iter()
+        .position(|action| action.id == id)
+        .ok_or_else(|| anyhow::anyhow!("That action is no longer there"))?;
+    let target = if earlier {
+        index.checked_sub(1)
+    } else {
+        index.checked_add(1).filter(|&at| at < actions.len())
+    };
+    if let Some(target) = target {
+        actions.swap(index, target);
+        save(store, &actions).await?;
+    }
+    Ok(actions)
+}
+
 pub(crate) async fn remove(store: &Store, id: &str) -> Result<Vec<QuickAction>> {
+    ensure!(
+        id != wisp_dto::native_quick_actions::LITERATURE_ACTION_ID,
+        "Built-in quick actions cannot be removed; disable them instead"
+    );
     let mut actions = list(store).await;
     let before = actions.len();
     actions.retain(|action| action.id != id);
@@ -165,13 +253,136 @@ pub(crate) async fn remove(store: &Store, id: &str) -> Result<Vec<QuickAction>> 
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn builtin_literature_pins_behavior_but_keeps_label_enabled_and_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
+        let canonical = builtin_literature();
+        let mut changed = canonical.clone();
+        changed.name = "我的文献调研".into();
+        changed.enabled = false;
+        changed.workflow = "missing".into();
+        changed.prompt = "Run something else".into();
+        changed.icon = "../bad".into();
+        changed.description = "tampered".into();
+        let saved = upsert(&store, changed).await.unwrap();
+        let action = saved.last().unwrap();
+        assert_eq!(action.name, "我的文献调研");
+        assert!(!action.enabled);
+        assert!(!action.starts_workflow());
+        assert_eq!(action.workflow, canonical.workflow);
+        assert_eq!(action.description, canonical.description);
+        assert_eq!(action.icon, canonical.icon);
+        assert_eq!(action.prompt, canonical.prompt);
+        let id = action.id.clone();
+        let moved = shift(&store, &id, true).await.unwrap();
+        assert_eq!(moved[moved.len() - 2].id, id);
+        assert_eq!(list(&store).await, moved);
+        assert!(remove(&store, &id).await.is_err());
+        assert_eq!(list(&store).await, moved);
+        let enabled = set_enabled(&store, &id, true).await.unwrap();
+        let current = enabled.iter().find(|a| a.id == id).unwrap();
+        assert!(current.offered(true));
+        assert!(!current.offered(false));
+        assert_eq!(current.name, "我的文献调研");
+        // A forged/duplicated persisted compiled row never changes its behavior.
+        let mut forged = current.clone();
+        forged.workflow = "other".into();
+        forged.icon = "other".into();
+        save(&store, &[forged.clone(), forged]).await.unwrap();
+        assert_eq!(list(&store).await, [current.clone()]);
+        save(&store, &[]).await.unwrap();
+        assert_eq!(list(&store).await, [canonical]);
+        let personal = input("old", "Research literature", "Earlier request");
+        save(&store, &[personal.clone()]).await.unwrap();
+        let mut edited = personal;
+        edited.prompt = "Updated request".into();
+        assert_eq!(
+            upsert(&store, edited).await.unwrap()[0].prompt,
+            "Updated request"
+        );
+    }
+
     fn input(id: &str, name: &str, prompt: &str) -> QuickActionInput {
         QuickActionInput {
             id: id.into(),
             name: name.into(),
             prompt: prompt.into(),
             workflow: String::new(),
+            ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn quick_metadata_survives_updates_ordering_and_enable_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
+        let old: QuickAction =
+            serde_json::from_str(r#"{"id":"old","name":"Old","prompt":"Act"}"#).unwrap();
+        assert!(old.enabled);
+        assert!(old.description.is_empty() && old.icon.is_empty() && old.workflow.is_empty());
+        save(&store, &[old.clone()]).await.unwrap();
+        let mut changed = old.clone();
+        changed.description = "  中文说明\nfor browsing  ".into();
+        changed.icon = "sparkles".into();
+        changed.enabled = false;
+        let saved = upsert(&store, changed).await.unwrap();
+        assert_eq!(saved[0].description, "中文说明\nfor browsing");
+        assert_eq!(saved[0].prompt, old.prompt);
+        assert!(!saved[0].enabled);
+        let saved = upsert(&store, input("", "Second", "Second request"))
+            .await
+            .unwrap();
+        let second = saved
+            .iter()
+            .find(|action| action.name == "Second")
+            .unwrap()
+            .id
+            .clone();
+        shift(&store, &second, true).await.unwrap();
+        let moved = shift(&store, &second, true).await.unwrap();
+        assert_eq!(
+            moved
+                .iter()
+                .filter(|a| !a.is_builtin())
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            [second.as_str(), "old"]
+        );
+        assert_eq!(shift(&store, &second, true).await.unwrap(), moved);
+        let enabled = set_enabled(&store, "old", true).await.unwrap();
+        assert_eq!(enabled[1].description, "中文说明\nfor browsing");
+        assert_eq!(enabled[1].icon, "sparkles");
+        assert!(enabled[1].enabled);
+        assert_eq!(list(&store).await, enabled);
+        assert!(shift(&store, "missing", true).await.is_err());
+        assert!(set_enabled(&store, "missing", true).await.is_err());
+        assert_eq!(list(&store).await, enabled);
+    }
+
+    #[tokio::test]
+    async fn quick_metadata_validation_is_unicode_bounded_and_atomic() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
+        let before = list(&store).await;
+        let mut action = before[0].clone();
+        action.description = "文".repeat(DESCRIPTION_LIMIT + 1);
+        assert!(upsert(&store, action.clone()).await.is_err());
+        action.description = "文".repeat(DESCRIPTION_LIMIT);
+        for icon in [
+            "../icons/search",
+            "https://example.test/icon",
+            "Search",
+            "a b",
+        ] {
+            action.icon = icon.into();
+            assert!(upsert(&store, action.clone()).await.is_err());
+            assert_eq!(list(&store).await, before);
+        }
+        action.icon = "future-icon-2".into();
+        let saved = upsert(&store, action).await.unwrap();
+        assert_eq!(saved[0].description.chars().count(), DESCRIPTION_LIMIT);
+        assert_eq!(saved[0].icon, "future-icon-2");
     }
 
     #[tokio::test]
@@ -179,8 +390,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("wisp.sqlite")).await.unwrap();
         let start = list(&store).await;
-        assert_eq!(start.len(), 4);
-        assert!(start.iter().all(|action| action.id.starts_with("starter-")));
+        assert_eq!(start.len(), 5);
+        assert!(start
+            .iter()
+            .filter(|action| !action.is_builtin())
+            .all(|action| action.id.starts_with("starter-")));
 
         let refused = |input: QuickActionInput| {
             let store = &store;
@@ -199,7 +413,7 @@ mod tests {
         let added = upsert(&store, input("", " QC report ", "  Check the QC of: "))
             .await
             .unwrap();
-        assert_eq!(added.len(), 5);
+        assert_eq!(added.len(), 6);
         let mine = added.last().unwrap().clone();
         assert_eq!(
             (mine.name.as_str(), mine.prompt.as_str()),
@@ -213,10 +427,14 @@ mod tests {
             .iter()
             .any(|a| a.name == "Recap" && a.prompt == "Recap this."));
         // Removed for good: the starters do not come back.
-        for action in list(&store).await {
+        for action in list(&store)
+            .await
+            .into_iter()
+            .filter(|action| !action.is_builtin())
+        {
             remove(&store, &action.id).await.unwrap();
         }
-        assert!(list(&store).await.is_empty());
+        assert_eq!(list(&store).await, [builtin_literature()]);
         assert!(remove(&store, &mine.id).await.is_err());
     }
 
@@ -231,6 +449,8 @@ mod tests {
                 name: "Evidence review".into(),
                 goal: "Weigh the evidence".into(),
                 tasks: vec![WorkflowTask {
+                    id: String::new(),
+                    method_search: None,
                     title: "Search".into(),
                     instructions: "Find the papers.".into(),
                     after: Vec::new(),

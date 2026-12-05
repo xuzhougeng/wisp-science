@@ -553,7 +553,9 @@ impl Http {
     }
 
     async fn pet(&self) -> Result<DevicePet, &'static str> {
-        let pet = crate::pet::read(&self.server.0.store).await;
+        let pet = crate::pet::read(&self.server.0.store)
+            .await
+            .map_err(|_| "Cannot read Pet settings.")?;
         if !pet.enabled {
             return Err("Pet is disabled.");
         }
@@ -789,7 +791,7 @@ impl Server {
                 let seen = Observed {
                     generation: live.generation,
                     running: live.running,
-                    waiting: !live.approvals.is_empty(),
+                    waiting: !live.approvals.is_empty() || !live.questions.is_empty(),
                     reviewing: live.reviewing,
                     failed: live.error.is_some(),
                 };

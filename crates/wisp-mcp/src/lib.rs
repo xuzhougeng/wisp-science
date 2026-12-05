@@ -8,6 +8,7 @@
 pub mod client;
 pub mod connection;
 pub mod desktop_autopilot;
+pub mod oauth;
 pub mod result;
 pub mod tool;
 pub mod user_config;

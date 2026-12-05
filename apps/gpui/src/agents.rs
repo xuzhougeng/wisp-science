@@ -205,14 +205,30 @@ pub fn budget_editable(
     batch: &wisp_server::desktop::DelegatedBatch,
     task: &wisp_server::desktop::DelegatedTask,
 ) -> bool {
-    can_retry(batch) && task.status != "succeeded"
+    can_retry(batch) && task.status != "succeeded" && task.activity.is_none()
 }
 
-/// A task's token budget, or the one the rerun will give it when it was
-/// changed.
+pub fn activity_line(activity: &wisp_dto::RunActivityProposal) -> String {
+    crate::i18n::fill(
+        crate::i18n::tr(
+            "Method search · {} · input {} · {} candidates · {} s total · {} s per evaluation · {} microunits",
+        ),
+        &[
+            &activity.context_id,
+            &activity.input_task_id,
+            &activity.max_candidates,
+            &activity.max_wall_seconds,
+            &activity.max_evaluator_seconds,
+            &activity.max_cost_microunits,
+        ],
+    )
+}
+
+/// Task limits, including any token change for a rerun. The other approved
+/// limits stay in force when the token budget is changed.
 pub fn budget_line(task: &wisp_server::desktop::DelegatedTask, changed: Option<u32>) -> String {
     let tokens = changed.or(task.max_tokens).filter(|tokens| *tokens > 0);
-    match (tokens, changed.is_some()) {
+    let mut line = match (tokens, changed.is_some()) {
         (Some(tokens), true) => crate::i18n::fill(
             crate::i18n::tr("Runs again with up to {} tokens"),
             &[&tokens],
@@ -220,7 +236,20 @@ pub fn budget_line(task: &wisp_server::desktop::DelegatedTask, changed: Option<u
         (Some(tokens), false) => crate::i18n::fill(crate::i18n::tr("Up to {} tokens"), &[&tokens]),
         (None, true) => crate::i18n::tr("Runs again with no token limit").to_owned(),
         (None, false) => crate::i18n::tr("No token limit").to_owned(),
+    };
+    if let Some(calls) = task.max_tool_calls.filter(|n| *n > 0) {
+        line.push_str(&crate::i18n::fill(
+            crate::i18n::tr(" · up to {} tool calls"),
+            &[&calls],
+        ));
     }
+    if let Some(cost) = task.max_cost_microunits.filter(|n| *n > 0) {
+        line.push_str(&crate::i18n::fill(
+            crate::i18n::tr(" · cost limit {} microunits"),
+            &[&cost],
+        ));
+    }
+    line
 }
 
 /// A typed token budget: a whole number, zero for no limit.
@@ -308,6 +337,7 @@ const DISPATCH: &str = "dispatch_subagent";
 const SUBAGENT_STATUS: &str = "subagent_status";
 const STOP_SUBAGENT: &str = "stop_subagent";
 const DELEGATE: &str = "delegate_tasks";
+const SELECTED_WORKFLOW: &str = "run_selected_workflow";
 const DELEGATED_RESULT: &str = "get_delegated_result";
 /// The row a background batch's result comes back to the conversation as.
 const BATCH_COMPLETION: &str = "delegate_tasks_completion";
@@ -362,7 +392,7 @@ pub enum Card {
     Explore(Helper),
     /// A `dispatch_subagent` call: the task and the conversation doing it.
     Subagent(SubagentCard),
-    /// A `delegate_tasks` call: the batch and each of its tasks.
+    /// A delegated batch or selected workflow: the batch and each of its tasks.
     Batch(BatchCard),
     /// A call that checks on, stops or reads back work that has a card of
     /// its own: one quiet line that names it.
@@ -403,7 +433,7 @@ pub fn wants_batches(rows: &[Item]) -> bool {
         item.role == "tool"
             && matches!(
                 item.tool_name.as_deref(),
-                Some(DELEGATE | DELEGATED_RESULT | BATCH_COMPLETION)
+                Some(DELEGATE | SELECTED_WORKFLOW | DELEGATED_RESULT | BATCH_COMPLETION)
             )
     })
 }
@@ -425,7 +455,13 @@ pub fn cards(rows: &[Item], data: &CardData) -> std::collections::HashMap<usize,
     let delegations: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter(|(_, item)| item.role == "tool" && item.tool_name.as_deref() == Some(DELEGATE))
+        .filter(|(_, item)| {
+            item.role == "tool"
+                && matches!(
+                    item.tool_name.as_deref(),
+                    Some(DELEGATE | SELECTED_WORKFLOW)
+                )
+        })
         .map(|(row, _)| row)
         .collect();
     for &row in &delegations {
@@ -453,10 +489,11 @@ pub fn cards(rows: &[Item], data: &CardData) -> std::collections::HashMap<usize,
         }
     }
     for (row, batch) in by_row {
-        let background = arguments(&rows[row])
-            .get("background")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+        let background = rows[row].tool_name.as_deref() == Some(SELECTED_WORKFLOW)
+            || arguments(&rows[row])
+                .get("background")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
         found.insert(
             row,
             Card::Batch(BatchCard {
@@ -710,11 +747,14 @@ mod tests {
     fn a_delegated_batch_reads_as_its_status_and_how_far_it_came() {
         use wisp_server::desktop::{DelegatedBatch, DelegatedTask};
         let task = |id: &str, status: &str| DelegatedTask {
+            activity: None,
+            run: None,
             id: id.into(),
             instruction: format!("Do {id}"),
             depends_on: vec![],
             capabilities: vec!["project_read".into()],
             expert: None,
+            acp_agent: None,
             status: status.into(),
             summary: None,
             error: None,
@@ -723,6 +763,8 @@ mod tests {
             output_tokens: 0,
             tool_calls: 0,
             max_tokens: None,
+            max_tool_calls: None,
+            max_cost_microunits: None,
             isolated: false,
         };
         let batch = DelegatedBatch {
@@ -876,11 +918,14 @@ mod tests {
 
     fn task_of(id: &str, status: &str) -> wisp_server::desktop::DelegatedTask {
         wisp_server::desktop::DelegatedTask {
+            activity: None,
+            run: None,
             id: id.into(),
             instruction: format!("Do {id}"),
             depends_on: vec![],
             capabilities: vec![],
             expert: None,
+            acp_agent: None,
             status: status.into(),
             summary: None,
             error: None,
@@ -889,8 +934,28 @@ mod tests {
             output_tokens: 0,
             tool_calls: 0,
             max_tokens: None,
+            max_tool_calls: None,
+            max_cost_microunits: None,
             isolated: false,
         }
+    }
+
+    #[test]
+    fn task_cards_show_call_and_cost_limits_even_when_tokens_change_for_retry() {
+        let mut task = task_of("limited", "failed");
+        task.max_tool_calls = Some(12);
+        task.max_cost_microunits = Some(500_000);
+        assert_eq!(
+            budget_line(&task, None),
+            "No token limit · up to 12 tool calls · cost limit 500000 microunits"
+        );
+        assert_eq!(
+            budget_line(&task, Some(8000)),
+            "Runs again with up to 8000 tokens · up to 12 tool calls · cost limit 500000 microunits"
+        );
+        task.max_tool_calls = Some(0);
+        task.max_cost_microunits = Some(0);
+        assert_eq!(budget_line(&task, None), "No token limit");
     }
 
     fn batch_of(id: &str, goal: &str, status: &str) -> wisp_server::desktop::DelegatedBatch {
@@ -904,6 +969,27 @@ mod tests {
             nested: false,
             launched: false,
         }
+    }
+
+    #[test]
+    fn method_search_cards_show_frozen_limits_without_token_retry_controls() {
+        let activity = wisp_dto::WorkflowMethodSearch {
+            input_task: 0,
+            max_candidates: 3,
+            max_wall_seconds: 600,
+            max_evaluator_seconds: 30,
+            max_cost_microunits: 123456,
+        }
+        .proposal("prepare".into());
+        assert_eq!(
+            activity_line(&activity),
+            "Method search · local · input prepare · 3 candidates · 600 s total · 30 s per evaluation · 123456 microunits"
+        );
+        let mut batch = batch_of("b", "Search", "failed");
+        batch.tasks[1].activity = Some(activity);
+        assert!(!budget_editable(&batch, &batch.tasks[1]));
+        let changed = [(("b".into(), "b".into()), 100)].into_iter().collect();
+        assert!(rerun_budgets(&batch, &changed).is_empty());
     }
 
     fn listed(id: &str, title: &str, status: &str) -> wisp_dto::SessionSearchInfo {
@@ -1032,6 +1118,13 @@ mod tests {
             ),
             row(json!({"tool_name": "delegate_tasks_completion",
                 "text": "{\"generation\":1,\"result\":{\"lookup\":{\"workflow_id\":\"b-bg\"},\"resul", "ok": true})),
+            // 15: a selected workflow returns a batch id rather than its template id.
+            row(json!({"tool_name": "run_selected_workflow",
+                "input": "{\"workflow_id\":\"template\",\"revision\":\"hash\"}",
+                "text": "{\"status\":\"running\",\"workflow_id\":\"b-selected\"}", "ok": true})),
+            row(json!({"tool_name": "run_selected_workflow",
+                "input": "{\"workflow_id\":\"template\",\"revision\":\"stale\"}",
+                "text": "The selected workflow changed", "ok": false})),
         ];
         // Newest first, as the host lists them; a workflow the researcher
         // ran as agents has no call of its own.
@@ -1044,6 +1137,7 @@ mod tests {
             batch_of("b-new", "Count", "running"),
             batch_of("b-bg", "Survey", "succeeded"),
             batch_of("b-old", "Count", "succeeded"),
+            batch_of("b-selected", "Selected workflow", "running"),
         ];
         let subagents = std::collections::HashMap::from([(
             "c1".to_owned(),
@@ -1080,7 +1174,7 @@ mod tests {
         assert!(
             matches!(&found[&3], Card::Subagent(card) if card.follow_up && card.task == "Now plot them")
         );
-        for plain in [0, 4, 5, 8, 12] {
+        for plain in [0, 4, 5, 8, 12, 16] {
             assert!(!found.contains_key(&plain), "row {plain}");
         }
         assert_eq!(line(6), "Checked on the subagent “Read counts”");
@@ -1089,10 +1183,12 @@ mod tests {
         assert_eq!(batch(10), ("b-new", false));
         assert_eq!(line(11), "Read the result of a in “Count”");
         assert_eq!(batch(13), ("b-bg", true));
+        assert_eq!(batch(15), ("b-selected", true));
         assert_eq!(line(14), "The background batch “Survey” came back");
         assert!(matches!(&found[&14], Card::Mention(mention)
             if mention.status == Some(("Done".into(), Tone::Success))));
         assert!(wants_batches(&rows));
+        assert!(wants_batches(&rows[15..16]));
         assert!(!wants_batches(&rows[..9]));
 
         // Before the batches are read, their calls stay ordinary tool rows;

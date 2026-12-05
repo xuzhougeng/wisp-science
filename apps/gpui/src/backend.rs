@@ -29,6 +29,7 @@ use wisp_sync::DirectRemoteHost;
 pub struct Backend {
     runtime: Arc<Runtime>,
     host: Arc<OnceCell<Server>>,
+    preferences: PreferenceWrites,
 }
 
 pub type Reply<T> = JoinHandle<Result<T, String>>;
@@ -39,9 +40,33 @@ pub async fn receive<T>(reply: Reply<T>) -> Result<T, String> {
 
 impl Backend {
     pub fn new(runtime: Arc<Runtime>) -> Self {
+        let host: Arc<OnceCell<Server>> = Arc::default();
+        let saved_host = host.clone();
+        let preferences = PreferenceWrites::new(&runtime, move |name, value| {
+            let host = saved_host.clone();
+            async move {
+                let host = host.get().ok_or("Host is not ready")?;
+                host.set_preference(name, &value)
+                    .await
+                    .map_err(|e| format!("{e:#}"))
+            }
+        });
         Self {
             runtime,
-            host: Arc::default(),
+            host,
+            preferences,
+        }
+    }
+
+    pub fn browser_panel_window(&self, window: &str, project: Option<String>, focused: bool) {
+        if let Some(host) = self.host.get() {
+            host.browser_panel_window(window, project, focused);
+        }
+    }
+
+    pub fn forget_browser_panel_window(&self, window: &str) {
+        if let Some(host) = self.host.get() {
+            host.forget_browser_panel_window(window);
         }
     }
 
@@ -250,6 +275,14 @@ impl Backend {
         self.local(move |host| async move { host.document_preview(&project, &path).await })
     }
 
+    pub fn rich_file_preview(
+        &self,
+        project: String,
+        path: String,
+    ) -> Reply<Vec<wisp_dto::notebook_preview::Part>> {
+        self.local(move |host| async move { host.rich_file_preview(&project, &path).await })
+    }
+
     pub fn review_docx(
         &self,
         project: String,
@@ -398,6 +431,21 @@ impl Backend {
         self.local(move |host| async move { host.share_rows(&project, &session).await })
     }
 
+    pub fn prepare_share_content(
+        &self,
+        project: String,
+        rows: Vec<wisp_dto::native_conversations::ShareRow>,
+    ) -> Reply<wisp_dto::native_conversations::PreparedShare> {
+        self.local(move |host| async move {
+            host.prepare_share_content(
+                &project,
+                rows,
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            )
+            .await
+        })
+    }
+
     pub fn export_conversation(&self, project: String, session: String) -> Reply<String> {
         self.local(move |host| async move { host.export_conversation(&project, &session).await })
     }
@@ -438,6 +486,14 @@ impl Backend {
         version: String,
     ) -> Reply<wisp_server::desktop::JourneySource> {
         self.local(move |host| async move { host.journey_source(&project, &version).await })
+    }
+
+    pub fn journey_thumbnail(
+        &self,
+        project: String,
+        version: String,
+    ) -> Reply<wisp_dto::FileContent> {
+        self.local(move |host| async move { host.journey_thumbnail(&project, &version).await })
     }
 
     /// One run of the project as the journey's run record shows it.
@@ -546,6 +602,10 @@ impl Backend {
             host.conversation_pages(&project, &query, archived, pages)
                 .await
         })
+    }
+
+    pub fn project_resume(&self, project: String) -> Reply<(bool, Option<String>)> {
+        self.local(move |host| async move { host.project_resume(&project).await })
     }
 
     pub fn acknowledge_database_recovery(&self, project: String, id: i64) -> Reply<()> {
@@ -913,7 +973,14 @@ impl Backend {
     }
 
     pub fn set_preference(&self, name: &'static str, value: String) -> Reply<()> {
-        self.local(move |host| async move { host.set_preference(name, &value).await })
+        // Enqueue before spawning the reply waiter: scheduling that waiter can
+        // never reorder the user's changes, even across cloned window backends.
+        let reply = self.preferences.set(name, value);
+        self.spawn(async move {
+            reply
+                .await
+                .map_err(|_| "Settings writer is unavailable".to_owned())?
+        })
     }
 
     pub fn artifact_versions(
@@ -1011,21 +1078,58 @@ impl Backend {
 
     /// The Python and Rscript paths kept on a saved SSH host, and what its
     /// last check found.
-    pub fn host_interpreters(
+    pub fn runtime_interpreters(
         &self,
-        alias: String,
+        context: String,
     ) -> Reply<wisp_server::desktop::HostInterpreters> {
-        self.local(move |host| async move { host.host_interpreters(&alias).await })
+        self.local(move |host| async move { host.runtime_interpreters(&context).await })
     }
 
-    pub fn set_host_interpreters(
+    pub fn set_runtime_interpreters(
         &self,
-        alias: String,
+        context: String,
         python: String,
         rscript: String,
     ) -> Reply<wisp_server::desktop::HostInterpreters> {
         self.local(move |host| async move {
-            host.set_host_interpreters(&alias, &python, &rscript).await
+            host.set_runtime_interpreters(&context, &python, &rscript)
+                .await
+        })
+    }
+
+    pub fn runtime_inventory(
+        &self,
+        project: String,
+        session: String,
+        context: String,
+    ) -> Reply<wisp_dto::native_runtimes::RuntimeInventory> {
+        self.local(
+            move |host| async move { host.runtime_inventory(&project, &session, &context).await },
+        )
+    }
+
+    pub fn inspect_listed_runtime(
+        &self,
+        project: String,
+        session: String,
+        handle: wisp_dto::native_runtimes::RuntimeHandle,
+    ) -> Reply<wisp_dto::RuntimeObjectList> {
+        self.local(move |host| async move {
+            host.inspect_listed_runtime(&project, &session, &handle)
+                .await
+        })
+    }
+
+    pub fn control_listed_runtime(
+        &self,
+        project: String,
+        session: String,
+        handle: wisp_dto::native_runtimes::RuntimeHandle,
+        control: wisp_dto::native_runtimes::RuntimeControl,
+    ) -> Reply<()> {
+        self.local(move |host| async move {
+            host.control_listed_runtime(&project, &session, &handle, control)
+                .await
         })
     }
 
@@ -1141,6 +1245,18 @@ impl Backend {
         })
     }
 
+    pub fn set_session_permission(
+        &self,
+        project: String,
+        session: String,
+        enabled: bool,
+    ) -> Reply<wisp_dto::native_conversations::SessionPermission> {
+        self.local(move |host| async move {
+            host.set_session_permission(&project, &session, enabled)
+                .await
+        })
+    }
+
     /// Turns a waiting request down with what should change.
     pub fn answer_with_feedback(
         &self,
@@ -1151,6 +1267,19 @@ impl Backend {
     ) -> Reply<()> {
         self.local(move |host| async move {
             host.answer_with_feedback(&project, &session, &approval, &feedback)
+                .await
+        })
+    }
+
+    pub fn answer_acp_question(
+        &self,
+        project: String,
+        session: String,
+        request: String,
+        answer: String,
+    ) -> Reply<()> {
+        self.local(move |host| async move {
+            host.answer_acp_question(&project, &session, &request, &answer)
                 .await
         })
     }
@@ -1172,6 +1301,31 @@ impl Backend {
     /// Starts an empty conversation the way the desktop's defaults say.
     pub fn create_conversation(&self, project: String) -> Reply<String> {
         self.local(move |host| async move { host.create_conversation(&project).await })
+    }
+
+    pub fn reuse_destinations(
+        &self,
+        project: String,
+        source: String,
+        query: String,
+        pages: usize,
+    ) -> Reply<wisp_dto::native_conversations::ReuseDestinations> {
+        self.local(move |host| async move {
+            host.reuse_destinations(&project, &source, &query, pages)
+                .await
+        })
+    }
+
+    pub fn prepare_reuse_destination(
+        &self,
+        project: String,
+        source: String,
+        target: Option<String>,
+    ) -> Reply<String> {
+        self.local(move |host| async move {
+            host.prepare_reuse_destination(&project, &source, target.as_deref())
+                .await
+        })
     }
 
     pub fn network(&self) -> Reply<wisp_dto::NetworkSettings> {
@@ -1238,6 +1392,29 @@ impl Backend {
     /// Connects now and returns the names of the tools the server offers.
     pub fn test_mcp_server(&self, id: String) -> Reply<Vec<String>> {
         self.local(move |host| async move { host.test_mcp_server(&id).await })
+    }
+
+    pub fn begin_mcp_oauth(
+        &self,
+        id: String,
+        attempt: String,
+    ) -> Reply<wisp_dto::native_mcp::McpOAuthStart> {
+        self.local(move |host| async move { host.begin_mcp_oauth(&id, &attempt).await })
+    }
+
+    pub fn finish_mcp_oauth(&self, id: String, attempt: String) -> Reply<()> {
+        self.local(move |host| async move { host.finish_mcp_oauth(&id, &attempt).await })
+    }
+
+    pub fn cancel_mcp_oauth(&self, id: String, attempt: String) -> Reply<()> {
+        self.local(move |host| async move {
+            host.cancel_mcp_oauth(&id, &attempt).await;
+            Ok(())
+        })
+    }
+
+    pub fn forget_mcp_oauth(&self, id: String) -> Reply<()> {
+        self.local(move |host| async move { host.forget_mcp_oauth(&id).await })
     }
 
     pub fn credentials(&self) -> Reply<Vec<CredentialRow>> {
@@ -1382,12 +1559,23 @@ impl Backend {
         self.local(move |host| async move { host.continue_research(&project, &session).await })
     }
 
-    /// Conversations Codex and Claude Code keep on this computer.
+    pub fn external_history_sources(
+        &self,
+        project: String,
+    ) -> Reply<Vec<wisp_dto::native_session_import::ExternalSource>> {
+        self.local(move |host| async move { host.external_history_sources(&project).await })
+    }
+
+    /// Conversations kept locally or in a registered SSH/WSL context.
     pub fn external_conversations(
         &self,
         project: String,
+        context: String,
     ) -> Reply<Vec<wisp_server::desktop::ExternalConversation>> {
-        self.local(move |host| async move { host.external_conversations(&project).await })
+        self.local(move |host| async move {
+            host.external_conversations_in_context(&project, &context)
+                .await
+        })
     }
 
     /// Brings one of them into the project.
@@ -1410,11 +1598,13 @@ impl Backend {
     pub fn import_external_conversation(
         &self,
         project: String,
+        context: String,
         path: String,
     ) -> Reply<(String, wisp_server::desktop::ImportOutcome)> {
-        self.local(
-            move |host| async move { host.import_external_conversation(&project, &path).await },
-        )
+        self.local(move |host| async move {
+            host.import_external_conversation_in_context(&project, &context, &path)
+                .await
+        })
     }
 
     /// Where a branch stands for being brought back into its source.
@@ -1515,6 +1705,28 @@ impl Backend {
         self.local(move |host| async move { host.remote_file(&alias, &path, listed_size).await })
     }
 
+    pub fn rich_document_preview(
+        &self,
+        source: wisp_dto::notebook_preview::DocumentSource,
+        format: wisp_dto::notebook_preview::DocumentFormat,
+        text: String,
+        truncated: bool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Reply<Vec<wisp_dto::notebook_preview::Part>> {
+        self.local(move |host| async move {
+            host.rich_document_preview(source, format, text, truncated, cancelled)
+                .await
+        })
+    }
+
+    pub fn workbook_preview(
+        &self,
+        project: String,
+        path: String,
+    ) -> Reply<wisp_dto::workbook_preview::Workbook> {
+        self.local(move |host| async move { host.workbook_preview(&project, &path).await })
+    }
+
     /// What the project placed on a saved SSH host and keeps a record of.
     pub fn host_staged_files(
         &self,
@@ -1601,6 +1813,16 @@ impl Backend {
         })
     }
 
+    /// Persisted details of a run visible to this conversation, at any age.
+    pub fn conversation_run(
+        &self,
+        project: String,
+        session: String,
+        run: String,
+    ) -> Reply<wisp_dto::RunRecord> {
+        self.local(move |host| async move { host.conversation_run(&project, &session, &run).await })
+    }
+
     /// What a run on this computer wrote, in full or its end.
     pub fn run_log(&self, project: String, run: String) -> Reply<wisp_server::desktop::RunLog> {
         self.local(move |host| async move { host.run_log(&project, &run).await })
@@ -1619,16 +1841,61 @@ impl Backend {
         self.local(|host| async move { host.check_for_update().await })
     }
 
+    pub fn native_update_check(&self) -> Reply<wisp_dto::native_updates::Snapshot> {
+        self.local(|host| async move { host.gpui_update_check().await })
+    }
+
+    pub fn native_update_download(
+        &self,
+        version: String,
+    ) -> Reply<wisp_dto::native_updates::Snapshot> {
+        self.local(|host| async move { host.gpui_update_download(&version).await })
+    }
+
+    pub fn native_update_progress(&self) -> Reply<wisp_dto::native_updates::Snapshot> {
+        self.local(|host| async move { Ok(host.gpui_update_progress()) })
+    }
+
+    pub fn native_update_cancel(
+        &self,
+        operation: u64,
+    ) -> Reply<wisp_dto::native_updates::Snapshot> {
+        self.local(move |host| async move { host.gpui_update_cancel(operation) })
+    }
+
+    pub fn native_update_install(
+        &self,
+        version: String,
+        operation: u64,
+    ) -> Reply<wisp_dto::native_updates::Installed> {
+        self.local(move |host| async move { host.gpui_update_install(&version, operation).await })
+    }
+
+    pub fn native_update_restart(&self) -> Reply<()> {
+        self.local(|host| async move { host.gpui_update_prepare_restart() })
+    }
+
     /// Compacts a conversation now, the way `kind` says.
     pub fn compact_conversation(
         &self,
         project: String,
         session: String,
         kind: wisp_server::desktop::CompactKind,
+        instruction: Option<String>,
     ) -> Reply<wisp_server::desktop::Compacted> {
-        self.local(
-            move |host| async move { host.compact_conversation(&project, &session, kind).await },
-        )
+        self.local(move |host| async move {
+            host.compact_conversation_with_instruction(
+                &project,
+                &session,
+                kind,
+                instruction.as_deref(),
+            )
+            .await
+        })
+    }
+
+    pub fn idle_compaction_offer(&self, project: String, session: String) -> Reply<Option<u64>> {
+        self.local(move |host| async move { host.idle_compaction_offer(&project, &session).await })
     }
 
     /// Has the conversation's model write a note to hand it off with.
@@ -1771,7 +2038,7 @@ impl Backend {
     }
 
     /// Shows a tab that waits for a human in the browser.
-    pub fn focus_browser_needs_human(&self, tab: i64) -> Reply<()> {
+    pub fn focus_browser_needs_human(&self, tab: wisp_dto::BrowserNeedsHumanTab) -> Reply<()> {
         self.local(move |host| async move { host.focus_browser_needs_human(tab).await })
     }
 
@@ -1896,10 +2163,29 @@ impl Backend {
         project: String,
         request: String,
         skills: Vec<String>,
-    ) -> Reply<wisp_server::desktop::Workflow> {
-        self.local(move |host| async move {
-            host.workflow_from_skills(&project, &request, &skills).await
-        })
+        conversion_id: String,
+        profile: Option<String>,
+    ) -> (
+        Reply<wisp_server::desktop::Workflow>,
+        tokio::sync::mpsc::UnboundedReceiver<wisp_dto::WorkflowConversionProgress>,
+    ) {
+        let (events, progress) = tokio::sync::mpsc::unbounded_channel();
+        let reply = self.local(move |host| async move {
+            host.workflow_from_skills_using(
+                &project,
+                &request,
+                &skills,
+                profile.as_deref(),
+                &|stage| {
+                    let _ = events.send(wisp_dto::WorkflowConversionProgress {
+                        conversion_id: conversion_id.clone(),
+                        stage,
+                    });
+                },
+            )
+            .await
+        });
+        (reply, progress)
     }
 
     /// The workspace folder chosen for the next start, if one is.
@@ -1960,6 +2246,18 @@ impl Backend {
         input: String,
     ) -> Reply<wisp_server::desktop::DraftedWorkflow> {
         self.local(move |host| async move { host.start_quick_action(&project, &id, &input).await })
+    }
+
+    pub fn start_quick_action_selection(
+        &self,
+        project: String,
+        id: String,
+        input: wisp_dto::QuickActionSelection,
+    ) -> Reply<wisp_server::desktop::DraftedWorkflow> {
+        self.local(move |host| async move {
+            host.start_quick_action_selection(&project, &id, &input)
+                .await
+        })
     }
 
     /// Drafts a workflow as agents in a new conversation of `project`.
@@ -2065,6 +2363,22 @@ impl Backend {
     ) -> Reply<()> {
         self.local(move |host| async move {
             host.set_conversation_timer(&project, &session, &prompt, interval_secs)
+                .await
+        })
+    }
+
+    pub fn transfer_conversation_timer(&self, id: String) -> Reply<()> {
+        self.local(move |host| async move { host.transfer_conversation_timer(&id).await })
+    }
+
+    pub fn edit_conversation_timer(
+        &self,
+        id: String,
+        prompt: String,
+        interval_secs: i64,
+    ) -> Reply<()> {
+        self.local(move |host| async move {
+            host.edit_conversation_timer(&id, &prompt, interval_secs)
                 .await
         })
     }
@@ -2624,7 +2938,7 @@ impl Backend {
         )
     }
 
-    /// Starts the conversation's Python or R on a saved SSH host.
+    /// Starts Python or R in the editor/card's selected Local, SSH or WSL context.
     pub fn start_editor_runtime(
         &self,
         project: String,
@@ -2634,19 +2948,6 @@ impl Backend {
     ) -> Reply<String> {
         self.local(move |host| async move {
             host.start_editor_runtime(&project, &session, &target, language)
-                .await
-        })
-    }
-
-    pub fn start_host_runtime(
-        &self,
-        project: String,
-        session: String,
-        alias: String,
-        language: wisp_server::desktop::RuntimeLanguage,
-    ) -> Reply<String> {
-        self.local(move |host| async move {
-            host.start_host_runtime(&project, &session, &alias, language)
                 .await
         })
     }
@@ -2942,6 +3243,46 @@ impl Backend {
         self.local(|host| async move { host.decision_model().await })
     }
 
+    pub fn media_settings(&self) -> Reply<wisp_dto::media_generation::MediaSettings> {
+        self.local(move |host| async move { host.media_settings().await })
+    }
+
+    pub fn save_media_profile(
+        &self,
+        kind: wisp_dto::media_generation::MediaKind,
+        id: Option<String>,
+        label: String,
+        config: wisp_dto::media_generation::MediaConfiguration,
+        key: Option<String>,
+    ) -> Reply<wisp_dto::media_generation::MediaProfile> {
+        self.local(move |host| async move {
+            host.save_media_profile(kind, id, label, config, key).await
+        })
+    }
+    pub fn select_media_profile(
+        &self,
+        kind: wisp_dto::media_generation::MediaKind,
+        id: Option<String>,
+    ) -> Reply<wisp_dto::media_generation::MediaSettings> {
+        self.local(move |host| async move { host.select_media_profile(kind, id).await })
+    }
+    pub fn delete_media_profile(
+        &self,
+        kind: wisp_dto::media_generation::MediaKind,
+        id: String,
+    ) -> Reply<wisp_dto::media_generation::MediaSettings> {
+        self.local(move |host| async move { host.delete_media_profile(kind, &id).await })
+    }
+    pub fn test_media_profile(
+        &self,
+        kind: wisp_dto::media_generation::MediaKind,
+        id: Option<String>,
+        config: wisp_dto::media_generation::MediaConfiguration,
+        key: Option<String>,
+    ) -> Reply<()> {
+        self.local(move |host| async move { host.test_media_profile(kind, id, config, key).await })
+    }
+
     pub fn save_decision_model(
         &self,
         settings: wisp_dto::DecisionModelSettings,
@@ -2967,6 +3308,15 @@ impl Backend {
     }
 
     /// The pet the user chose, with what to draw when it is on.
+    pub fn pet_activity(&self) -> Reply<wisp_dto::native_pet::Snapshot> {
+        self.local(|host| async move { host.pet_activity().await })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn pet_motion(&self) -> Reply<Option<bool>> {
+        self.spawn(async { Ok(crate::desktop_pet::query_motion().await) })
+    }
+
     pub fn pet(&self) -> Reply<wisp_server::desktop::Pet> {
         self.local(|host| async move { host.pet().await })
     }
@@ -2989,6 +3339,22 @@ impl Backend {
 
     pub fn delete_quick_action(&self, id: String) -> Reply<Vec<wisp_server::desktop::QuickAction>> {
         self.local(move |host| async move { host.delete_quick_action(&id).await })
+    }
+
+    pub fn set_quick_action_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> Reply<Vec<wisp_server::desktop::QuickAction>> {
+        self.local(move |host| async move { host.set_quick_action_enabled(&id, enabled).await })
+    }
+
+    pub fn move_quick_action(
+        &self,
+        id: String,
+        earlier: bool,
+    ) -> Reply<Vec<wisp_server::desktop::QuickAction>> {
+        self.local(move |host| async move { host.move_quick_action(&id, earlier).await })
     }
 
     /// The experts a conversation can be started as.
@@ -3123,6 +3489,14 @@ impl Backend {
         self.local(|host| async move { host.subagent_model().await })
     }
 
+    pub fn archive_model(&self) -> Reply<String> {
+        self.local(|host| async move { host.archive_model().await })
+    }
+
+    pub fn set_archive_model(&self, profile: String) -> Reply<String> {
+        self.local(move |host| async move { host.set_archive_model(&profile).await })
+    }
+
     pub fn reader_model(&self) -> Reply<String> {
         self.local(|host| async move { host.reader_model().await })
     }
@@ -3169,6 +3543,10 @@ impl Backend {
     /// Where the local environment's executables are.
     pub fn tool_paths(&self) -> Reply<Vec<wisp_server::desktop::ToolPath>> {
         self.local(|host| async move { host.tool_paths().await })
+    }
+
+    pub fn detect_local_environment(&self) -> Reply<wisp_dto::LocalEnvironmentStatus> {
+        self.local(|host| async move { host.detect_local_environment().await })
     }
 
     pub fn set_tool_paths(
@@ -3282,9 +3660,69 @@ impl Backend {
     }
 
     pub async fn shutdown(&self) {
+        let _ = self.preferences.flush().await;
         if let Some(host) = self.host.get() {
             host.shutdown().await;
         }
+    }
+}
+
+/// Every native UI preference is committed in call order. A caller closing its
+/// window does not cancel a queued save. A failed save reports its own error and
+/// does not stop later saves; shutdown places a barrier after existing work.
+#[derive(Clone)]
+struct PreferenceWrites {
+    sender: tokio::sync::mpsc::UnboundedSender<PreferenceWrite>,
+}
+enum PreferenceWrite {
+    Set {
+        name: &'static str,
+        value: String,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+impl PreferenceWrites {
+    fn new<F, Fut>(runtime: &Runtime, mut write: F) -> Self
+    where
+        F: FnMut(&'static str, String) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send,
+    {
+        let (sender, mut pending) = tokio::sync::mpsc::unbounded_channel();
+        runtime.spawn(async move {
+            while let Some(next) = pending.recv().await {
+                match next {
+                    PreferenceWrite::Set { name, value, reply } => {
+                        let _ = reply.send(write(name, value).await);
+                    }
+                    PreferenceWrite::Flush(reply) => {
+                        let _ = reply.send(());
+                    }
+                }
+            }
+        });
+        Self { sender }
+    }
+
+    fn set(
+        &self,
+        name: &'static str,
+        value: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        let (reply, done) = tokio::sync::oneshot::channel();
+        let _ = self
+            .sender
+            .send(PreferenceWrite::Set { name, value, reply });
+        done
+    }
+
+    async fn flush(&self) -> Result<(), String> {
+        let (reply, done) = tokio::sync::oneshot::channel();
+        self.sender
+            .send(PreferenceWrite::Flush(reply))
+            .map_err(|_| "Settings writer is unavailable".to_owned())?;
+        done.await
+            .map_err(|_| "Settings writer is unavailable".to_owned())
     }
 }
 
@@ -3295,11 +3733,100 @@ fn snapshot_args(session: Option<&str>, before: Option<i64>) -> Value {
         "session_id": session,
         "before_seq": before,
         "compaction_rows": true,
+        "review_transition_rows": true,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preference_writes_keep_call_order_across_windows_even_when_the_first_is_slow() {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::oneshot;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let recorded = written.clone();
+        let (release, wait) = oneshot::channel();
+        let (started, entered) = oneshot::channel();
+        let mut wait = Some(wait);
+        let mut started = Some(started);
+        let queue = super::PreferenceWrites::new(&runtime, move |name, value| {
+            let recorded = recorded.clone();
+            let first = value == "first";
+            let wait = first.then(|| wait.take().unwrap());
+            let started = first.then(|| started.take().unwrap());
+            async move {
+                if let Some(started) = started {
+                    let _ = started.send(());
+                }
+                if let Some(wait) = wait {
+                    wait.await.unwrap();
+                }
+                recorded.lock().unwrap().push((name, value));
+                Ok(())
+            }
+        });
+        let first = queue.set("language", "first".into());
+        let another_window = queue.clone();
+        let mut last = another_window.set("language", "last".into());
+        runtime.block_on(async {
+            entered.await.unwrap();
+            assert!(written.lock().unwrap().is_empty());
+            assert!(matches!(
+                last.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            release.send(()).unwrap();
+            // The same barrier is used before shutting down the host.
+            queue.flush().await.unwrap();
+            first.await.unwrap().unwrap();
+            last.await.unwrap().unwrap();
+        });
+        assert_eq!(
+            *written.lock().unwrap(),
+            [("language", "first".into()), ("language", "last".into())]
+        );
+    }
+
+    #[test]
+    fn preference_writes_continue_after_failure_and_keep_saves_whose_window_closed() {
+        use std::sync::{Arc, Mutex};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let recorded = written.clone();
+        let queue = super::PreferenceWrites::new(&runtime, move |name, value| {
+            let recorded = recorded.clone();
+            async move {
+                if value == "bad" {
+                    return Err("cannot save".into());
+                }
+                recorded.lock().unwrap().push((name, value));
+                Ok(())
+            }
+        });
+        let failed = queue.set("language", "bad".into());
+        drop(queue.set("notification_tone", "old".into()));
+        let last = queue.set("notification_tone", "new".into());
+        runtime.block_on(async {
+            queue.flush().await.unwrap();
+            assert_eq!(failed.await.unwrap(), Err("cannot save".into()));
+            last.await.unwrap().unwrap();
+        });
+        assert_eq!(
+            *written.lock().unwrap(),
+            [
+                ("notification_tone", "old".into()),
+                ("notification_tone", "new".into())
+            ]
+        );
+    }
+
     #[test]
     fn every_snapshot_gpui_asks_for_includes_compaction_rows() {
         for before in [None, Some(12)] {
@@ -3308,6 +3835,7 @@ mod tests {
             assert_eq!(request.session_id, "s");
             assert_eq!(request.before_seq, before);
             assert!(request.compaction_rows);
+            assert!(request.review_transition_rows);
         }
     }
 }

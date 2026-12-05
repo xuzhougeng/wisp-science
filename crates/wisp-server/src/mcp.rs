@@ -4,6 +4,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc, time::Duration};
+pub use wisp_dto::native_mcp::McpTransport;
 use wisp_mcp::{McpClient, McpTool};
 use wisp_store::Store;
 
@@ -13,16 +14,6 @@ const SERVERS: &str = "desktop.mcp_servers";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Function names are held to 64 characters by the strictest providers.
 const NAME_LIMIT: usize = 64;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum McpTransport {
-    /// A program started on this computer and spoken to over its input and
-    /// output.
-    Stdio { command: String, args: Vec<String> },
-    /// A server reached over HTTP.
-    Http { url: String },
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServer {
@@ -38,10 +29,15 @@ pub struct McpServer {
     /// system keychain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<String>,
-    /// This HTTP server's own route: empty follows the Network page's
-    /// connector route, `none` connects directly, else a proxy's address.
+    /// This server's own route: empty follows the Network page's connector
+    /// route, `none` connects directly, else a proxy's address. Programs
+    /// receive it through their proxy environment variables.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub proxy: String,
+    /// OAuth is explicit: a missing/expired sign-in must never silently fall
+    /// back to anonymous access or a token from another authentication mode.
+    #[serde(default)]
+    pub oauth: bool,
 }
 
 /// What a connection is made with besides where the server is: the bearer
@@ -49,6 +45,7 @@ pub struct McpServer {
 /// change means a new connection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Credentials {
+    pub failure: Option<String>,
     pub token: Option<String>,
     pub env: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
@@ -157,6 +154,10 @@ impl McpServer {
 
     /// Refuses a server that could not work as written.
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.oauth || matches!(self.transport, McpTransport::Http { .. }),
+            "OAuth is available only for HTTP MCP servers"
+        );
         let name = self.name.trim();
         ensure!(!name.is_empty(), "Give the server a name");
         ensure!(
@@ -164,11 +165,17 @@ impl McpServer {
             "Server names are limited to 60 characters"
         );
         match &self.transport {
-            McpTransport::Stdio { command, .. } => {
+            McpTransport::Stdio { command, cwd, .. } => {
                 ensure!(
                     !command.trim().is_empty(),
                     "Enter the command that starts it"
-                )
+                );
+                ensure!(
+                    cwd.as_ref().is_none_or(
+                        |path| path.len() <= 8192 && !path.chars().any(char::is_control)
+                    ),
+                    "Enter a working folder without control characters, up to 8192 bytes"
+                );
             }
             McpTransport::Http { url } => {
                 let url = url.trim();
@@ -180,6 +187,44 @@ impl McpServer {
         }
         Ok(())
     }
+}
+
+/// One launch boundary for user and plugin programs. A plugin keeps its own
+/// isolated folder/environment; a user's optional folder is passed literally
+/// to the child, without shell expansion or a fallback on launch failure.
+fn stdio_command(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    with: &Credentials,
+    proxy: &str,
+) -> tokio::process::Command {
+    let mut program = tokio::process::Command::new(command.trim());
+    program.args(args);
+    if let Some((cwd, root)) = &with.plugin {
+        program.current_dir(cwd).env_clear();
+        program.envs(
+            PASSTHROUGH
+                .iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (*key, value))),
+        );
+        program
+            .env("WISP_PLUGIN_ROOT", root)
+            .env("CLAUDE_PLUGIN_ROOT", root);
+        if !proxy.is_empty() {
+            program.envs(wisp_tools::network::proxy_env(proxy));
+        }
+    } else if let Some(cwd) = cwd.filter(|path| !path.trim().is_empty()) {
+        program.current_dir(cwd);
+    }
+    program.envs(with.env.iter().cloned());
+    if with.plugin.is_none() {
+        // Match the legacy user-program launcher: an explicit connector
+        // route wins over inherited or configured proxy variables. An empty
+        // route inherits them. Keep plugin environment precedence unchanged.
+        program.envs(wisp_tools::network::proxy_env(proxy));
+    }
+    program
 }
 
 pub(crate) async fn load(store: &Store) -> Vec<McpServer> {
@@ -218,51 +263,43 @@ pub struct Connections {
 
 impl Connections {
     async fn connect(server: &McpServer, with: &Credentials, proxy: &str) -> Result<McpClient> {
-        let connecting =
-            async {
-                match &server.transport {
-                    McpTransport::Stdio { command, args } => {
-                        let mut program = tokio::process::Command::new(command.trim());
-                        program.args(args);
-                        if let Some((cwd, root)) = &with.plugin {
-                            program.current_dir(cwd).env_clear();
-                            program.envs(PASSTHROUGH.iter().filter_map(|key| {
-                                std::env::var_os(key).map(|value| (*key, value))
-                            }));
-                            program
-                                .env("WISP_PLUGIN_ROOT", root)
-                                .env("CLAUDE_PLUGIN_ROOT", root);
-                            // The connector route, as a program's proxy.
-                            if !proxy.is_empty() {
-                                program.envs(wisp_tools::network::proxy_env(proxy));
+        if let Some(error) = &with.failure {
+            bail!("{error}");
+        }
+        let connecting = async {
+            match &server.transport {
+                McpTransport::Stdio { command, args, cwd } => {
+                    let program = stdio_command(command, args, cwd.as_deref(), with, proxy);
+                    McpClient::launch_with_command(program)
+                        .await
+                        .with_context(|| {
+                            match cwd.as_deref().filter(|path| !path.trim().is_empty()) {
+                                Some(cwd) => format!("Could not start {} in {cwd}", command.trim()),
+                                None => format!("Could not start {}", command.trim()),
                             }
-                        }
-                        program.envs(with.env.iter().cloned());
-                        McpClient::launch_with_command(program)
-                            .await
-                            .with_context(|| format!("Could not start {}", command.trim()))
-                    }
-                    McpTransport::Http { url } => {
-                        // A header of its own that says who you are wins over
-                        // the token.
-                        let named = with
-                            .headers
-                            .iter()
-                            .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
-                        let mut headers: Vec<_> = with
-                            .token
-                            .as_ref()
-                            .filter(|_| !named)
-                            .map(|token| ("Authorization".to_owned(), format!("Bearer {token}")))
-                            .into_iter()
-                            .collect();
-                        headers.extend(with.headers.iter().cloned());
-                        McpClient::connect_http_with_proxy(url.trim(), &headers, proxy)
-                            .await
-                            .with_context(|| format!("Could not reach {}", url.trim()))
-                    }
+                        })
                 }
-            };
+                McpTransport::Http { url } => {
+                    // A header of its own that says who you are wins over
+                    // the token.
+                    let named = with
+                        .headers
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+                    let mut headers: Vec<_> = with
+                        .token
+                        .as_ref()
+                        .filter(|_| !named)
+                        .map(|token| ("Authorization".to_owned(), format!("Bearer {token}")))
+                        .into_iter()
+                        .collect();
+                    headers.extend(with.headers.iter().cloned());
+                    McpClient::connect_http_with_proxy(url.trim(), &headers, proxy)
+                        .await
+                        .with_context(|| format!("Could not reach {}", url.trim()))
+                }
+            }
+        };
         match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
             Ok(client) => client,
             Err(_) => bail!("The server did not answer in time"),
@@ -429,6 +466,7 @@ mod tests {
 
     fn server(name: &str, transport: McpTransport) -> McpServer {
         McpServer {
+            oauth: false,
             id: "s".into(),
             name: name.into(),
             enabled: true,
@@ -482,6 +520,7 @@ mod tests {
         let stdio = |command: &str| McpTransport::Stdio {
             command: command.into(),
             args: vec![],
+            cwd: None,
         };
         assert!(server("Lab", stdio("uvx")).validate().is_ok());
         for wrong in [
@@ -496,19 +535,209 @@ mod tests {
     }
 
     #[test]
+    fn stdio_connector_routes_override_proxy_variables_without_changing_cwd_or_keys() {
+        let credentials = Credentials {
+            env: vec![
+                ("HTTPS_PROXY".into(), "http://old.invalid:8080".into()),
+                ("NO_PROXY".into(), "*".into()),
+                ("LAB_TOKEN".into(), "fake-keyring-value".into()),
+            ],
+            ..Default::default()
+        };
+        for route in [
+            "",
+            "none",
+            "http://proxy.invalid:7890",
+            "socks5://proxy.invalid:1080",
+        ] {
+            let command = stdio_command("python", &[], Some("lab folder"), &credentials, route);
+            let get = |name: &str| {
+                command
+                    .as_std()
+                    .get_envs()
+                    .find(|(key, _)| {
+                        if cfg!(windows) {
+                            key.eq_ignore_ascii_case(name)
+                        } else {
+                            *key == name
+                        }
+                    })
+                    .and_then(|(_, value)| value)
+                    .map(|value| value.to_string_lossy().into_owned())
+            };
+            assert_eq!(
+                command.as_std().get_current_dir(),
+                Some(std::path::Path::new("lab folder"))
+            );
+            assert_eq!(get("LAB_TOKEN").as_deref(), Some("fake-keyring-value"));
+            if route.is_empty() {
+                assert_eq!(
+                    get("HTTPS_PROXY").as_deref(),
+                    Some("http://old.invalid:8080")
+                );
+                assert_eq!(get("NO_PROXY").as_deref(), Some("*"));
+            } else {
+                for key in [
+                    "http_proxy",
+                    "https_proxy",
+                    "all_proxy",
+                    "HTTP_PROXY",
+                    "HTTPS_PROXY",
+                    "ALL_PROXY",
+                ] {
+                    assert_eq!(
+                        get(key).as_deref(),
+                        Some(if route == "none" { "" } else { route })
+                    );
+                }
+                for key in ["NO_PROXY", "no_proxy"] {
+                    assert_eq!(
+                        get(key).as_deref(),
+                        Some(if route == "none" { "*" } else { "" })
+                    );
+                }
+            }
+        }
+        let plugin = Credentials {
+            plugin: Some(("plugin folder".into(), "plugin root".into())),
+            ..credentials
+        };
+        let command = stdio_command("python", &[], None, &plugin, "http://proxy.invalid:7890");
+        assert!(command
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key.eq_ignore_ascii_case("HTTPS_PROXY")
+                && value == Some(std::ffi::OsStr::new("http://old.invalid:8080"))));
+    }
+
+    #[test]
+    fn mcp_working_directory_reaches_the_command_and_plugins_keep_their_own_folder() {
+        let credentials = Credentials {
+            env: vec![("LAB_TOKEN".into(), "fake-keyring-value".into())],
+            ..Default::default()
+        };
+        for directory in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("C:\\Lab One\\MCP"),
+            Some("/lab one/mcp"),
+            Some("./relative folder"),
+        ] {
+            let command =
+                stdio_command("python", &["server.py".into()], directory, &credentials, "");
+            let expected = directory
+                .filter(|path| !path.trim().is_empty())
+                .map(std::path::Path::new);
+            assert_eq!(command.as_std().get_current_dir(), expected);
+            assert_eq!(
+                command.as_std().get_args().collect::<Vec<_>>(),
+                ["server.py"]
+            );
+            assert!(command
+                .as_std()
+                .get_envs()
+                .any(|(key, value)| key == "LAB_TOKEN"
+                    && value == Some(std::ffi::OsStr::new("fake-keyring-value"))));
+        }
+        let plugin = Credentials {
+            plugin: Some(("plugin cwd".into(), "plugin root".into())),
+            ..credentials
+        };
+        let command = stdio_command("python", &[], Some("user cwd"), &plugin, "");
+        assert_eq!(
+            command.as_std().get_current_dir(),
+            Some(std::path::Path::new("plugin cwd"))
+        );
+        assert!(command
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == "WISP_PLUGIN_ROOT"
+                && value == Some(std::ffi::OsStr::new("plugin root"))));
+    }
+
+    #[tokio::test]
+    async fn mcp_working_directory_is_used_by_a_local_child_and_missing_folder_has_no_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("lab folder with spaces");
+        std::fs::create_dir(&folder).unwrap();
+        #[cfg(windows)]
+        let (program, args) = (
+            std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
+            vec!["/D".into(), "/C".into(), "cd".into()],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = ("/bin/pwd".to_owned(), Vec::<String>::new());
+        let mut command = stdio_command(
+            &program,
+            &args,
+            folder.to_str(),
+            &Credentials::default(),
+            "",
+        );
+        wisp_tools::process::hide_console_async(&mut command);
+        let output = command.output().await.unwrap();
+        assert!(output.status.success());
+        let actual = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(actual.trim()).unwrap(),
+            std::fs::canonicalize(&folder).unwrap()
+        );
+        let missing = temp.path().join("missing folder");
+        let mut command = stdio_command(
+            &program,
+            &args,
+            missing.to_str(),
+            &Credentials::default(),
+            "",
+        );
+        wisp_tools::process::hide_console_async(&mut command);
+        assert!(command.output().await.is_err());
+    }
+
+    #[test]
+    fn mcp_working_directory_validation_and_connection_identity_include_the_folder() {
+        let base = server(
+            "Lab",
+            McpTransport::Stdio {
+                command: "python".into(),
+                args: vec![],
+                cwd: Some("/lab one".into()),
+            },
+        );
+        assert!(base.validate().is_ok());
+        let mut changed = base.clone();
+        if let McpTransport::Stdio { cwd, .. } = &mut changed.transport {
+            *cwd = Some("/lab two".into());
+        }
+        assert_ne!(base, changed);
+        for bad in [
+            "/bad\0folder".to_owned(),
+            "/bad\nfolder".into(),
+            "x".repeat(8193),
+        ] {
+            if let McpTransport::Stdio { cwd, .. } = &mut changed.transport {
+                *cwd = Some(bad);
+            }
+            assert!(changed.validate().is_err());
+        }
+    }
+
+    #[test]
     fn the_saved_form_does_not_change_shape() {
         let saved = serde_json::to_value(server(
             "Lab",
             McpTransport::Stdio {
                 command: "uvx".into(),
                 args: vec!["lab-mcp".into()],
+                cwd: None,
             },
         ))
         .unwrap();
         assert_eq!(
             saved,
             serde_json::json!({
-                "id": "s", "name": "Lab", "enabled": true,
+                "id": "s", "name": "Lab", "enabled": true, "oauth": false,
                 "transport": {"kind": "stdio", "command": "uvx", "args": ["lab-mcp"]}
             })
         );
