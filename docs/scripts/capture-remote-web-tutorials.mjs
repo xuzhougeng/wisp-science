@@ -1,19 +1,19 @@
 // Documentation screenshots for the remote web access tutorial, not a test
-// suite. Requires Node 22.13+ and the ui-tests dependencies.
+// suite. Requires Node 22.13+ and the website test dependencies
+// (`npm ci --prefix docs/website-tests`).
 //
 // The browser pages are the relay's real remote.html / remote.js, connected to
 // a scripted desktop that speaks the sealed-frame protocol with demonstration
-// data: no relay, desktop or network is involved. The desktop Settings
-// screenshot needs a freshly built UI served at WISP_TUTORIAL_URL and is
-// skipped without it.
+// data: no relay, desktop or network is involved. This captures 02-04 only;
+// 01-settings shows the desktop's own Settings page and is not captured here.
 import { readFileSync, mkdirSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
-import { createRequire, stripTypeScriptTypes } from 'node:module';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(resolve(root, 'ui-tests/package.json'));
+const require = createRequire(resolve(root, 'docs/website-tests/package.json'));
 const { chromium } = require('playwright');
 const source = name => readFileSync(resolve(root, 'crates/wisp-sync/src', name), 'utf8');
 const version = /^version = "([^"]+)"/m.exec(readFileSync(resolve(root, 'Cargo.toml'), 'utf8'))[1];
@@ -176,27 +176,6 @@ try {
       await page.mouse.move(0, 0);
       await page.waitForTimeout(300);
     };
-
-    // 01: the desktop side, where the relay is entered and the link appears.
-    if (process.env.WISP_TUTORIAL_URL) {
-      const page = await open({ width: 1440, height: 1000 });
-      const mock = stripTypeScriptTypes(readFileSync(resolve(root, 'ui-tests/tests/mock-tauri.ts'), 'utf8')).replace(/^export /gm, '');
-      await page.addInitScript({ content: `${mock}\ntauriMock();` });
-      await page.goto(`${process.env.WISP_TUTORIAL_URL}/?mockLocale=${locale}`);
-      await page.locator('.proj-card-main').first().click();
-      await page.getByRole('button', { name: zh ? '设置' : 'Settings', exact: true }).click();
-      await page.getByRole('button', { name: zh ? '远程接入' : 'Remote Access', exact: true }).click();
-      await page.getByTestId('remote-channel-row').click();
-      await page.getByTestId('remote-relay-url').fill('https://relay.example.com');
-      await page.getByTestId('remote-relay-token').fill('demonstration-token');
-      await page.getByTestId('remote-enabled-detail').check();
-      await page.getByTestId('remote-code').waitFor();
-      await settle(page);
-      await page.screenshot({ path: output('01-settings'), animations: 'disabled' });
-      await page.context().close();
-    } else {
-      console.log('01-settings skipped: set WISP_TUTORIAL_URL to a served UI build');
-    }
 
     // 02 and 03: the page in a desktop browser.
     const wide = await open({ width: 1440, height: 1000 });

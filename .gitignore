@@ -21,7 +21,8 @@ dist
 web-dist/
 .wisp/
 ui-tests/test-results/
-ui-tests/website-test-results/
+docs/website-tests/website-test-results/
+crates/wisp-sync/web-tests/test-results/
 wisp-cli*.exe
 wisp-science*.exe
 /runtime

@@ -11,7 +11,7 @@ commits/events/diffs conservatively select all groups.
 | `release-gpui.yml`, GPUI packaging scripts, MSI template and icon, GPUI manifest/build script/resource lookup, `crates/wisp-paths/**` | GPUI Release's own filters: unsigned release build and package on macOS (both architectures), Windows and Linux, kept as workflow artifacts |
 | `apps/ios/**`, `ios.yml` | iOS protocol tests, app compilation and unit tests |
 | `apps/android/**` | Independent Android workflow filters |
-| Shared DTO/sync, Tauri, contracts, root Cargo/config | Rust, headless, desktop, WebView, GPUI, iOS |
+| Shared DTO/sync, Tauri, contracts, root Cargo/config | Rust, headless (with the remote web page's browser tests in `crates/wisp-sync/web-tests`), desktop, WebView, GPUI, iOS |
 | Other Rust crates, skills, runtime assets | Backend/headless, desktop regressions, GPUI |
 | `ui/**`, `ui-tests/**`, Leptos vendor | WebView; fast asset inputs also select frontend-assets |
 | Tao vendor | Rust and legacy desktop regressions |

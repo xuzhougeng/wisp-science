@@ -78,7 +78,7 @@ For website changes under `docs/` (subject to the same permission rule). These r
 npm test --prefix docs
 python3 -m unittest discover -s docs -p 'test_build_*.py'
 npm run build --prefix docs
-cd ui-tests && npm ci && npx playwright test --config playwright.website.config.ts
+cd docs/website-tests && npm ci && npx playwright test
 ```
 
 For MCP-related changes, the smoke test (subject to the same permission rule):

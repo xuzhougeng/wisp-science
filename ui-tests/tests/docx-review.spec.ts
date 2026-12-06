@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { tauriMock } from './mock-tauri';
 
-const fixture = readFileSync(resolve(__dirname, '../fixtures/docx-review.docx')).toString('base64');
+const fixture = readFileSync(resolve(__dirname, '../../contracts/native-files/v1/docx-review.docx')).toString('base64');
 const plain = readFileSync(resolve(__dirname, '../fixtures/office-preview.docx')).toString('base64');
 
 async function setup(page: Page, options: { writable: boolean; conflict: boolean; modal?: boolean; empty?: boolean } = { writable: true, conflict: false }) {

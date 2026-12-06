@@ -1,0 +1,11 @@
+{
+  "name": "wisp-science-website-tests",
+  "private": true,
+  "description": "Playwright browser tests for the public site built from docs/ into docs/dist-cloudflare.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0"
+  }
+}

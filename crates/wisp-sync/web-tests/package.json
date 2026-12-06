@@ -1,0 +1,11 @@
+{
+  "name": "wisp-remote-web-tests",
+  "private": true,
+  "description": "Playwright tests for the relay's remote web access page (crates/wisp-sync/src/remote.html and remote.js).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0"
+  }
+}

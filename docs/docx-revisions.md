@@ -124,10 +124,10 @@ preview is no longer shipped. GPUI document review is pending migration.
 
 ## Example: review three changes
 
-The checked-in [DOCX review sample](../ui-tests/fixtures/docx-review.docx) contains
+The checked-in [DOCX review sample](../contracts/native-files/v1/docx-review.docx) contains
 three changes attributed to **Wisp**. The same file is used by the browser,
 Rust contract tests. Its
-[generator](../ui-tests/fixtures/generate_docx_review.py) also maintains the
+[generator](../contracts/native-files/v1/generate_docx_review.py) also maintains the
 shared native response fixture.
 
 | Type shown in Wisp | Original text | Proposed text |

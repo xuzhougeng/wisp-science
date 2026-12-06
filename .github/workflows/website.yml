@@ -1,8 +1,9 @@
 name: Website
 
-# Checks for the public site in docs/. They read only docs/, skills/ and the
-# two READMEs, so they run when those change and stay out of app-only pull
-# requests. Keep the two path lists identical.
+# Checks for the public site in docs/, including its browser tests in
+# docs/website-tests. They read only docs/, skills/ and the two READMEs, so
+# they run when those change and stay out of app-only pull requests. Keep the
+# two path lists identical.
 on:
   push:
     branches: [main]
@@ -11,10 +12,6 @@ on:
       - skills/**
       - README.md
       - README_zh.md
-      - ui-tests/website-tests/**
-      - ui-tests/playwright.website.config.ts
-      - ui-tests/package.json
-      - ui-tests/package-lock.json
       - .github/workflows/website.yml
   pull_request:
     branches: [main]
@@ -23,10 +20,6 @@ on:
       - skills/**
       - README.md
       - README_zh.md
-      - ui-tests/website-tests/**
-      - ui-tests/playwright.website.config.ts
-      - ui-tests/package.json
-      - ui-tests/package-lock.json
       - .github/workflows/website.yml
   workflow_dispatch:
 
@@ -62,8 +55,8 @@ jobs:
         run: npm run build --prefix docs
 
       - name: Browser tests
-        working-directory: ui-tests
+        working-directory: docs/website-tests
         run: |
           npm ci
           npx playwright install --with-deps chromium
-          npx playwright test --config playwright.website.config.ts
+          npx playwright test

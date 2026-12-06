@@ -113,7 +113,7 @@ async fn docx_review_rejects_redirected_backup_directories() {
 #[test]
 fn docx_review_native_payload_matches_shared_fixture_and_current_bytes() {
     let root = tempfile::tempdir().unwrap();
-    let bytes = include_bytes!("../../../ui-tests/fixtures/docx-review.docx");
+    let bytes = include_bytes!("../../../contracts/native-files/v1/docx-review.docx");
     std::fs::write(root.path().join("review.docx"), bytes).unwrap();
     let (review, mut content) = native_read_at(root.path(), "review.docx", true).unwrap();
     content.path = "/project/review.docx".into();

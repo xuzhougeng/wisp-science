@@ -1,13 +1,14 @@
 // Remote web access page (crates/wisp-sync/src/remote.{html,js}), served with
 // the relay's real CSP. The desktop is a fake host on the other side of the
 // page's WebSocket, speaking the same sealed-frame protocol, so no relay
-// binary, desktop or network is needed.
+// binary, desktop, web server or network is needed: every request the page
+// makes to its own origin is answered here.
 import { test, expect, type Page } from "@playwright/test";
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const source = (name: string) => readFileSync(resolve(__dirname, "../../crates/wisp-sync/src", name), "utf8");
+const source = (name: string) => readFileSync(resolve(__dirname, "../src", name), "utf8");
 const csp = /CONTENT_SECURITY_POLICY,\s*"((?:[^"\\]|\\[\s\S])*)"/.exec(source("remote.rs"))![1].replace(/\\\r?\n\s*/g, "");
 
 const CODE = "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f";
@@ -229,6 +230,11 @@ async function remote(page: Page, host: Host = {}, state = createRemoteState()):
     const body = await webcrypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: label("wisp-remote/v1/h2c") }, key, enc.encode(JSON.stringify(value)));
     return Buffer.concat([iv, new Uint8Array(body)]).toString("base64");
   };
+  // Anything else the page asks its own origin for (the manifest, the touch
+  // icon, a favicon) gets an empty answer, as no server stands behind it.
+  // Registered first, so the routes below take precedence.
+  const origin = new URL(test.info().project.use.baseURL!).origin;
+  await page.route((url) => url.origin === origin, (route) => route.fulfill({ status: 200, body: "" }));
   await page.route("**/remote", (route) =>
     route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "content-security-policy": csp }, body: source("remote.html") }));
   await page.route("**/remote.js", (route) => route.fulfill({ contentType: "text/javascript; charset=utf-8", body: source("remote.js") }));
