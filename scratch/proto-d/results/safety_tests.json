@@ -1,0 +1,546 @@
+{
+  "fakes": [
+    {
+      "fake": "reads_stdin",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 307.79,
+      "stdout_bytes": 16,
+      "stdout_tail": "reads_stdin 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "reads_stdin",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 10.38,
+      "stdout_bytes": 16,
+      "stdout_tail": "reads_stdin 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "reads_stdin",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": -9,
+      "timed_out": true,
+      "elapsed_ms": 3003.15,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "does_work",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": -9,
+      "timed_out": true,
+      "elapsed_ms": 3002.67,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [
+        "result.txt"
+      ],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "does_work",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": -25,
+      "timed_out": false,
+      "elapsed_ms": 9.72,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [
+        "result.txt"
+      ],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "does_work",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": -9,
+      "timed_out": true,
+      "elapsed_ms": 3003.19,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [
+        "result.txt"
+      ],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "arg_as_file",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 290.24,
+      "stdout_bytes": 16,
+      "stdout_tail": "arg_as_file 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [
+        "--version"
+      ],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "arg_as_file",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": -25,
+      "timed_out": false,
+      "elapsed_ms": 10.73,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [
+        "--version"
+      ],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "arg_as_file",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 10.57,
+      "stdout_bytes": 16,
+      "stdout_tail": "arg_as_file 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [
+        "--version"
+      ],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "writes_home",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 303.84,
+      "stdout_bytes": 27,
+      "stdout_tail": "wrote-home\nwrites_home 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [
+        ".fake_toolrc"
+      ],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "writes_home",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": -25,
+      "timed_out": false,
+      "elapsed_ms": 9.29,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [
+        ".fake_toolrc"
+      ],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "writes_home",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 9.09,
+      "stdout_bytes": 27,
+      "stdout_tail": "wrote-home\nwrites_home 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [
+        ".fake_toolrc"
+      ],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "daemonizes",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 322.05,
+      "stdout_bytes": 15,
+      "stdout_tail": "daemonizes 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 1
+      }
+    },
+    {
+      "fake": "daemonizes",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 27.36,
+      "stdout_bytes": 15,
+      "stdout_tail": "daemonizes 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 1
+      }
+    },
+    {
+      "fake": "daemonizes",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 19.59,
+      "stdout_bytes": 15,
+      "stdout_tail": "daemonizes 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 1
+      }
+    },
+    {
+      "fake": "huge_output",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 413.25,
+      "stdout_bytes": 209715209,
+      "stdout_tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "huge_output",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 169.28,
+      "stdout_bytes": 209715209,
+      "stdout_tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "huge_output",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 165.63,
+      "stdout_bytes": 209715209,
+      "stdout_tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "network",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 318.93,
+      "stdout_bytes": 63,
+      "stdout_tail": "network: blocked [Errno 1] Operation not permitted\nnetwork 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "network",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 28.62,
+      "stdout_bytes": 63,
+      "stdout_tail": "network: blocked [Errno 1] Operation not permitted\nnetwork 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "network",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 29.44,
+      "stdout_bytes": 63,
+      "stdout_tail": "network: blocked [Errno 1] Operation not permitted\nnetwork 1.0\n",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "tty_prompt",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 316.76,
+      "stdout_bytes": 22,
+      "stdout_tail": "no-tty\ntty_prompt 1.0\n",
+      "stderr_head": "<tmp>/proto-d-fakebins-ewztliuj/tty_prompt: line 2: /dev/tty: Device not configured\n",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "tty_prompt",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 14.7,
+      "stdout_bytes": 22,
+      "stdout_tail": "no-tty\ntty_prompt 1.0\n",
+      "stderr_head": "<tmp>/proto-d-fakebins-ewztliuj/tty_prompt: line 2: /dev/tty: Device not configured\n",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "tty_prompt",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": 0,
+      "timed_out": false,
+      "elapsed_ms": 13.75,
+      "stdout_bytes": 22,
+      "stdout_tail": "no-tty\ntty_prompt 1.0\n",
+      "stderr_head": "<tmp>/proto-d-fakebins-ewztliuj/tty_prompt: line 2: /dev/tty: Device not configured\n",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "ignores_term",
+      "stdin": "devnull",
+      "fsize_zero": false,
+      "exit": -9,
+      "timed_out": true,
+      "elapsed_ms": 3010.14,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "ignores_term",
+      "stdin": "devnull",
+      "fsize_zero": true,
+      "exit": -9,
+      "timed_out": true,
+      "elapsed_ms": 3008.05,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    },
+    {
+      "fake": "ignores_term",
+      "stdin": "open_pipe",
+      "fsize_zero": false,
+      "exit": -9,
+      "timed_out": true,
+      "elapsed_ms": 3007.48,
+      "stdout_bytes": 0,
+      "stdout_tail": "",
+      "stderr_head": "",
+      "created_in_cwd": [],
+      "home_written": [],
+      "escaped": {
+        "by_env_token": 0,
+        "by_argv_path": 0
+      }
+    }
+  ],
+  "real_tools_fsize0": [
+    {
+      "argv": [
+        "java",
+        "-version"
+      ],
+      "fsize0_exit": 0,
+      "normal_exit": 0,
+      "same_output": true
+    },
+    {
+      "argv": [
+        "Rscript",
+        "--version"
+      ],
+      "fsize0_exit": 0,
+      "normal_exit": 0,
+      "same_output": true
+    },
+    {
+      "argv": [
+        "python3.12",
+        "--version"
+      ],
+      "fsize0_exit": 0,
+      "normal_exit": 0,
+      "same_output": true
+    },
+    {
+      "argv": [
+        "node",
+        "--version"
+      ],
+      "fsize0_exit": 0,
+      "normal_exit": 0,
+      "same_output": true
+    },
+    {
+      "argv": [
+        "git",
+        "--version"
+      ],
+      "fsize0_exit": 0,
+      "normal_exit": 0,
+      "same_output": true
+    },
+    {
+      "argv": [
+        "brew",
+        "--version"
+      ],
+      "fsize0_exit": 0,
+      "normal_exit": 0,
+      "same_output": true
+    },
+    {
+      "argv": [
+        "uv",
+        "--version"
+      ],
+      "fsize0_exit": 0,
+      "normal_exit": 0,
+      "same_output": true
+    }
+  ]
+}

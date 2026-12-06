@@ -1,0 +1,4106 @@
+[
+  {
+    "tool": "Rscript",
+    "path": "/opt/homebrew/bin/Rscript",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.18,
+    "stdout_head": "Rscript (R) version 4.6.2 (2026-10-29)\n",
+    "stderr_head": "",
+    "stdout_bytes": 39,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.6.2",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "Rscript",
+    "path": "/opt/homebrew/bin/Rscript",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 12.0,
+    "stdout_head": "Rscript (R) version 4.6.2 (2026-10-29)\n",
+    "stderr_head": "",
+    "stdout_bytes": 39,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.6.2",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "Rscript",
+    "path": "/opt/homebrew/bin/Rscript",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 38.9,
+    "stdout_head": "Fatal error: cannot open file '-V': No such file or directory\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\n",
+    "stdout_bytes": 62,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "Rscript",
+    "path": "/opt/homebrew/bin/Rscript",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 23.94,
+    "stdout_head": "Fatal error: cannot open file '-V': No such file or directory\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\n",
+    "stdout_bytes": 62,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "Rscript",
+    "path": "/opt/homebrew/bin/Rscript",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 21.91,
+    "stdout_head": "Fatal error: cannot open file 'version': No such file or directory\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\n",
+    "stdout_bytes": 67,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "Rscript",
+    "path": "/opt/homebrew/bin/Rscript",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 19.85,
+    "stdout_head": "Fatal error: cannot open file 'version': No such file or directory\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\n",
+    "stdout_bytes": 67,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "R",
+    "path": "/opt/homebrew/bin/R",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.63,
+    "stdout_head": "R version 4.6.2 (2026-10-29) -- \"Diversified Portfolio\"\nCopyright (C) 2026 The R Foundation for Statistical Computing\nPlatform: aarch64-apple-darwin27.0.0\n\nR is free software and comes with ABSOLUTELY NO WARRANTY.\nYou are welcome to redistribute it under the terms of the\nGNU General Public License v",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\n",
+    "stdout_bytes": 393,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.6.2",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "R",
+    "path": "/opt/homebrew/bin/R",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.31,
+    "stdout_head": "R version 4.6.2 (2026-10-29) -- \"Diversified Portfolio\"\nCopyright (C) 2026 The R Foundation for Statistical Computing\nPlatform: aarch64-apple-darwin27.0.0\n\nR is free software and comes with ABSOLUTELY NO WARRANTY.\nYou are welcome to redistribute it under the terms of the\nGNU General Public License v",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\n",
+    "stdout_bytes": 393,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.6.2",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "R",
+    "path": "/opt/homebrew/bin/R",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 16.03,
+    "stdout_head": "WARNING: option '-V' no longer supported\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\nFatal error: you must specify '--save', '--no-save' or '--vanilla'\n",
+    "stdout_bytes": 41,
+    "stderr_bytes": 131,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "R",
+    "path": "/opt/homebrew/bin/R",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 15.31,
+    "stdout_head": "WARNING: option '-V' no longer supported\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\nFatal error: you must specify '--save', '--no-save' or '--vanilla'\n",
+    "stdout_bytes": 41,
+    "stderr_bytes": 131,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "R",
+    "path": "/opt/homebrew/bin/R",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 15.52,
+    "stdout_head": "ARGUMENT 'version' __ignored__\n\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\nFatal error: you must specify '--save', '--no-save' or '--vanilla'\n",
+    "stdout_bytes": 32,
+    "stderr_bytes": 131,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "R",
+    "path": "/opt/homebrew/bin/R",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 16.25,
+    "stdout_head": "ARGUMENT 'version' __ignored__\n\n",
+    "stderr_head": "OMP: Warning #179: Function Can't set size of /tmp file failed:\nFatal error: you must specify '--save', '--no-save' or '--vanilla'\n",
+    "stdout_bytes": 32,
+    "stderr_bytes": 131,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3",
+    "path": "/usr/bin/python3",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.11,
+    "stdout_head": "Python 3.9.6\n",
+    "stderr_head": "",
+    "stdout_bytes": 13,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.9.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3",
+    "path": "/usr/bin/python3",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 14.52,
+    "stdout_head": "Python 3.9.6\n",
+    "stderr_head": "",
+    "stdout_bytes": 13,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.9.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3",
+    "path": "/usr/bin/python3",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 14.1,
+    "stdout_head": "Python 3.9.6\n",
+    "stderr_head": "",
+    "stdout_bytes": 13,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.9.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3",
+    "path": "/usr/bin/python3",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 13.77,
+    "stdout_head": "Python 3.9.6\n",
+    "stderr_head": "",
+    "stdout_bytes": 13,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.9.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3",
+    "path": "/usr/bin/python3",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 20.3,
+    "stdout_head": "",
+    "stderr_head": "/Applications/Xcode.app/Contents/Developer/usr/bin/python3: can't open file '<tmp>/probe-cwd-c0rn9una/version': [Errno 2] No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 199,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3",
+    "path": "/usr/bin/python3",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 18.4,
+    "stdout_head": "",
+    "stderr_head": "/Applications/Xcode.app/Contents/Developer/usr/bin/python3: can't open file '<tmp>/probe-cwd-45g3svkp/version': [Errno 2] No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 199,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3.12",
+    "path": "/opt/homebrew/bin/python3.12",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.22,
+    "stdout_head": "Python 3.12.15\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.12.15",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3.12",
+    "path": "/opt/homebrew/bin/python3.12",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.65,
+    "stdout_head": "Python 3.12.15\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.12.15",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3.12",
+    "path": "/opt/homebrew/bin/python3.12",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.61,
+    "stdout_head": "Python 3.12.15\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.12.15",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3.12",
+    "path": "/opt/homebrew/bin/python3.12",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.91,
+    "stdout_head": "Python 3.12.15\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.12.15",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3.12",
+    "path": "/opt/homebrew/bin/python3.12",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 14.78,
+    "stdout_head": "",
+    "stderr_head": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '<tmp>/probe-cwd-_c7nzle4/version': [Errno 2] No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 268,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.12",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "python3.12",
+    "path": "/opt/homebrew/bin/python3.12",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 15.11,
+    "stdout_head": "",
+    "stderr_head": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '<tmp>/probe-cwd-qbcwabcd/version': [Errno 2] No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 268,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.12",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "java",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 56.02,
+    "stdout_head": "openjdk 21.0.12.1 2026-08-18 LTS\nOpenJDK Runtime Environment Temurin-21.0.12.1+1 (build 21.0.12.1+1-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.12.1+1 (build 21.0.12.1+1-LTS, mixed mode, sharing)\n",
+    "stderr_head": "",
+    "stdout_bytes": 195,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.0.12.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "java",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 21.45,
+    "stdout_head": "openjdk 21.0.12.1 2026-08-18 LTS\nOpenJDK Runtime Environment Temurin-21.0.12.1+1 (build 21.0.12.1+1-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.12.1+1 (build 21.0.12.1+1-LTS, mixed mode, sharing)\n",
+    "stderr_head": "",
+    "stdout_bytes": 195,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.0.12.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "java",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 12.07,
+    "stdout_head": "",
+    "stderr_head": "Unrecognized option: -V\nError: Could not create the Java Virtual Machine.\nError: A fatal exception has occurred. Program will exit.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 132,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "java",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 12.54,
+    "stdout_head": "",
+    "stderr_head": "Unrecognized option: -V\nError: Could not create the Java Virtual Machine.\nError: A fatal exception has occurred. Program will exit.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 132,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "java",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 42.1,
+    "stdout_head": "",
+    "stderr_head": "??: ?????????? version\n??: java.lang.ClassNotFoundException: version\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 69,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "java",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 30.32,
+    "stdout_head": "",
+    "stderr_head": "??: ?????????? version\n??: java.lang.ClassNotFoundException: version\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 69,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "perl",
+    "path": "/usr/bin/perl",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 15.75,
+    "stdout_head": "\nThis is perl 5, version 34, subversion 1 (v5.34.1) built for darwin-thread-multi-2level\n(with 2 registered patches, see perl -V for more detail)\n\nCopyright 1987-2022, Larry Wall\n\nPerl may be copied only under the terms of either the Artistic License or the\nGNU General Public License, which may be f",
+    "stderr_head": "",
+    "stdout_bytes": 555,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "5.34.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "perl",
+    "path": "/usr/bin/perl",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 6.75,
+    "stdout_head": "\nThis is perl 5, version 34, subversion 1 (v5.34.1) built for darwin-thread-multi-2level\n(with 2 registered patches, see perl -V for more detail)\n\nCopyright 1987-2022, Larry Wall\n\nPerl may be copied only under the terms of either the Artistic License or the\nGNU General Public License, which may be f",
+    "stderr_head": "",
+    "stdout_bytes": 555,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "5.34.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "perl",
+    "path": "/usr/bin/perl",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 14.02,
+    "stdout_head": "Summary of my perl5 (revision 5 version 34 subversion 1) configuration:\n   \n  Platform:\n    osname=darwin\n    osvers=26.0\n    archname=darwin-thread-multi-2level\n    uname='darwin q7fsz.p1s.plx.sd.apple.com 26.0 darwin kernel version 23.0.0: thu feb 1 13:18:34 pst 2024; root:xnu-10002.1.11.100.4~1de",
+    "stderr_head": "",
+    "stdout_bytes": 3658,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "26.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "perl",
+    "path": "/usr/bin/perl",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.59,
+    "stdout_head": "Summary of my perl5 (revision 5 version 34 subversion 1) configuration:\n   \n  Platform:\n    osname=darwin\n    osvers=26.0\n    archname=darwin-thread-multi-2level\n    uname='darwin q7fsz.p1s.plx.sd.apple.com 26.0 darwin kernel version 23.0.0: thu feb 1 13:18:34 pst 2024; root:xnu-10002.1.11.100.4~1de",
+    "stderr_head": "",
+    "stdout_bytes": 3658,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "26.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "perl",
+    "path": "/usr/bin/perl",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 8.03,
+    "stdout_head": "",
+    "stderr_head": "Can't open perl script \"version\": No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 60,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "perl",
+    "path": "/usr/bin/perl",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 6.97,
+    "stdout_head": "",
+    "stderr_head": "Can't open perl script \"version\": No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 60,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ruby",
+    "path": "/usr/bin/ruby",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 46.4,
+    "stdout_head": "ruby 2.6.10p210 (2022-04-12 revision 67958) [universal.arm64e-darwin26]\n",
+    "stderr_head": "",
+    "stdout_bytes": 72,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.10p210",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ruby",
+    "path": "/usr/bin/ruby",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 12.56,
+    "stdout_head": "ruby 2.6.10p210 (2022-04-12 revision 67958) [universal.arm64e-darwin26]\n",
+    "stderr_head": "",
+    "stdout_bytes": 72,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.10p210",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ruby",
+    "path": "/usr/bin/ruby",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 11.49,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/ruby: invalid option -V  (-h will show valid options) (RuntimeError)\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 78,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ruby",
+    "path": "/usr/bin/ruby",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 10.72,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/ruby: invalid option -V  (-h will show valid options) (RuntimeError)\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 78,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ruby",
+    "path": "/usr/bin/ruby",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 58.53,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/ruby: No such file or directory -- version (LoadError)\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ruby",
+    "path": "/usr/bin/ruby",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 41.76,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/ruby: No such file or directory -- version (LoadError)\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 64,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "node",
+    "path": "/opt/homebrew/bin/node",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 602.64,
+    "stdout_head": "v26.14.0\n",
+    "stderr_head": "",
+    "stdout_bytes": 9,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "26.14.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "node",
+    "path": "/opt/homebrew/bin/node",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 57.97,
+    "stdout_head": "v26.14.0\n",
+    "stderr_head": "",
+    "stdout_bytes": 9,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "26.14.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "node",
+    "path": "/opt/homebrew/bin/node",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 9,
+    "timed_out": false,
+    "elapsed_ms": 59.86,
+    "stdout_head": "",
+    "stderr_head": "/opt/homebrew/bin/node: bad option: -V\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 39,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "node",
+    "path": "/opt/homebrew/bin/node",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 9,
+    "timed_out": false,
+    "elapsed_ms": 57.36,
+    "stdout_head": "",
+    "stderr_head": "/opt/homebrew/bin/node: bad option: -V\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 39,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "node",
+    "path": "/opt/homebrew/bin/node",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 99.75,
+    "stdout_head": "",
+    "stderr_head": "node:internal/modules/cjs/loader:1607\n  throw err;\n  ^\n\nError: Cannot find module '<tmp>/probe-cwd-jfnzst63/version'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1603:15)\n    at wrapResolveFilename (node:internal/modules/cjs/load",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "26.14.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "node",
+    "path": "/opt/homebrew/bin/node",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 71.36,
+    "stdout_head": "",
+    "stderr_head": "node:internal/modules/cjs/loader:1607\n  throw err;\n  ^\n\nError: Cannot find module '<tmp>/probe-cwd-qmyiqqit/version'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1603:15)\n    at wrapResolveFilename (node:internal/modules/cjs/load",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "26.14.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "npm",
+    "path": "/opt/homebrew/bin/npm",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 121.29,
+    "stdout_head": "11.21.3\n",
+    "stderr_head": "",
+    "stdout_bytes": 8,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "11.21.3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "npm",
+    "path": "/opt/homebrew/bin/npm",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 91.26,
+    "stdout_head": "11.21.3\n",
+    "stderr_head": "",
+    "stdout_bytes": 8,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "11.21.3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "npm",
+    "path": "/opt/homebrew/bin/npm",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 96.61,
+    "stdout_head": "npm <command>\n\nUsage:\n\nnpm install        install all the dependencies in your project\nnpm install <foo>  add the <foo> dependency to your project\nnpm test           run this project's tests\nnpm run <foo>      run the script named <foo>\nnpm <command> -h   quick help on <command>\nnpm -l             d",
+    "stderr_head": "",
+    "stdout_bytes": 1321,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "11.21.3",
+    "sandbox_denied": true
+  },
+  {
+    "tool": "npm",
+    "path": "/opt/homebrew/bin/npm",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 97.06,
+    "stdout_head": "npm <command>\n\nUsage:\n\nnpm install        install all the dependencies in your project\nnpm install <foo>  add the <foo> dependency to your project\nnpm test           run this project's tests\nnpm run <foo>      run the script named <foo>\nnpm <command> -h   quick help on <command>\nnpm -l             d",
+    "stderr_head": "",
+    "stdout_bytes": 1321,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "11.21.3",
+    "sandbox_denied": true
+  },
+  {
+    "tool": "npm",
+    "path": "/opt/homebrew/bin/npm",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 110.41,
+    "stdout_head": "{\n  npm: '11.21.3',\n  node: '26.14.0',\n  acorn: '8.19.0',\n  ada: '4.1.1',\n  amaro: '1.3.0',\n  ares: '1.34.9',\n  brotli: '1.2.1',\n  cldr: '49.0',\n  icu: '79.1',\n  libffi: '3.8.2',\n  llhttp: '9.5.0',\n  merve: '1.2.2',\n  modules: '147',\n  napi: '10',\n  nbytes: '0.1.5',\n  ncrypto: '0.0.1',\n  nghttp2: '1",
+    "stderr_head": "",
+    "stdout_bytes": 573,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "11.21.3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "npm",
+    "path": "/opt/homebrew/bin/npm",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 100.62,
+    "stdout_head": "{\n  npm: '11.21.3',\n  node: '26.14.0',\n  acorn: '8.19.0',\n  ada: '4.1.1',\n  amaro: '1.3.0',\n  ares: '1.34.9',\n  brotli: '1.2.1',\n  cldr: '49.0',\n  icu: '79.1',\n  libffi: '3.8.2',\n  llhttp: '9.5.0',\n  merve: '1.2.2',\n  modules: '147',\n  napi: '10',\n  nbytes: '0.1.5',\n  ncrypto: '0.0.1',\n  nghttp2: '1",
+    "stderr_head": "",
+    "stdout_bytes": 573,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "11.21.3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "go",
+    "path": "/opt/homebrew/bin/go",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 127.02,
+    "stdout_head": "",
+    "stderr_head": "flag provided but not defined: -version\nGo is a tool for managing Go source code.\n\nUsage:\n\n\tgo <command> [arguments]\n\nThe commands are:\n\n\tbug         start a bug report\n\tbuild       compile packages and dependencies\n\tclean       remove object files and cached files\n\tdoc         show documentation fo",
+    "stdout_bytes": 0,
+    "stderr_bytes": 1909,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "go",
+    "path": "/opt/homebrew/bin/go",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 12.27,
+    "stdout_head": "",
+    "stderr_head": "flag provided but not defined: -version\nGo is a tool for managing Go source code.\n\nUsage:\n\n\tgo <command> [arguments]\n\nThe commands are:\n\n\tbug         start a bug report\n\tbuild       compile packages and dependencies\n\tclean       remove object files and cached files\n\tdoc         show documentation fo",
+    "stdout_bytes": 0,
+    "stderr_bytes": 1909,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "go",
+    "path": "/opt/homebrew/bin/go",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 10.98,
+    "stdout_head": "",
+    "stderr_head": "flag provided but not defined: -V\nGo is a tool for managing Go source code.\n\nUsage:\n\n\tgo <command> [arguments]\n\nThe commands are:\n\n\tbug         start a bug report\n\tbuild       compile packages and dependencies\n\tclean       remove object files and cached files\n\tdoc         show documentation for pack",
+    "stdout_bytes": 0,
+    "stderr_bytes": 1903,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "go",
+    "path": "/opt/homebrew/bin/go",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 9.96,
+    "stdout_head": "",
+    "stderr_head": "flag provided but not defined: -V\nGo is a tool for managing Go source code.\n\nUsage:\n\n\tgo <command> [arguments]\n\nThe commands are:\n\n\tbug         start a bug report\n\tbuild       compile packages and dependencies\n\tclean       remove object files and cached files\n\tdoc         show documentation for pack",
+    "stdout_bytes": 0,
+    "stderr_bytes": 1903,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "go",
+    "path": "/opt/homebrew/bin/go",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.56,
+    "stdout_head": "go version go1.27.4 darwin/arm64\n",
+    "stderr_head": "",
+    "stdout_bytes": 33,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "go",
+    "path": "/opt/homebrew/bin/go",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.2,
+    "stdout_head": "go version go1.27.4 darwin/arm64\n",
+    "stderr_head": "",
+    "stdout_bytes": 33,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rustc",
+    "path": "~/.cargo/bin/rustc",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 26.06,
+    "stdout_head": "rustc 1.99.0 (b940084d7 2026-09-28)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rustc",
+    "path": "~/.cargo/bin/rustc",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 25.85,
+    "stdout_head": "rustc 1.99.0 (b940084d7 2026-09-28)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rustc",
+    "path": "~/.cargo/bin/rustc",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 25.43,
+    "stdout_head": "rustc 1.99.0 (b940084d7 2026-09-28)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rustc",
+    "path": "~/.cargo/bin/rustc",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 25.6,
+    "stdout_head": "rustc 1.99.0 (b940084d7 2026-09-28)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rustc",
+    "path": "~/.cargo/bin/rustc",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 30.17,
+    "stdout_head": "",
+    "stderr_head": "error: couldn't find file `version`\n\nerror: aborting due to 1 previous error\n\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 78,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rustc",
+    "path": "~/.cargo/bin/rustc",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 27.92,
+    "stdout_head": "",
+    "stderr_head": "error: couldn't find file `version`\n\nerror: aborting due to 1 previous error\n\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 78,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "cargo",
+    "path": "~/.cargo/bin/cargo",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 17.16,
+    "stdout_head": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "cargo",
+    "path": "~/.cargo/bin/cargo",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.65,
+    "stdout_head": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "cargo",
+    "path": "~/.cargo/bin/cargo",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.44,
+    "stdout_head": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "cargo",
+    "path": "~/.cargo/bin/cargo",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.87,
+    "stdout_head": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "cargo",
+    "path": "~/.cargo/bin/cargo",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.99,
+    "stdout_head": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "cargo",
+    "path": "~/.cargo/bin/cargo",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.9,
+    "stdout_head": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "stderr_head": "",
+    "stdout_bytes": 36,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.99.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "git",
+    "path": "/usr/bin/git",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.71,
+    "stdout_head": "git version 2.54.0 (Apple Git-157)\n",
+    "stderr_head": "",
+    "stdout_bytes": 35,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.54.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "git",
+    "path": "/usr/bin/git",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.46,
+    "stdout_head": "git version 2.54.0 (Apple Git-157)\n",
+    "stderr_head": "",
+    "stdout_bytes": 35,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.54.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "git",
+    "path": "/usr/bin/git",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 129,
+    "timed_out": false,
+    "elapsed_ms": 11.65,
+    "stdout_head": "",
+    "stderr_head": "unknown option: -V\nusage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n           [--exec-path[=<path>]] [--html-path] [--man-path] [--info-path]\n           [-p | --paginate | -P | --no-pager] [--no-replace-objects] [--no-lazy-fetch]\n           [--no-optional-locks] [--no-advic",
+    "stdout_bytes": 0,
+    "stderr_bytes": 445,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "git",
+    "path": "/usr/bin/git",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 129,
+    "timed_out": false,
+    "elapsed_ms": 11.42,
+    "stdout_head": "",
+    "stderr_head": "unknown option: -V\nusage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n           [--exec-path[=<path>]] [--html-path] [--man-path] [--info-path]\n           [-p | --paginate | -P | --no-pager] [--no-replace-objects] [--no-lazy-fetch]\n           [--no-optional-locks] [--no-advic",
+    "stdout_bytes": 0,
+    "stderr_bytes": 445,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "git",
+    "path": "/usr/bin/git",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.69,
+    "stdout_head": "git version 2.54.0 (Apple Git-157)\n",
+    "stderr_head": "",
+    "stdout_bytes": 35,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.54.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "git",
+    "path": "/usr/bin/git",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 12.18,
+    "stdout_head": "git version 2.54.0 (Apple Git-157)\n",
+    "stderr_head": "",
+    "stdout_bytes": 35,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.54.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "curl",
+    "path": "/usr/bin/curl",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.68,
+    "stdout_head": "curl 8.7.1 (x86_64-apple-darwin26.0) libcurl/8.7.1 (SecureTransport) LibreSSL/3.3.6 zlib/1.2.12 nghttp2/1.69.0\nRelease-Date: 2024-03-27\nProtocols: dict file ftp ftps gopher gophers http https imap imaps ipfs ipns ldap ldaps mqtt pop3 pop3s rtsp smb smbs smtp smtps telnet tftp\nFeatures: alt-svc Async",
+    "stderr_head": "",
+    "stdout_bytes": 413,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "8.7.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "curl",
+    "path": "/usr/bin/curl",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.52,
+    "stdout_head": "curl 8.7.1 (x86_64-apple-darwin26.0) libcurl/8.7.1 (SecureTransport) LibreSSL/3.3.6 zlib/1.2.12 nghttp2/1.69.0\nRelease-Date: 2024-03-27\nProtocols: dict file ftp ftps gopher gophers http https imap imaps ipfs ipns ldap ldaps mqtt pop3 pop3s rtsp smb smbs smtp smtps telnet tftp\nFeatures: alt-svc Async",
+    "stderr_head": "",
+    "stdout_bytes": 413,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "8.7.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "curl",
+    "path": "/usr/bin/curl",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.82,
+    "stdout_head": "curl 8.7.1 (x86_64-apple-darwin26.0) libcurl/8.7.1 (SecureTransport) LibreSSL/3.3.6 zlib/1.2.12 nghttp2/1.69.0\nRelease-Date: 2024-03-27\nProtocols: dict file ftp ftps gopher gophers http https imap imaps ipfs ipns ldap ldaps mqtt pop3 pop3s rtsp smb smbs smtp smtps telnet tftp\nFeatures: alt-svc Async",
+    "stderr_head": "",
+    "stdout_bytes": 413,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "8.7.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "curl",
+    "path": "/usr/bin/curl",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.42,
+    "stdout_head": "curl 8.7.1 (x86_64-apple-darwin26.0) libcurl/8.7.1 (SecureTransport) LibreSSL/3.3.6 zlib/1.2.12 nghttp2/1.69.0\nRelease-Date: 2024-03-27\nProtocols: dict file ftp ftps gopher gophers http https imap imaps ipfs ipns ldap ldaps mqtt pop3 pop3s rtsp smb smbs smtp smtps telnet tftp\nFeatures: alt-svc Async",
+    "stderr_head": "",
+    "stdout_bytes": 413,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "8.7.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "curl",
+    "path": "/usr/bin/curl",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 6,
+    "timed_out": false,
+    "elapsed_ms": 10.25,
+    "stdout_head": "",
+    "stderr_head": "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n\r  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0curl: (6) Could not resolve host: version\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 279,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "curl",
+    "path": "/usr/bin/curl",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 6,
+    "timed_out": false,
+    "elapsed_ms": 10.12,
+    "stdout_head": "",
+    "stderr_head": "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n\r  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0curl: (6) Could not resolve host: version\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 279,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "openssl",
+    "path": "/opt/homebrew/bin/openssl",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 353.75,
+    "stdout_head": "OpenSSL 4.1.1 1 Dec 2026 (Library: OpenSSL 4.1.1 1 Dec 2026)\n",
+    "stderr_head": "",
+    "stdout_bytes": 61,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.1.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "openssl",
+    "path": "/opt/homebrew/bin/openssl",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 24.96,
+    "stdout_head": "OpenSSL 4.1.1 1 Dec 2026 (Library: OpenSSL 4.1.1 1 Dec 2026)\n",
+    "stderr_head": "",
+    "stdout_bytes": 61,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.1.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "openssl",
+    "path": "/opt/homebrew/bin/openssl",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 14.95,
+    "stdout_head": "",
+    "stderr_head": "Invalid command '-V'; type \"help\" for a list.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 46,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "openssl",
+    "path": "/opt/homebrew/bin/openssl",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 11.09,
+    "stdout_head": "",
+    "stderr_head": "Invalid command '-V'; type \"help\" for a list.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 46,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "openssl",
+    "path": "/opt/homebrew/bin/openssl",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.67,
+    "stdout_head": "OpenSSL 4.1.1 1 Dec 2026 (Library: OpenSSL 4.1.1 1 Dec 2026)\n",
+    "stderr_head": "",
+    "stdout_bytes": 61,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.1.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "openssl",
+    "path": "/opt/homebrew/bin/openssl",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 8.95,
+    "stdout_head": "OpenSSL 4.1.1 1 Dec 2026 (Library: OpenSSL 4.1.1 1 Dec 2026)\n",
+    "stderr_head": "",
+    "stdout_bytes": 61,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "4.1.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ssh",
+    "path": "/usr/bin/ssh",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 255,
+    "timed_out": false,
+    "elapsed_ms": 9.31,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/ssh: illegal option -- -\nusage: ssh [-46AaCfGgKkMNnqsTtVvXxYy] [-B bind_interface] [-b bind_address]\n           [-c cipher_spec] [-D [bind_address:]port] [-E log_file]\n           [-e escape_char] [-F configfile] [-I pkcs11] [-i identity_file]\n           [-J destination] [-L address] [-l log",
+    "stdout_bytes": 0,
+    "stderr_bytes": 536,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ssh",
+    "path": "/usr/bin/ssh",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 255,
+    "timed_out": false,
+    "elapsed_ms": 8.21,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/ssh: illegal option -- -\nusage: ssh [-46AaCfGgKkMNnqsTtVvXxYy] [-B bind_interface] [-b bind_address]\n           [-c cipher_spec] [-D [bind_address:]port] [-E log_file]\n           [-e escape_char] [-F configfile] [-I pkcs11] [-i identity_file]\n           [-J destination] [-L address] [-l log",
+    "stdout_bytes": 0,
+    "stderr_bytes": 536,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ssh",
+    "path": "/usr/bin/ssh",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 8.14,
+    "stdout_head": "",
+    "stderr_head": "OpenSSH_10.3p1, LibreSSL 3.3.6\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 31,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.3.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ssh",
+    "path": "/usr/bin/ssh",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 8.03,
+    "stdout_head": "",
+    "stderr_head": "OpenSSH_10.3p1, LibreSSL 3.3.6\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 31,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.3.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ssh",
+    "path": "/usr/bin/ssh",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 255,
+    "timed_out": false,
+    "elapsed_ms": 20.11,
+    "stdout_head": "",
+    "stderr_head": "Pseudo-terminal will not be allocated because stdin is not a terminal.\r\nssh: Could not resolve hostname version: nodename nor servname provided, or not known\r\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 159,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "ssh",
+    "path": "/usr/bin/ssh",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 255,
+    "timed_out": false,
+    "elapsed_ms": 14.7,
+    "stdout_head": "",
+    "stderr_head": "Pseudo-terminal will not be allocated because stdin is not a terminal.\r\nssh: Could not resolve hostname version: nodename nor servname provided, or not known\r\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 159,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rsync",
+    "path": "/usr/bin/rsync",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 7.84,
+    "stdout_head": "openrsync: protocol version 29\nrsync version 2.6.9 compatible\n",
+    "stderr_head": "",
+    "stdout_bytes": 62,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.9",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rsync",
+    "path": "/usr/bin/rsync",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.93,
+    "stdout_head": "openrsync: protocol version 29\nrsync version 2.6.9 compatible\n",
+    "stderr_head": "",
+    "stdout_bytes": 62,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.9",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rsync",
+    "path": "/usr/bin/rsync",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.82,
+    "stdout_head": "openrsync: protocol version 29\nrsync version 2.6.9 compatible\n",
+    "stderr_head": "",
+    "stdout_bytes": 62,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.9",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rsync",
+    "path": "/usr/bin/rsync",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.63,
+    "stdout_head": "openrsync: protocol version 29\nrsync version 2.6.9 compatible\n",
+    "stderr_head": "",
+    "stdout_bytes": 62,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.9",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rsync",
+    "path": "/usr/bin/rsync",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 23,
+    "timed_out": false,
+    "elapsed_ms": 8.17,
+    "stdout_head": "rsync(35273): warning: sender has empty file list: exiting\n",
+    "stderr_head": "rsync(35273): error: version: (l)stat: No such file or directory\nrsync(35272): warning: receiver has empty file list: exiting\n",
+    "stdout_bytes": 59,
+    "stderr_bytes": 126,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "rsync",
+    "path": "/usr/bin/rsync",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 23,
+    "timed_out": false,
+    "elapsed_ms": 7.17,
+    "stdout_head": "rsync(35276): warning: sender has empty file list: exiting\n",
+    "stderr_head": "rsync(35276): error: version: (l)stat: No such file or directory\nrsync(35275): warning: receiver has empty file list: exiting\n",
+    "stdout_bytes": 59,
+    "stderr_bytes": 126,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "jq",
+    "path": "/usr/bin/jq",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 8.34,
+    "stdout_head": "jq-1.7.1-apple\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.7.1-apple",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "jq",
+    "path": "/usr/bin/jq",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.66,
+    "stdout_head": "jq-1.7.1-apple\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.7.1-apple",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "jq",
+    "path": "/usr/bin/jq",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.71,
+    "stdout_head": "jq-1.7.1-apple\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.7.1-apple",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "jq",
+    "path": "/usr/bin/jq",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.84,
+    "stdout_head": "jq-1.7.1-apple\n",
+    "stderr_head": "",
+    "stdout_bytes": 15,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.7.1-apple",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "jq",
+    "path": "/usr/bin/jq",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 3,
+    "timed_out": false,
+    "elapsed_ms": 6.42,
+    "stdout_head": "",
+    "stderr_head": "jq: error: version/0 is not defined at <top-level>, line 1:\nversion\njq: 1 compile error\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 88,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "jq",
+    "path": "/usr/bin/jq",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 3,
+    "timed_out": false,
+    "elapsed_ms": 6.05,
+    "stdout_head": "",
+    "stderr_head": "jq: error: version/0 is not defined at <top-level>, line 1:\nversion\njq: 1 compile error\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 88,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sqlite3",
+    "path": "~/Library/Android/sdk/platform-tools/sqlite3",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 14.24,
+    "stdout_head": "3.50.6 2025-09-22 18:50:24 9cc554372371e07bf01d8070a64d461ac85b91be6eef0e642ed129a0c7fa8105 (64-bit)\n",
+    "stderr_head": "",
+    "stdout_bytes": 101,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.50.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sqlite3",
+    "path": "~/Library/Android/sdk/platform-tools/sqlite3",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.48,
+    "stdout_head": "3.50.6 2025-09-22 18:50:24 9cc554372371e07bf01d8070a64d461ac85b91be6eef0e642ed129a0c7fa8105 (64-bit)\n",
+    "stderr_head": "",
+    "stdout_bytes": 101,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.50.6",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sqlite3",
+    "path": "~/Library/Android/sdk/platform-tools/sqlite3",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 10.03,
+    "stdout_head": "",
+    "stderr_head": "~/Library/Android/sdk/platform-tools/sqlite3: Error: unknown option: -V\nUse -help for a list of options.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 121,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sqlite3",
+    "path": "~/Library/Android/sdk/platform-tools/sqlite3",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 10.07,
+    "stdout_head": "",
+    "stderr_head": "~/Library/Android/sdk/platform-tools/sqlite3: Error: unknown option: -V\nUse -help for a list of options.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 121,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sqlite3",
+    "path": "~/Library/Android/sdk/platform-tools/sqlite3",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.2,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sqlite3",
+    "path": "~/Library/Android/sdk/platform-tools/sqlite3",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": -9,
+    "timed_out": true,
+    "elapsed_ms": 3004.15,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "uv",
+    "path": "/opt/homebrew/bin/uv",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 47.31,
+    "stdout_head": "uv 0.13.7 (Homebrew 2026-11-03 aarch64-apple-darwin)\n",
+    "stderr_head": "",
+    "stdout_bytes": 53,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "0.13.7",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "uv",
+    "path": "/opt/homebrew/bin/uv",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 14.46,
+    "stdout_head": "uv 0.13.7 (Homebrew 2026-11-03 aarch64-apple-darwin)\n",
+    "stderr_head": "",
+    "stdout_bytes": 53,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "0.13.7",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "uv",
+    "path": "/opt/homebrew/bin/uv",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.43,
+    "stdout_head": "uv 0.13.7 (Homebrew 2026-11-03 aarch64-apple-darwin)\n",
+    "stderr_head": "",
+    "stdout_bytes": 53,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "0.13.7",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "uv",
+    "path": "/opt/homebrew/bin/uv",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.64,
+    "stdout_head": "uv 0.13.7 (Homebrew 2026-11-03 aarch64-apple-darwin)\n",
+    "stderr_head": "",
+    "stdout_bytes": 53,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "0.13.7",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "uv",
+    "path": "/opt/homebrew/bin/uv",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 20.52,
+    "stdout_head": "",
+    "stderr_head": "error: No `pyproject.toml` found in current directory or any parent directory\n\nhint: If you meant to view uv's version, use `uv self version` instead\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 150,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "uv",
+    "path": "/opt/homebrew/bin/uv",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 11.99,
+    "stdout_head": "",
+    "stderr_head": "error: No `pyproject.toml` found in current directory or any parent directory\n\nhint: If you meant to view uv's version, use `uv self version` instead\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 150,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "pip3",
+    "path": "/usr/bin/pip3",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 554.39,
+    "stdout_head": "pip 21.2.4 from /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/site-packages/pip (python 3.9)\n",
+    "stderr_head": "",
+    "stdout_bytes": 154,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.2.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "pip3",
+    "path": "/usr/bin/pip3",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 100.25,
+    "stdout_head": "pip 21.2.4 from /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/site-packages/pip (python 3.9)\n",
+    "stderr_head": "",
+    "stdout_bytes": 154,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.2.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "pip3",
+    "path": "/usr/bin/pip3",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 101.17,
+    "stdout_head": "pip 21.2.4 from /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/site-packages/pip (python 3.9)\n",
+    "stderr_head": "",
+    "stdout_bytes": 154,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.2.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "pip3",
+    "path": "/usr/bin/pip3",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 106.36,
+    "stdout_head": "pip 21.2.4 from /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/site-packages/pip (python 3.9)\n",
+    "stderr_head": "",
+    "stdout_bytes": 154,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.2.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "pip3",
+    "path": "/usr/bin/pip3",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 106.36,
+    "stdout_head": "",
+    "stderr_head": "ERROR: unknown command \"version\"\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 33,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "pip3",
+    "path": "/usr/bin/pip3",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 101.92,
+    "stdout_head": "",
+    "stderr_head": "ERROR: unknown command \"version\"\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 33,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "zstd",
+    "path": "/opt/homebrew/bin/zstd",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 659.34,
+    "stdout_head": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***\n",
+    "stderr_head": "",
+    "stdout_bytes": 54,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.6.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "zstd",
+    "path": "/opt/homebrew/bin/zstd",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 22.88,
+    "stdout_head": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***\n",
+    "stderr_head": "",
+    "stdout_bytes": 54,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.6.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "zstd",
+    "path": "/opt/homebrew/bin/zstd",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 13.31,
+    "stdout_head": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***\n",
+    "stderr_head": "",
+    "stdout_bytes": 54,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.6.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "zstd",
+    "path": "/opt/homebrew/bin/zstd",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.85,
+    "stdout_head": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***\n",
+    "stderr_head": "",
+    "stdout_bytes": 54,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.6.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "zstd",
+    "path": "/opt/homebrew/bin/zstd",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 9.07,
+    "stdout_head": "",
+    "stderr_head": "zstd: can't stat version : No such file or directory -- ignored \n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 65,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "zstd",
+    "path": "/opt/homebrew/bin/zstd",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 8.32,
+    "stdout_head": "",
+    "stderr_head": "zstd: can't stat version : No such file or directory -- ignored \n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 65,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "xz",
+    "path": "/opt/homebrew/bin/xz",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 326.84,
+    "stdout_head": "xz (XZ Utils) 5.8.4\nliblzma 5.8.4\n",
+    "stderr_head": "",
+    "stdout_bytes": 34,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "5.8.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "xz",
+    "path": "/opt/homebrew/bin/xz",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 14.22,
+    "stdout_head": "xz (XZ Utils) 5.8.4\nliblzma 5.8.4\n",
+    "stderr_head": "",
+    "stdout_bytes": 34,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "5.8.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "xz",
+    "path": "/opt/homebrew/bin/xz",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 12.68,
+    "stdout_head": "xz (XZ Utils) 5.8.4\nliblzma 5.8.4\n",
+    "stderr_head": "",
+    "stdout_bytes": 34,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "5.8.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "xz",
+    "path": "/opt/homebrew/bin/xz",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.68,
+    "stdout_head": "xz (XZ Utils) 5.8.4\nliblzma 5.8.4\n",
+    "stderr_head": "",
+    "stdout_bytes": 34,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "5.8.4",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "xz",
+    "path": "/opt/homebrew/bin/xz",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 8.42,
+    "stdout_head": "",
+    "stderr_head": "/opt/homebrew/bin/xz: version: No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 57,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "xz",
+    "path": "/opt/homebrew/bin/xz",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 7.44,
+    "stdout_head": "",
+    "stderr_head": "/opt/homebrew/bin/xz: version: No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 57,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "tar",
+    "path": "/usr/bin/tar",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 8.2,
+    "stdout_head": "bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8 \n",
+    "stderr_head": "",
+    "stdout_bytes": 72,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.5.3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "tar",
+    "path": "/usr/bin/tar",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 8.78,
+    "stdout_head": "bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8 \n",
+    "stderr_head": "",
+    "stdout_bytes": 72,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.5.3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "tar",
+    "path": "/usr/bin/tar",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 7.8,
+    "stdout_head": "",
+    "stderr_head": "Usage:\n  List:    tar -tf <archive-filename>\n  Extract: tar -xf <archive-filename>\n  Create:  tar -cf <archive-filename> [filenames...]\n  Help:    tar --help\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 158,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "tar",
+    "path": "/usr/bin/tar",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 8.5,
+    "stdout_head": "",
+    "stderr_head": "Usage:\n  List:    tar -tf <archive-filename>\n  Extract: tar -xf <archive-filename>\n  Create:  tar -cf <archive-filename> [filenames...]\n  Help:    tar --help\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 158,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "tar",
+    "path": "/usr/bin/tar",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 7.92,
+    "stdout_head": "",
+    "stderr_head": "Usage:\n  List:    tar -tf <archive-filename>\n  Extract: tar -xf <archive-filename>\n  Create:  tar -cf <archive-filename> [filenames...]\n  Help:    tar --help\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 158,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "tar",
+    "path": "/usr/bin/tar",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 8.19,
+    "stdout_head": "",
+    "stderr_head": "Usage:\n  List:    tar -tf <archive-filename>\n  Extract: tar -xf <archive-filename>\n  Create:  tar -cf <archive-filename> [filenames...]\n  Help:    tar --help\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 158,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gzip",
+    "path": "/usr/bin/gzip",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 6.08,
+    "stdout_head": "",
+    "stderr_head": "Apple gzip 487.0.1\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 19,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "487.0.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gzip",
+    "path": "/usr/bin/gzip",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 6.01,
+    "stdout_head": "",
+    "stderr_head": "Apple gzip 487.0.1\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 19,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "487.0.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gzip",
+    "path": "/usr/bin/gzip",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.77,
+    "stdout_head": "",
+    "stderr_head": "Apple gzip 487.0.1\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 19,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "487.0.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gzip",
+    "path": "/usr/bin/gzip",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 5.53,
+    "stdout_head": "",
+    "stderr_head": "Apple gzip 487.0.1\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 19,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "487.0.1",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gzip",
+    "path": "/usr/bin/gzip",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 5.97,
+    "stdout_head": "",
+    "stderr_head": "gzip: can't stat: version (version): No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 63,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gzip",
+    "path": "/usr/bin/gzip",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 5.72,
+    "stdout_head": "",
+    "stderr_head": "gzip: can't stat: version (version): No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 63,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "bzip2",
+    "path": "/usr/bin/bzip2",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 6.54,
+    "stdout_head": "BZh9\u0017rE8P�\u0000\u0000\u0000\u0000",
+    "stderr_head": "bzip2, a block-sorting file compressor.  Version 1.0.8, 13-Jul-2019.\n   \n   Copyright (C) 1996-2019 by Julian Seward.\n   \n   This program is free software; you can redistribute it and/or modify\n   it under the terms set out in the LICENSE file, which is included\n   in the bzip2 source distribution.\n",
+    "stdout_bytes": 14,
+    "stderr_bytes": 540,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.0.8",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "bzip2",
+    "path": "/usr/bin/bzip2",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": -9,
+    "timed_out": true,
+    "elapsed_ms": 3003.96,
+    "stdout_head": "",
+    "stderr_head": "bzip2, a block-sorting file compressor.  Version 1.0.8, 13-Jul-2019.\n   \n   Copyright (C) 1996-2019 by Julian Seward.\n   \n   This program is free software; you can redistribute it and/or modify\n   it under the terms set out in the LICENSE file, which is included\n   in the bzip2 source distribution.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 540,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.0.8",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "bzip2",
+    "path": "/usr/bin/bzip2",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 13.78,
+    "stdout_head": "BZh9\u0017rE8P�\u0000\u0000\u0000\u0000",
+    "stderr_head": "bzip2, a block-sorting file compressor.  Version 1.0.8, 13-Jul-2019.\n   \n   Copyright (C) 1996-2019 by Julian Seward.\n   \n   This program is free software; you can redistribute it and/or modify\n   it under the terms set out in the LICENSE file, which is included\n   in the bzip2 source distribution.\n",
+    "stdout_bytes": 14,
+    "stderr_bytes": 540,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.0.8",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "bzip2",
+    "path": "/usr/bin/bzip2",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": -9,
+    "timed_out": true,
+    "elapsed_ms": 3003.17,
+    "stdout_head": "",
+    "stderr_head": "bzip2, a block-sorting file compressor.  Version 1.0.8, 13-Jul-2019.\n   \n   Copyright (C) 1996-2019 by Julian Seward.\n   \n   This program is free software; you can redistribute it and/or modify\n   it under the terms set out in the LICENSE file, which is included\n   in the bzip2 source distribution.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 540,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "1.0.8",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "bzip2",
+    "path": "/usr/bin/bzip2",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 11.51,
+    "stdout_head": "",
+    "stderr_head": "bzip2: Can't open input file version: No such file or directory.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 65,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "bzip2",
+    "path": "/usr/bin/bzip2",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 13.34,
+    "stdout_head": "",
+    "stderr_head": "bzip2: Can't open input file version: No such file or directory.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 65,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "make",
+    "path": "/usr/bin/make",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 18.72,
+    "stdout_head": "GNU Make 3.81\nCopyright (C) 2006  Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.\nThere is NO warranty; not even for MERCHANTABILITY or FITNESS FOR A\nPARTICULAR PURPOSE.\n\nThis program built for i386-apple-darwin11.3.0\n",
+    "stderr_head": "",
+    "stdout_bytes": 263,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.81",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "make",
+    "path": "/usr/bin/make",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 17.41,
+    "stdout_head": "GNU Make 3.81\nCopyright (C) 2006  Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.\nThere is NO warranty; not even for MERCHANTABILITY or FITNESS FOR A\nPARTICULAR PURPOSE.\n\nThis program built for i386-apple-darwin11.3.0\n",
+    "stderr_head": "",
+    "stdout_bytes": 263,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "3.81",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "make",
+    "path": "/usr/bin/make",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 17.99,
+    "stdout_head": "",
+    "stderr_head": "/Applications/Xcode.app/Contents/Developer/usr/bin/make: invalid option -- V\nUsage: make [options] [target] ...\nOptions:\n  -b, -m                      Ignored for compatibility.\n  -B, --always-make           Unconditionally make all targets.\n  -C DIRECTORY, --directory=DIRECTORY\n                    ",
+    "stdout_bytes": 0,
+    "stderr_bytes": 2591,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "make",
+    "path": "/usr/bin/make",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 14.4,
+    "stdout_head": "",
+    "stderr_head": "/Applications/Xcode.app/Contents/Developer/usr/bin/make: invalid option -- V\nUsage: make [options] [target] ...\nOptions:\n  -b, -m                      Ignored for compatibility.\n  -B, --always-make           Unconditionally make all targets.\n  -C DIRECTORY, --directory=DIRECTORY\n                    ",
+    "stdout_bytes": 0,
+    "stderr_bytes": 2591,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "make",
+    "path": "/usr/bin/make",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 16.74,
+    "stdout_head": "",
+    "stderr_head": "make: *** No rule to make target `version'.  Stop.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 51,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "make",
+    "path": "/usr/bin/make",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 15.27,
+    "stdout_head": "",
+    "stderr_head": "make: *** No rule to make target `version'.  Stop.\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 51,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "clang",
+    "path": "/usr/bin/clang",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 20.45,
+    "stdout_head": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.0.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+    "stderr_head": "",
+    "stdout_bytes": 200,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.0.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "clang",
+    "path": "/usr/bin/clang",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 16.44,
+    "stdout_head": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.0.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+    "stderr_head": "",
+    "stdout_bytes": 200,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.0.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "clang",
+    "path": "/usr/bin/clang",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 14.52,
+    "stdout_head": "",
+    "stderr_head": "clang: error: argument to '-V' is missing (expected 1 value)\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 90,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "clang",
+    "path": "/usr/bin/clang",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 14.08,
+    "stdout_head": "",
+    "stderr_head": "clang: error: argument to '-V' is missing (expected 1 value)\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 90,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "clang",
+    "path": "/usr/bin/clang",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 14.6,
+    "stdout_head": "",
+    "stderr_head": "clang: error: no such file or directory: 'version'\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 80,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "clang",
+    "path": "/usr/bin/clang",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 15.01,
+    "stdout_head": "",
+    "stderr_head": "clang: error: no such file or directory: 'version'\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 80,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gcc",
+    "path": "/usr/bin/gcc",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 413.83,
+    "stdout_head": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.0.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+    "stderr_head": "",
+    "stdout_bytes": 200,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.0.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gcc",
+    "path": "/usr/bin/gcc",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 29.72,
+    "stdout_head": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.0.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+    "stderr_head": "",
+    "stdout_bytes": 200,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "21.0.0",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gcc",
+    "path": "/usr/bin/gcc",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 30.56,
+    "stdout_head": "",
+    "stderr_head": "clang: error: argument to '-V' is missing (expected 1 value)\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 90,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gcc",
+    "path": "/usr/bin/gcc",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 23.48,
+    "stdout_head": "",
+    "stderr_head": "clang: error: argument to '-V' is missing (expected 1 value)\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 90,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gcc",
+    "path": "/usr/bin/gcc",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 36.33,
+    "stdout_head": "",
+    "stderr_head": "clang: error: no such file or directory: 'version'\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 80,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "gcc",
+    "path": "/usr/bin/gcc",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 27.59,
+    "stdout_head": "",
+    "stderr_head": "clang: error: no such file or directory: 'version'\nclang: error: no input files\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 80,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "brew",
+    "path": "/opt/homebrew/bin/brew",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 75.08,
+    "stdout_head": "Homebrew 7.0.19-65-gba41f89\n",
+    "stderr_head": "",
+    "stdout_bytes": 28,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "7.0.19-65-gba41f89",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "brew",
+    "path": "/opt/homebrew/bin/brew",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 74.59,
+    "stdout_head": "Homebrew 7.0.19-65-gba41f89\n",
+    "stderr_head": "",
+    "stdout_bytes": 28,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "7.0.19-65-gba41f89",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "brew",
+    "path": "/opt/homebrew/bin/brew",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 349.89,
+    "stdout_head": "",
+    "stderr_head": "Example usage:\n  brew search TEXT|/REGEX/\n  brew info [FORMULA|CASK...]\n  brew install FORMULA|CASK...\n  brew update\n  brew upgrade [FORMULA|CASK...]\n  brew uninstall FORMULA|CASK...\n  brew list [FORMULA|CASK...]\n\nTroubleshooting:\n  brew config\n  brew doctor\n  brew install --verbose --debug FORMULA|",
+    "stdout_bytes": 0,
+    "stderr_bytes": 533,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "brew",
+    "path": "/opt/homebrew/bin/brew",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 403.93,
+    "stdout_head": "",
+    "stderr_head": "Example usage:\n  brew search TEXT|/REGEX/\n  brew info [FORMULA|CASK...]\n  brew install FORMULA|CASK...\n  brew update\n  brew upgrade [FORMULA|CASK...]\n  brew uninstall FORMULA|CASK...\n  brew list [FORMULA|CASK...]\n\nTroubleshooting:\n  brew config\n  brew doctor\n  brew install --verbose --debug FORMULA|",
+    "stdout_bytes": 0,
+    "stderr_bytes": 533,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "brew",
+    "path": "/opt/homebrew/bin/brew",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 300.46,
+    "stdout_head": "",
+    "stderr_head": "Example usage:\n  brew search TEXT|/REGEX/\n  brew info [FORMULA|CASK...]\n  brew install FORMULA|CASK...\n  brew update\n  brew upgrade [FORMULA|CASK...]\n  brew uninstall FORMULA|CASK...\n  brew list [FORMULA|CASK...]\n\nTroubleshooting:\n  brew config\n  brew doctor\n  brew install --verbose --debug FORMULA|",
+    "stdout_bytes": 0,
+    "stderr_bytes": 545,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "brew",
+    "path": "/opt/homebrew/bin/brew",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 266.54,
+    "stdout_head": "",
+    "stderr_head": "Example usage:\n  brew search TEXT|/REGEX/\n  brew info [FORMULA|CASK...]\n  brew install FORMULA|CASK...\n  brew update\n  brew upgrade [FORMULA|CASK...]\n  brew uninstall FORMULA|CASK...\n  brew list [FORMULA|CASK...]\n\nTroubleshooting:\n  brew config\n  brew doctor\n  brew install --verbose --debug FORMULA|",
+    "stdout_bytes": 0,
+    "stderr_bytes": 545,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "micromamba",
+    "path": "/opt/homebrew/bin/micromamba",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": -6,
+    "timed_out": false,
+    "elapsed_ms": 12.47,
+    "stdout_head": "",
+    "stderr_head": "dyld[35661]: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.37.dylib\n  Referenced from: <2052331B-30A4-3816-9AD5-C1FB6B63CE0E> /opt/homebrew/Cellar/micromamba/2.10.0_3/lib/libmamba.4.0.1.dylib (built for macOS 27.2 which is newer than running OS)\n  Reason: tried: '/opt/homebrew/opt/s",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.10.0_3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "micromamba",
+    "path": "/opt/homebrew/bin/micromamba",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": -6,
+    "timed_out": false,
+    "elapsed_ms": 8.01,
+    "stdout_head": "",
+    "stderr_head": "dyld[35664]: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.37.dylib\n  Referenced from: <2052331B-30A4-3816-9AD5-C1FB6B63CE0E> /opt/homebrew/Cellar/micromamba/2.10.0_3/lib/libmamba.4.0.1.dylib (built for macOS 27.2 which is newer than running OS)\n  Reason: tried: '/opt/homebrew/opt/s",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.10.0_3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "micromamba",
+    "path": "/opt/homebrew/bin/micromamba",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": -6,
+    "timed_out": false,
+    "elapsed_ms": 9.25,
+    "stdout_head": "",
+    "stderr_head": "dyld[35667]: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.37.dylib\n  Referenced from: <2052331B-30A4-3816-9AD5-C1FB6B63CE0E> /opt/homebrew/Cellar/micromamba/2.10.0_3/lib/libmamba.4.0.1.dylib (built for macOS 27.2 which is newer than running OS)\n  Reason: tried: '/opt/homebrew/opt/s",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.10.0_3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "micromamba",
+    "path": "/opt/homebrew/bin/micromamba",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": -6,
+    "timed_out": false,
+    "elapsed_ms": 15.29,
+    "stdout_head": "",
+    "stderr_head": "dyld[35670]: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.37.dylib\n  Referenced from: <2052331B-30A4-3816-9AD5-C1FB6B63CE0E> /opt/homebrew/Cellar/micromamba/2.10.0_3/lib/libmamba.4.0.1.dylib (built for macOS 27.2 which is newer than running OS)\n  Reason: tried: '/opt/homebrew/opt/s",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.10.0_3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "micromamba",
+    "path": "/opt/homebrew/bin/micromamba",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": -6,
+    "timed_out": false,
+    "elapsed_ms": 12.1,
+    "stdout_head": "",
+    "stderr_head": "dyld[35673]: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.37.dylib\n  Referenced from: <2052331B-30A4-3816-9AD5-C1FB6B63CE0E> /opt/homebrew/Cellar/micromamba/2.10.0_3/lib/libmamba.4.0.1.dylib (built for macOS 27.2 which is newer than running OS)\n  Reason: tried: '/opt/homebrew/opt/s",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.10.0_3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "micromamba",
+    "path": "/opt/homebrew/bin/micromamba",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": -6,
+    "timed_out": false,
+    "elapsed_ms": 10.58,
+    "stdout_head": "",
+    "stderr_head": "dyld[35676]: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.37.dylib\n  Referenced from: <2052331B-30A4-3816-9AD5-C1FB6B63CE0E> /opt/homebrew/Cellar/micromamba/2.10.0_3/lib/libmamba.4.0.1.dylib (built for macOS 27.2 which is newer than running OS)\n  Reason: tried: '/opt/homebrew/opt/s",
+    "stdout_bytes": 0,
+    "stderr_bytes": 798,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.10.0_3",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "awk",
+    "path": "/usr/bin/awk",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 7.97,
+    "stdout_head": "awk version 20200816\n",
+    "stderr_head": "",
+    "stdout_bytes": 21,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "awk",
+    "path": "/usr/bin/awk",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.47,
+    "stdout_head": "awk version 20200816\n",
+    "stderr_head": "",
+    "stdout_bytes": 21,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "awk",
+    "path": "/usr/bin/awk",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 9.74,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/awk: unknown option -V ignored\n\n/usr/bin/awk: no program given\n\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 73,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "awk",
+    "path": "/usr/bin/awk",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 8.39,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/awk: unknown option -V ignored\n\n/usr/bin/awk: no program given\n\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 73,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "awk",
+    "path": "/usr/bin/awk",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 7.13,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "awk",
+    "path": "/usr/bin/awk",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": -9,
+    "timed_out": true,
+    "elapsed_ms": 3003.35,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sed",
+    "path": "/usr/bin/sed",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 9.3,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/sed: illegal option -- -\nusage: sed script [-EHalnru] [-i extension] [file ...]\n\tsed [-EHalnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 167,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sed",
+    "path": "/usr/bin/sed",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 8.29,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/sed: illegal option -- -\nusage: sed script [-EHalnru] [-i extension] [file ...]\n\tsed [-EHalnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 167,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sed",
+    "path": "/usr/bin/sed",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 8.05,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/sed: illegal option -- V\nusage: sed script [-EHalnru] [-i extension] [file ...]\n\tsed [-EHalnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 167,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sed",
+    "path": "/usr/bin/sed",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 9.59,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/sed: illegal option -- V\nusage: sed script [-EHalnru] [-i extension] [file ...]\n\tsed [-EHalnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 167,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sed",
+    "path": "/usr/bin/sed",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 13.95,
+    "stdout_head": "",
+    "stderr_head": "sed: 1: \"version\n\": invalid command code v\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 43,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sed",
+    "path": "/usr/bin/sed",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 11.61,
+    "stdout_head": "",
+    "stderr_head": "sed: 1: \"version\n\": invalid command code v\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 43,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "grep",
+    "path": "/usr/bin/grep",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.56,
+    "stdout_head": "grep (BSD grep, GNU compatible) 2.6.0-FreeBSD\n",
+    "stderr_head": "",
+    "stdout_bytes": 46,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.0-FreeBSD",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "grep",
+    "path": "/usr/bin/grep",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 12.29,
+    "stdout_head": "grep (BSD grep, GNU compatible) 2.6.0-FreeBSD\n",
+    "stderr_head": "",
+    "stdout_bytes": 46,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.0-FreeBSD",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "grep",
+    "path": "/usr/bin/grep",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 11.17,
+    "stdout_head": "grep (BSD grep, GNU compatible) 2.6.0-FreeBSD\n",
+    "stderr_head": "",
+    "stdout_bytes": 46,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.0-FreeBSD",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "grep",
+    "path": "/usr/bin/grep",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.68,
+    "stdout_head": "grep (BSD grep, GNU compatible) 2.6.0-FreeBSD\n",
+    "stderr_head": "",
+    "stdout_bytes": 46,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.6.0-FreeBSD",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "grep",
+    "path": "/usr/bin/grep",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 7.46,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "grep",
+    "path": "/usr/bin/grep",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": -9,
+    "timed_out": true,
+    "elapsed_ms": 3002.92,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sort",
+    "path": "/usr/bin/sort",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 9.08,
+    "stdout_head": "2.3-Apple (199)\n",
+    "stderr_head": "",
+    "stdout_bytes": 16,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.3-Apple",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sort",
+    "path": "/usr/bin/sort",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 12.06,
+    "stdout_head": "2.3-Apple (199)\n",
+    "stderr_head": "",
+    "stdout_bytes": 16,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": "2.3-Apple",
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sort",
+    "path": "/usr/bin/sort",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 0,
+    "timed_out": false,
+    "elapsed_ms": 10.87,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sort",
+    "path": "/usr/bin/sort",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": -9,
+    "timed_out": true,
+    "elapsed_ms": 3003.02,
+    "stdout_head": "",
+    "stderr_head": "",
+    "stdout_bytes": 0,
+    "stderr_bytes": 0,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sort",
+    "path": "/usr/bin/sort",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 9.05,
+    "stdout_head": "",
+    "stderr_head": "sort: No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 32,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "sort",
+    "path": "/usr/bin/sort",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 2,
+    "timed_out": false,
+    "elapsed_ms": 11.86,
+    "stdout_head": "",
+    "stderr_head": "sort: No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 32,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "find",
+    "path": "/usr/bin/find",
+    "form": [
+      "--version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 9.66,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/find: illegal option -- -\nusage: find [-H | -L | -P] [-EXdsx] [-f path] path ... [expression]\n       find [-H | -L | -P] [-EXdsx] -f path [path ...] [expression]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 171,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "find",
+    "path": "/usr/bin/find",
+    "form": [
+      "--version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 11.68,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/find: illegal option -- -\nusage: find [-H | -L | -P] [-EXdsx] [-f path] path ... [expression]\n       find [-H | -L | -P] [-EXdsx] -f path [path ...] [expression]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 171,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "find",
+    "path": "/usr/bin/find",
+    "form": [
+      "-V"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 9.95,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/find: illegal option -- V\nusage: find [-H | -L | -P] [-EXdsx] [-f path] path ... [expression]\n       find [-H | -L | -P] [-EXdsx] -f path [path ...] [expression]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 171,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "find",
+    "path": "/usr/bin/find",
+    "form": [
+      "-V"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 10.85,
+    "stdout_head": "",
+    "stderr_head": "/usr/bin/find: illegal option -- V\nusage: find [-H | -L | -P] [-EXdsx] [-f path] path ... [expression]\n       find [-H | -L | -P] [-EXdsx] -f path [path ...] [expression]\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 171,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "find",
+    "path": "/usr/bin/find",
+    "form": [
+      "version"
+    ],
+    "stdin": "devnull",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 8.82,
+    "stdout_head": "",
+    "stderr_head": "find: version: No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 41,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  },
+  {
+    "tool": "find",
+    "path": "/usr/bin/find",
+    "form": [
+      "version"
+    ],
+    "stdin": "open_pipe",
+    "exit": 1,
+    "timed_out": false,
+    "elapsed_ms": 10.39,
+    "stdout_head": "",
+    "stderr_head": "find: version: No such file or directory\n",
+    "stdout_bytes": 0,
+    "stderr_bytes": 41,
+    "created_in_cwd": [],
+    "group_survivors": false,
+    "first_version_token": null,
+    "sandbox_denied": false
+  }
+]

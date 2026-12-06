@@ -1,0 +1,300 @@
+{
+  "world": "scratch",
+  "rpc": {
+    "empty_rpc_ms": {
+      "first": 5.75,
+      "median": 2.93,
+      "p90": 3.49
+    },
+    "resolve_2_names_ms": {
+      "first": 42.25,
+      "median": 42.26,
+      "bytes_out": 862
+    },
+    "resolve_5_names_ms": {
+      "first": 72.44,
+      "median": 75.22,
+      "bytes_out": 1769
+    },
+    "resolve_10_names_ms": {
+      "first": 114.71,
+      "median": 117.36,
+      "bytes_out": 2513
+    },
+    "fast_resolve_2_names_ms": {
+      "first": 13.81,
+      "median": 12.96,
+      "bytes_out": 492
+    },
+    "fast_resolve_5_names_ms": {
+      "first": 15.76,
+      "median": 16.37,
+      "bytes_out": 1221
+    },
+    "fast_resolve_10_names_ms": {
+      "first": 20.78,
+      "median": 21.18,
+      "bytes_out": 1960
+    },
+    "fast_resolve_30_names_ms": {
+      "first": 40.74,
+      "median": 40.58,
+      "bytes_out": 5850
+    },
+    "resolve_30_names_ms": {
+      "median": 340.52
+    },
+    "probe_1_native_ms": {
+      "first": 340.34,
+      "median": 20.63,
+      "versions": {
+        "samtools": [
+          "1.17",
+          "probe"
+        ]
+      },
+      "files_left_in_probe_cwd": {}
+    },
+    "probe_1_jvm_ms": {
+      "first": 33.75,
+      "median": 32.45,
+      "versions": {
+        "java": [
+          "21.0.12.1",
+          "probe"
+        ]
+      },
+      "files_left_in_probe_cwd": {}
+    },
+    "probe_3_mixed_ms": {
+      "first": 692.88,
+      "median": 49.18,
+      "versions": {
+        "samtools": [
+          "1.17",
+          "probe"
+        ],
+        "bwa": [
+          "0.7.17-r1188",
+          "probe"
+        ],
+        "STAR": [
+          "2.7.11b",
+          "probe"
+        ]
+      },
+      "files_left_in_probe_cwd": {}
+    },
+    "probe_10_ms": {
+      "first": 570.68,
+      "median": 221.3,
+      "versions": {
+        "bwa": [
+          "0.7.17-r1188",
+          "probe"
+        ],
+        "samtools": [
+          "1.17",
+          "probe"
+        ],
+        "STAR": [
+          "2.7.11b",
+          "probe"
+        ],
+        "picard": [
+          "3.1.1",
+          "probe"
+        ],
+        "java": [
+          "21.0.12.1",
+          "probe"
+        ],
+        "Rscript": [
+          "4.6.2",
+          "probe"
+        ],
+        "python3.12": [
+          "3.12.15",
+          "probe"
+        ],
+        "git": [
+          "2.54.0",
+          "probe"
+        ],
+        "curl": [
+          "8.7.1",
+          "probe"
+        ],
+        "bzip2": [
+          "1.0.8",
+          "probe"
+        ]
+      },
+      "files_left_in_probe_cwd": {}
+    }
+  },
+  "resolve_sample": {
+    "bwa": [
+      "file",
+      "<scratch>/world/envs/rnaseq/bin/bwa",
+      "<scratch>/world/envs/rnaseq/bin/bwa",
+      "16777234 70026799 70 1700000000.000000000 1796553553.271904502",
+      "2321",
+      "#!/bin/sh"
+    ],
+    "samtools": [
+      "file",
+      "<scratch>/world/envs/rnaseq/bin/samtools",
+      "<scratch>/world/envs/rnaseq/bin/samtools",
+      "16777234 70026791 56 1700000000.000000000 1796553553.271513377",
+      "2321",
+      "#!/bin/sh"
+    ],
+    "STAR": [
+      "file",
+      "<scratch>/world/bin/STAR",
+      "<scratch>/world/apps/software/STAR/2.7.11b/bin/STAR",
+      "16777234 70026808 23 1796553553.272262086 1796553553.272274337",
+      "2321",
+      "#!/bin/sh"
+    ],
+    "picard": [
+      "file",
+      "<scratch>/world/bin/picard",
+      "<scratch>/world/apps/picard/3.1.1/picard",
+      "16777234 70026813 42 1796553553.272409837 1796553553.272421295",
+      "2321",
+      "#!/bin/sh"
+    ],
+    "java": [
+      "file",
+      "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+      "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+      "16777234 1637415 70432 1787050966.000000000 1791965421.478420651",
+      "cffa",
+      ""
+    ],
+    "Rscript": [
+      "file",
+      "/opt/homebrew/bin/Rscript",
+      "/opt/homebrew/Cellar/r/4.6.2/bin/Rscript",
+      "16777234 69941061 51528 1793261602.000000000 1796550939.842668097",
+      "cffa",
+      ""
+    ],
+    "python3.12": [
+      "file",
+      "/opt/homebrew/bin/python3.12",
+      "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+      "16777234 9720835 34640 1792912828.698328629 1792912828.698328629",
+      "cffa",
+      ""
+    ],
+    "git": [
+      "file",
+      "/usr/bin/git",
+      "/usr/bin/git",
+      "16777234 1152921500312607511 200560 1787809726.000000000 1787809726.000000000",
+      "cafe",
+      ""
+    ],
+    "curl": [
+      "file",
+      "/usr/bin/curl",
+      "/usr/bin/curl",
+      "16777234 1152921500312607774 829680 1787809726.000000000 1787809726.000000000",
+      "cafe",
+      ""
+    ],
+    "bzip2": [
+      "file",
+      "/usr/bin/bzip2",
+      "/usr/bin/bzip2",
+      "16777234 1152921500312607651 267216 1787809726.000000000 1787809726.000000000",
+      "cafe",
+      ""
+    ]
+  },
+  "conda_records": {
+    "bwa": [
+      "<scratch>/world/envs/rnaseq",
+      "3033802005:49",
+      "16777234:70026796:33:1796553553.272040794:1796553553.272040794",
+      "bwa-0.7.17-h1.json"
+    ],
+    "samtools": [
+      "<scratch>/world/envs/rnaseq",
+      "3033802005:49",
+      "16777234:70026796:33:1796553553.272040794:1796553553.272040794",
+      "samtools-1.17-h0.json"
+    ]
+  },
+  "jar_records": {
+    "picard": [
+      [
+        "<scratch>/world/apps/picard/3.1.1/picard.jar",
+        "16777234 70026814 11 1796553553.272472795 1796553553.272484337"
+      ]
+    ]
+  },
+  "sigxfsz_retries": {
+    "probe_10": {
+      "ids": [
+        "git"
+      ],
+      "retry_ms": 69.14
+    }
+  },
+  "conda_metadata_versions": {
+    "bwa": [
+      "0.7.17",
+      "conda-meta:bwa=0.7.17=h1"
+    ],
+    "samtools": [
+      "1.17",
+      "conda-meta:samtools=1.17=h0"
+    ]
+  },
+  "gate_hit": {
+    "rpcs": 1,
+    "median_ms": 16.1,
+    "first_ms": 16.7,
+    "exit": 0,
+    "decision": "run",
+    "step_output_seen": true
+  },
+  "two_phase_hit": {
+    "rpcs": 2,
+    "median_ms": 62.45
+  },
+  "two_phase_fast_hit": {
+    "rpcs": 2,
+    "median_ms": 17.71
+  },
+  "gate_after_upgrade": {
+    "rpcs": 1,
+    "ms": 377.14,
+    "exit": 98,
+    "decision": "blocked",
+    "misses": [
+      "samtools"
+    ],
+    "probed_version": [
+      "1.18",
+      "probe"
+    ],
+    "conda_meta_version": [
+      "1.18",
+      "conda-meta:samtools=1.18=h0"
+    ],
+    "lock": "1.17",
+    "step_output_seen": false,
+    "report": "samtools resolved to 1.18 but lock is 1.17: Step not started"
+  },
+  "gate_after_relock": {
+    "ms": 31.88,
+    "decision": "run",
+    "exit": 0
+  },
+  "gate_miss_raw_tail": "vs/rnaseq/bin/samtools|70027683|56|1700000000.000000000|1796553566.496576772\nR|samtools|file|<scratch>/world/envs/rnaseq/bin/samtools|<scratch>/world/envs/rnaseq/bin/samtools|16777234 70027683 56 1700000000.000000000 1796553566.496576772|2321|#!/bin/sh\nC|samtools|<scratch>/world/envs/rnaseq|2184373892:49|16777234:70026796:51:1796553566.496727731:1796553566.496727731|samtools-1.18-h0.json\nP|samtools|0|73616d746f6f6c7320312e31380a5573696e67206874736c696220312e31380a|\nG|blocked\n"
+}

@@ -1,0 +1,49 @@
+{
+  "homebrew": {
+    "binaries": 386,
+    "formulae": 75,
+    "elapsed_ms_total": 79.8,
+    "mtime_class_by_kind": {
+      "macho": {
+        "mtime<install (bottle build time kept)": 56,
+        "mtime≈install": 272
+      },
+      "script": {
+        "mtime≈install": 18,
+        "mtime<install (bottle build time kept)": 40
+      },
+      "other": {}
+    },
+    "ctime_vs_receipt": {
+      "ctime≈install": 386
+    }
+  },
+  "python_distinfo": {
+    "site_packages": "/opt/homebrew/lib/python3.12/site-packages",
+    "dist_info_dirs": 8,
+    "dirname_scan_plus_fingerprint_ms": 0.106,
+    "importlib_metadata_in_process_ms": 43.6,
+    "importlib_distributions": 8,
+    "importlib_including_interpreter_start_ms": 33.8
+  },
+  "r_description": {
+    "packages": 30,
+    "direct_read_ms": 5.58,
+    "rscript_installed_packages_ms": 108.1,
+    "rscript_count": "29"
+  },
+  "conda_meta_sim": {
+    "packages": 300,
+    "conda_meta_bytes": 2851989,
+    "fingerprint_from_filenames_ms": 0.133,
+    "history_stat_ms": 0.0032,
+    "owner_lookup_json_scan_ms": 9.4,
+    "owner_found": [
+      "samtools",
+      "1.17",
+      "h0764e0_0"
+    ],
+    "owner_lookup_grep_ms": 19.3,
+    "grep_hit": "samtools-1.17-h0764e0_0.json"
+  }
+}

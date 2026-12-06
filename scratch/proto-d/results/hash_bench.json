@@ -1,0 +1,589 @@
+[
+  {
+    "kind": "real",
+    "path": "/usr/bin/bzip2",
+    "size": 267216,
+    "algo": "sha256",
+    "warm_ms": 0.09,
+    "MBps": 3092.0
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/bzip2",
+    "size": 267216,
+    "algo": "blake2b",
+    "warm_ms": 0.19,
+    "MBps": 1418.0
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/bzip2",
+    "size": 267216,
+    "algo": "md5",
+    "warm_ms": 0.28,
+    "MBps": 941.0
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/bzip2",
+    "size": 267216,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.065
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/bzip2",
+    "size": 267216,
+    "algo": "shasum-cli",
+    "warm_ms": 16.11
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/git",
+    "size": 200560,
+    "algo": "sha256",
+    "warm_ms": 0.08,
+    "MBps": 2369.0
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/git",
+    "size": 200560,
+    "algo": "blake2b",
+    "warm_ms": 0.14,
+    "MBps": 1418.0
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/git",
+    "size": 200560,
+    "algo": "md5",
+    "warm_ms": 0.21,
+    "MBps": 962.0
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/git",
+    "size": 200560,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.061
+  },
+  {
+    "kind": "real",
+    "path": "/usr/bin/git",
+    "size": 200560,
+    "algo": "shasum-cli",
+    "warm_ms": 9.98
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/r/4.6.2/bin/Rscript",
+    "size": 51528,
+    "algo": "sha256",
+    "warm_ms": 0.02,
+    "MBps": 2449.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/r/4.6.2/bin/Rscript",
+    "size": 51528,
+    "algo": "blake2b",
+    "warm_ms": 0.04,
+    "MBps": 1238.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/r/4.6.2/bin/Rscript",
+    "size": 51528,
+    "algo": "md5",
+    "warm_ms": 0.06,
+    "MBps": 851.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/r/4.6.2/bin/Rscript",
+    "size": 51528,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.026
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/r/4.6.2/bin/Rscript",
+    "size": 51528,
+    "algo": "shasum-cli",
+    "warm_ms": 10.24
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+    "size": 34640,
+    "algo": "sha256",
+    "warm_ms": 0.01,
+    "MBps": 2656.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+    "size": 34640,
+    "algo": "blake2b",
+    "warm_ms": 0.03,
+    "MBps": 1328.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+    "size": 34640,
+    "algo": "md5",
+    "warm_ms": 0.04,
+    "MBps": 918.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+    "size": 34640,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.023
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+    "size": 34640,
+    "algo": "shasum-cli",
+    "warm_ms": 10.49
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/openssl@4/4.1.1/bin/openssl",
+    "size": 920400,
+    "algo": "sha256",
+    "warm_ms": 0.29,
+    "MBps": 3124.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/openssl@4/4.1.1/bin/openssl",
+    "size": 920400,
+    "algo": "blake2b",
+    "warm_ms": 0.69,
+    "MBps": 1330.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/openssl@4/4.1.1/bin/openssl",
+    "size": 920400,
+    "algo": "md5",
+    "warm_ms": 1.04,
+    "MBps": 882.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/openssl@4/4.1.1/bin/openssl",
+    "size": 920400,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.054
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/openssl@4/4.1.1/bin/openssl",
+    "size": 920400,
+    "algo": "shasum-cli",
+    "warm_ms": 12.22
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/uv/0.13.7/bin/uv",
+    "size": 31540288,
+    "algo": "sha256",
+    "warm_ms": 11.22,
+    "MBps": 2811.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/uv/0.13.7/bin/uv",
+    "size": 31540288,
+    "algo": "blake2b",
+    "warm_ms": 24.56,
+    "MBps": 1284.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/uv/0.13.7/bin/uv",
+    "size": 31540288,
+    "algo": "md5",
+    "warm_ms": 35.51,
+    "MBps": 888.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/uv/0.13.7/bin/uv",
+    "size": 31540288,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.062
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/uv/0.13.7/bin/uv",
+    "size": 31540288,
+    "algo": "shasum-cli",
+    "warm_ms": 71.75
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+    "size": 132848,
+    "algo": "sha256",
+    "warm_ms": 0.05,
+    "MBps": 2723.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+    "size": 132848,
+    "algo": "blake2b",
+    "warm_ms": 0.1,
+    "MBps": 1280.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+    "size": 132848,
+    "algo": "md5",
+    "warm_ms": 0.14,
+    "MBps": 948.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+    "size": 132848,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.052
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+    "size": 132848,
+    "algo": "shasum-cli",
+    "warm_ms": 9.79
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/go/1.27.4/libexec/bin/go",
+    "size": 16172482,
+    "algo": "sha256",
+    "warm_ms": 5.54,
+    "MBps": 2917.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/go/1.27.4/libexec/bin/go",
+    "size": 16172482,
+    "algo": "blake2b",
+    "warm_ms": 12.25,
+    "MBps": 1320.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/go/1.27.4/libexec/bin/go",
+    "size": 16172482,
+    "algo": "md5",
+    "warm_ms": 18.05,
+    "MBps": 896.0
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/go/1.27.4/libexec/bin/go",
+    "size": 16172482,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.059
+  },
+  {
+    "kind": "real",
+    "path": "/opt/homebrew/Cellar/go/1.27.4/libexec/bin/go",
+    "size": 16172482,
+    "algo": "shasum-cli",
+    "warm_ms": 39.51
+  },
+  {
+    "kind": "real",
+    "path": "~/.cargo/bin/rustup",
+    "size": 11408656,
+    "algo": "sha256",
+    "warm_ms": 3.72,
+    "MBps": 3067.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.cargo/bin/rustup",
+    "size": 11408656,
+    "algo": "blake2b",
+    "warm_ms": 8.9,
+    "MBps": 1282.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.cargo/bin/rustup",
+    "size": 11408656,
+    "algo": "md5",
+    "warm_ms": 12.58,
+    "MBps": 907.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.cargo/bin/rustup",
+    "size": 11408656,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.053
+  },
+  {
+    "kind": "real",
+    "path": "~/.cargo/bin/rustup",
+    "size": 11408656,
+    "algo": "shasum-cli",
+    "warm_ms": 32.22
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "size": 70432,
+    "algo": "sha256",
+    "warm_ms": 0.03,
+    "MBps": 2613.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "size": 70432,
+    "algo": "blake2b",
+    "warm_ms": 0.06,
+    "MBps": 1249.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "size": 70432,
+    "algo": "md5",
+    "warm_ms": 0.08,
+    "MBps": 858.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "size": 70432,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.059
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+    "size": 70432,
+    "algo": "shasum-cli",
+    "warm_ms": 8.69
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/librustc_driver-451a19fa7a19fc36.dylib",
+    "size": 83390408,
+    "algo": "sha256",
+    "warm_ms": 28.67,
+    "MBps": 2909.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/librustc_driver-451a19fa7a19fc36.dylib",
+    "size": 83390408,
+    "algo": "blake2b",
+    "warm_ms": 66.31,
+    "MBps": 1258.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/librustc_driver-451a19fa7a19fc36.dylib",
+    "size": 83390408,
+    "algo": "md5",
+    "warm_ms": 93.76,
+    "MBps": 889.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/librustc_driver-451a19fa7a19fc36.dylib",
+    "size": 83390408,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.058
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/librustc_driver-451a19fa7a19fc36.dylib",
+    "size": 83390408,
+    "algo": "shasum-cli",
+    "warm_ms": 170.66
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/librustc_driver-09a1a87b4d568b8a.dylib",
+    "size": 83384232,
+    "algo": "sha256",
+    "warm_ms": 28.64,
+    "MBps": 2912.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/librustc_driver-09a1a87b4d568b8a.dylib",
+    "size": 83384232,
+    "algo": "blake2b",
+    "warm_ms": 65.08,
+    "MBps": 1281.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/librustc_driver-09a1a87b4d568b8a.dylib",
+    "size": 83384232,
+    "algo": "md5",
+    "warm_ms": 93.27,
+    "MBps": 894.0
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/librustc_driver-09a1a87b4d568b8a.dylib",
+    "size": 83384232,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.064
+  },
+  {
+    "kind": "real",
+    "path": "~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/librustc_driver-09a1a87b4d568b8a.dylib",
+    "size": 83384232,
+    "algo": "shasum-cli",
+    "warm_ms": 173.17
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/modules",
+    "size": 140714013,
+    "algo": "sha256",
+    "warm_ms": 48.87,
+    "MBps": 2879.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/modules",
+    "size": 140714013,
+    "algo": "blake2b",
+    "warm_ms": 111.22,
+    "MBps": 1265.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/modules",
+    "size": 140714013,
+    "algo": "md5",
+    "warm_ms": 160.97,
+    "MBps": 874.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/modules",
+    "size": 140714013,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.061
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/modules",
+    "size": 140714013,
+    "algo": "shasum-cli",
+    "warm_ms": 290.61
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/server/libjvm.dylib",
+    "size": 18203936,
+    "algo": "sha256",
+    "warm_ms": 7.2,
+    "MBps": 2527.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/server/libjvm.dylib",
+    "size": 18203936,
+    "algo": "blake2b",
+    "warm_ms": 14.15,
+    "MBps": 1287.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/server/libjvm.dylib",
+    "size": 18203936,
+    "algo": "md5",
+    "warm_ms": 20.75,
+    "MBps": 877.0
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/server/libjvm.dylib",
+    "size": 18203936,
+    "algo": "partial-128KiB",
+    "warm_ms": 0.057
+  },
+  {
+    "kind": "real",
+    "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/lib/server/libjvm.dylib",
+    "size": 18203936,
+    "algo": "shasum-cli",
+    "warm_ms": 46.15
+  },
+  {
+    "kind": "synthetic",
+    "size": 1048576,
+    "sha256_nocache_ms": 0.6,
+    "sha256_nocache_repeat_ms": 0.5,
+    "sha256_warm_ms": 0.3,
+    "blake2b_warm_ms": 0.8,
+    "sha256_warm_MBps": 3011,
+    "sha256_nocache_MBps": 1844,
+    "partial_ms": 0.077
+  },
+  {
+    "kind": "synthetic",
+    "size": 10485760,
+    "sha256_nocache_ms": 16.2,
+    "sha256_nocache_repeat_ms": 6.8,
+    "sha256_warm_ms": 3.7,
+    "blake2b_warm_ms": 7.9,
+    "sha256_warm_MBps": 2802,
+    "sha256_nocache_MBps": 648,
+    "partial_ms": 0.077
+  },
+  {
+    "kind": "synthetic",
+    "size": 104857600,
+    "sha256_nocache_ms": 87.0,
+    "sha256_nocache_repeat_ms": 65.3,
+    "sha256_warm_ms": 36.3,
+    "blake2b_warm_ms": 77.8,
+    "sha256_warm_MBps": 2887,
+    "sha256_nocache_MBps": 1206,
+    "partial_ms": 0.105
+  },
+  {
+    "kind": "synthetic",
+    "size": 419430400,
+    "sha256_nocache_ms": 423.8,
+    "sha256_nocache_repeat_ms": 257.7,
+    "sha256_warm_ms": 142.5,
+    "blake2b_warm_ms": 297.9,
+    "sha256_warm_MBps": 2944,
+    "sha256_nocache_MBps": 990,
+    "partial_ms": 0.124
+  },
+  {
+    "kind": "synthetic",
+    "size": 1073741824,
+    "sha256_nocache_ms": 716.0,
+    "sha256_nocache_repeat_ms": 634.3,
+    "sha256_warm_ms": 351.9,
+    "blake2b_warm_ms": 780.1,
+    "sha256_warm_MBps": 3051,
+    "sha256_nocache_MBps": 1500,
+    "partial_ms": 0.151
+  }
+]
