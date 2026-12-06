@@ -1,0 +1,605 @@
+{
+ "skills": {
+  "agent-infini": {
+   "source": "bundled",
+   "blocks": 5,
+   "distinct_tokens": 2
+  },
+  "analysis-workflow": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "audit-biomedical-paper-evidence": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "browser-use": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "compute-env-setup": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "computer-use": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "custom-theme": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "customize": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "distill-concept-books": {
+   "source": "bundled",
+   "blocks": 22,
+   "distinct_tokens": 195
+  },
+  "figure-composer": {
+   "source": "bundled",
+   "blocks": 1,
+   "distinct_tokens": 17
+  },
+  "figure-style": {
+   "source": "bundled",
+   "blocks": 5,
+   "distinct_tokens": 93
+  },
+  "indication-dossier": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "journal-club-ppt": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "literature-review": {
+   "source": "bundled",
+   "blocks": 1,
+   "distinct_tokens": 25
+  },
+  "local-env-setup": {
+   "source": "bundled",
+   "blocks": 13,
+   "distinct_tokens": 7
+  },
+  "paper-narrative": {
+   "source": "bundled",
+   "blocks": 1,
+   "distinct_tokens": 2
+  },
+  "pdf-explore": {
+   "source": "bundled",
+   "blocks": 5,
+   "distinct_tokens": 36
+  },
+  "pixi-environment-builder": {
+   "source": "bundled",
+   "blocks": 13,
+   "distinct_tokens": 30
+  },
+  "probe-compute-environment": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "public-data-access": {
+   "source": "bundled",
+   "blocks": 4,
+   "distinct_tokens": 33
+  },
+  "remote-compute-ssh": {
+   "source": "bundled",
+   "blocks": 1,
+   "distinct_tokens": 42
+  },
+  "research-integrity-audit": {
+   "source": "bundled",
+   "blocks": 2,
+   "distinct_tokens": 121
+  },
+  "self-awareness": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "singlecell-qc": {
+   "source": "bundled",
+   "blocks": 30,
+   "distinct_tokens": 80
+  },
+  "skill-creator": {
+   "source": "bundled",
+   "blocks": 2,
+   "distinct_tokens": 19
+  },
+  "social-note": {
+   "source": "bundled",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "word-zotero-citations": {
+   "source": "bundled",
+   "blocks": 2,
+   "distinct_tokens": 76
+  },
+  "research-handoff": {
+   "source": "community",
+   "blocks": 0,
+   "distinct_tokens": 0
+  },
+  "bulk-rnaseq-deseq2": {
+   "source": "synthetic",
+   "blocks": 5,
+   "distinct_tokens": 17
+  },
+  "chipseq-peaks": {
+   "source": "synthetic",
+   "blocks": 4,
+   "distinct_tokens": 10
+  },
+  "germline-variant-calling": {
+   "source": "synthetic",
+   "blocks": 4,
+   "distinct_tokens": 14
+  }
+ },
+ "sweep": {
+  "1": [
+   {
+    "theta": 0.2,
+    "cover_missed": 0,
+    "cover_total": 55,
+    "partial_suppressed": 16,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 36,
+    "false_suppress_pairs_any": 40,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py",
+     "plot_heatmap_py",
+     "plot_volcano_py"
+    ]
+   },
+   {
+    "theta": 0.25,
+    "cover_missed": 0,
+    "cover_total": 55,
+    "partial_suppressed": 16,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 27,
+    "false_suppress_pairs_any": 28,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py",
+     "plot_heatmap_py",
+     "plot_volcano_py"
+    ]
+   },
+   {
+    "theta": 0.3,
+    "cover_missed": 0,
+    "cover_total": 55,
+    "partial_suppressed": 14,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 14,
+    "false_suppress_pairs_any": 14,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py",
+     "plot_heatmap_py",
+     "plot_volcano_py"
+    ]
+   },
+   {
+    "theta": 0.35,
+    "cover_missed": 1,
+    "cover_total": 55,
+    "partial_suppressed": 7,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 9,
+    "false_suppress_pairs_any": 9,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.4,
+    "cover_missed": 3,
+    "cover_total": 55,
+    "partial_suppressed": 4,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 7,
+    "false_suppress_pairs_any": 7,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.45,
+    "cover_missed": 4,
+    "cover_total": 55,
+    "partial_suppressed": 3,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 4,
+    "false_suppress_pairs_any": 4,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.5,
+    "cover_missed": 7,
+    "cover_total": 55,
+    "partial_suppressed": 2,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 3,
+    "false_suppress_pairs_any": 3,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.55,
+    "cover_missed": 13,
+    "cover_total": 55,
+    "partial_suppressed": 1,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 3,
+    "false_suppress_pairs_any": 3,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.6,
+    "cover_missed": 13,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 2,
+    "false_suppress_pairs_any": 2,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.65,
+    "cover_missed": 18,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 1,
+    "false_suppress_pairs_any": 1,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.7,
+    "cover_missed": 23,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 1,
+    "false_suppress_pairs_any": 1,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.75,
+    "cover_missed": 25,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 1,
+    "false_suppress_pairs_any": 1,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.8,
+    "cover_missed": 29,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 1,
+    "false_suppress_pairs_any": 1,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.85,
+    "cover_missed": 39,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.9,
+    "cover_missed": 41,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.95,
+    "cover_missed": 44,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   }
+  ],
+  "12": [
+   {
+    "theta": 0.2,
+    "cover_missed": 1,
+    "cover_total": 55,
+    "partial_suppressed": 5,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 12,
+    "false_suppress_pairs_any": 12,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py",
+     "plot_volcano_py"
+    ]
+   },
+   {
+    "theta": 0.25,
+    "cover_missed": 2,
+    "cover_total": 55,
+    "partial_suppressed": 2,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 10,
+    "false_suppress_pairs_any": 10,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.3,
+    "cover_missed": 3,
+    "cover_total": 55,
+    "partial_suppressed": 1,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 8,
+    "false_suppress_pairs_any": 8,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.35,
+    "cover_missed": 4,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 3,
+    "false_suppress_pairs_any": 3,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.4,
+    "cover_missed": 12,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 2,
+    "false_suppress_pairs_any": 2,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": [
+     "atacseq_sh",
+     "bulk_de_pandas_py"
+    ]
+   },
+   {
+    "theta": 0.45,
+    "cover_missed": 17,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.5,
+    "cover_missed": 23,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.55,
+    "cover_missed": 30,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.6,
+    "cover_missed": 39,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.65,
+    "cover_missed": 40,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.7,
+    "cover_missed": 45,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.75,
+    "cover_missed": 48,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.8,
+    "cover_missed": 50,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.85,
+    "cover_missed": 50,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.9,
+    "cover_missed": 50,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   },
+   {
+    "theta": 0.95,
+    "cover_missed": 50,
+    "cover_total": 55,
+    "partial_suppressed": 0,
+    "partial_total": 30,
+    "direct_hits": 5,
+    "false_suppress": 0,
+    "false_suppress_pairs_any": 0,
+    "n_uncovered_runs": 141,
+    "false_suppress_families": []
+   }
+  ]
+ }
+}
