@@ -9,7 +9,7 @@ The report is `REPORT.zh-CN.md`.
 | File | What it does |
 |---|---|
 | `common.py` | probe wrapper (`run_limited`: closed stdin, setsid, scratch cwd, timeout + group kill, RLIMIT_FSIZE, Seatbelt profile) and `sanitize()` for results |
-| `rules.toml` | the rule table (41 entries; `status` says measured / regex-only / untested) |
+| `rules.toml` | the rule table (41 entries; `status` says measured-macos / measured-linux / regex-only / untested) |
 | `probe_matrix.py` | Q3: `--version`, `-V`, `version` x closed/open stdin against 36 installed tools |
 | `rules_eval.py` | Q3/Q4: run rule probes for installed tools, check regexes against documented samples, timings |
 | `safety_tests.py` | Q3: fake misbehaving executables (stdin readers, workers, daemons, network, tty, huge output) |
@@ -22,7 +22,8 @@ The report is `REPORT.zh-CN.md`.
 | `protocol_bench.py` | Q1: runs the protocol over a persistent local `sh` with Wisp's ssh_master framing |
 | `exec_observe.py` | Q5: static one-level parse vs Seatbelt `process-exec` reports for `bash run.sh` |
 | `sanitize_results.py` | re-applies `sanitize()` to `results/*.json` |
-| `remote/remote_bench.sh`, `remote/client_rtt.sh` | kit for a real Linux SSH host — **not run** (needs approval) |
+| `remote/remote_bench.sh`, `remote/client_rtt.sh` | kit for a real Linux SSH host; run once on a user-approved CentOS 8 host |
+| `remote/ingest_remote.py` | sanitizes the raw remote output (kept outside the repo) into `results/remote_linux.json`; host and user come from `PROTO_D_REMOTE_SECRETS` |
 | `results/*.json` | raw results, sanitized (no home dir, user, host or scratch paths) |
 
 ## Rerun (macOS, stdlib Python 3.11+)
