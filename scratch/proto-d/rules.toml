@@ -24,6 +24,7 @@
 #   cost_class    native (<50 ms) | interpreter (50-500 ms) | jvm (0.3-5 s)
 #   side_effects  known hazards of running the probe
 #   status        measured-macos   : run on this machine, regex checked against real output
+#                 measured-linux   : run on a real Linux SSH host (results/remote_linux.json)
 #                 regex-only       : regex checked against the documented sample below,
 #                                    tool not installed here
 #                 untested         : written from documentation only
@@ -182,8 +183,8 @@ parse.normalize = "dotted"
 metadata = ["conda", "dpkg:minimap2", "brew"]
 cost_class = "native"
 side_effects = []
-status = "regex-only"
-source = "doc: minimap2(1) --version"
+status = "measured-linux"
+source = "measured on a CentOS 8 x86_64 host: `2.24-r1122` (stream not checked: stderr was merged); doc: minimap2(1)"
 sample = "2.26-r1175\n"
 
 [[tool]]

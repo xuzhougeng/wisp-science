@@ -5,11 +5,14 @@
 **标记**
 
 - 【实测-本机】：在这台 macOS 27.0 / Apple silicon 上测得。
-- 【实测-替身】：本应在替身 Linux 主机上测。**本机没有任何容器运行时**（docker、podman、colima、lima、`container` 都不存在），所以这一类数据为零。
-- 【文档】：来自官方文档或公开资料，本机无法验证。Linux、集群、共享文件系统、WSL 的内容全部属于这一类。
+- 【实测-远端】：经用户批准，在一台真实的 Linux SSH 主机上用 `remote/` 下的两个脚本测得，详见第 2.4 节。
+  - 主机是 CentOS 8、x86_64，位于局域网。
+  - 工具都装在**本地 xfs** 上，**不在共享文件系统上**。另有 3 个 NFSv3 数据卷，但上面没有工具。
+  - 没有模块系统，不是集群登录节点。
+  - 在非登录 shell 的 PATH 里，23 个工具名只找到 6 个；生信工具只有 minimap2。
+- 【实测-替身】：本机没有任何容器运行时（docker、podman、colima、lima、`container` 都不存在），这一类数据为零。
+- 【文档】：来自官方文档或公开资料，无法验证。集群、共享文件系统上的工具、WSL 的内容仍属于这一类。
 - 【推断】：由实测数据外推，没有直接测过。
-
-远端用的测量脚本已经写好（`remote/`），**尚未运行**，因为需要连接用户的 SSH 主机，要先征得同意（见第 9 节）。
 
 ---
 
@@ -29,7 +32,8 @@
    7. 记为“版本未知”并写明原因。
 3. **协议**：把检查合并进启动 Step 的那次 RPC，做成融合闸门（fused gate）。
    - 远端用约 5 次 fork 解析全部可执行文件，再和随脚本一起下发的允许键集合比对。
-   - 全部命中：在同一次 RPC 里直接启动 Step，**不增加往返**。远端多花约 16 ms【实测-本机，本地 sh 替代 ssh】。
+   - 全部命中：在同一次 RPC 里直接启动 Step，**不增加往返**。远端多花约 16 ms【实测-本机，本地 sh 替代 ssh】。Linux 远端上每次 fork+exec 只要 0.6 ms，按此估算约 5–10 ms【实测-远端的 fork 成本 + 推断】。
+   - 远端主机上新建一次 ssh 连接约 154 ms；在已有连接上新开一个通道约 21 ms【实测-远端】。所以“融合进已有那次 RPC”和“另开一次”之间，代价相差的正是这一段。
    - 有未命中：在同一次 RPC 里只探测未命中的工具，不启动 Step，返回给客户端判断。代价是多 1 个 RTT，加上探测时间（原生工具约 20 ms，JVM 工具 1–5 s【文档】）。
 4. **安全**：
    - 规则表之外**不要**再执行裸 `version` 这种形式。在 36 个已装工具上，它有 13 个出了问题：发起网络请求、读 stdin 挂住、把参数当文件、读取当前目录里的项目版本、启动 R 或 JVM 会话。【实测-本机】
@@ -96,6 +100,53 @@ macOS 上**第一次执行**某个二进制有明显的额外开销：node 602 m
 
 - **每个 Step**：命中时代价接近 0（融合闸门）。未命中时多 1 个 RTT 加探测时间，而且每个 (上下文, 键) 只付一次，缓存存在 SQLite，跨会话保留。
 - **每个会话**：连接后在后台预热一次，代价是 1 个 RTT 加几十 ms。之后对锁定工具的检查基本都命中。
+
+### 2.2b 远端实测（一台真实的 Linux SSH 主机）【实测-远端】
+
+用户批准后运行了 `remote/remote_bench.sh`（在远端执行）和 `remote/client_rtt.sh`（在本机执行）。原始输出只保留在 worktree 之外，脱敏后的结果在 `results/remote_linux.json`，由 `remote/ingest_remote.py` 生成：地址和用户名替换为占位符，`/opt/<site>/`，挂载来源已删除。
+
+**主机是什么样的**
+
+- CentOS 8，内核 4.18，x86_64，局域网地址。
+- 解析到的 6 个工具全部在**本地 xfs** 上，经过符号链接：`/usr/local/bin` 指向 `/opt/<site>/…`，`/usr/bin` 经 alternatives 指向 rpm 安装的位置。
+- 另有 3 个 NFSv3 数据卷（`hard`、`timeo=600`），挂载选项里**没有** `actimeo`、`noac` 或 `nocto`，即默认属性缓存 3–60 s，close-to-open 语义生效。这些卷上没有工具。
+- **所以这台主机测不到“共享文件系统上的工具”这一情形**，3.6 节仍然只是文档结论。
+- 没有模块系统（`module` 不存在，`MODULEPATH` 为空）。conda、mamba、pixi 在 PATH 里都不存在。
+- 23 个工具名里只找到 6 个：minimap2、Rscript、python3、java、singularity、sha256sum。生信工具只有 minimap2。
+- 注意：脚本是在 `ssh host sh -s` 这种**非登录、非交互** shell 里运行的，用户在 `.bashrc` 里初始化的 conda 不会生效。这台主机上 conda “不存在”，可能只是因为 PATH 不同。
+  - 这一点本身就是结论：**解析必须在和 Step 相同的 shell 模式下进行**，同样的登录、交互设置和 setup 前缀。否则解析到的不是 Step 实际会用的那个文件。
+  - Wisp 现在的 `Command` 载荷用的是 `"${SHELL:-sh}" -c`，属于非登录 shell【源码】。
+
+**数字**
+
+| 项目 | 远端实测 | 对照：本机 |
+|---|---|---|
+| 新建一次 ssh 连接（本机到远端，执行 `true`） | 中位数 153.6 ms（146–156，n=5） | — |
+| 经 ControlMaster 复用：新 ssh 客户端进程 + 新会话通道（`true`） | 中位数 21.4 ms（18–27，n=20） | — |
+| fork+exec `/bin/true` | 0.60 ms/次（200 次共 119 ms） | — |
+| 探测 minimap2 `--version` | 第一次 8.0 ms，第二次 3.7 ms | 原生工具约 2–10 ms |
+| 探测 python3 `--version` / Rscript `--version` | 4.8–4.9 ms / 3.5 ms | 6.6 ms / 2.5 ms |
+| 探测 java 1.8 `-version` | 第一次 135 ms，第二次 70 ms | java 21：18 ms |
+| `sha256sum`（coreutils）处理 37.5 MB 的 singularity 二进制 | 112 ms，约 335 MB/s | hashlib：约 2.9 GB/s |
+
+- **RTT 没有直接测**：没有 ping，也不在批准范围内。
+  - 复用通道的 21 ms 是上界，包括本机启动一个 ssh 客户端进程、开新通道、远端起 shell。
+  - Wisp 主连接里的一次 RPC 不需要开新通道，只是在已有 stdin/stdout 上写一段脚本，应当更少【推断】。
+  - 新建连接比复用多出约 130 ms，这就是每次检查如果单独建连接所要付的代价。现有主连接设计已经避免了它。
+- 远端 fork 比本机便宜得多（0.6 ms），所以快速解析的远端执行时间预计只有约 5–10 ms【推断】。
+- **哈希**：这台主机上 coreutils 的 sha256sum 只有 335 MB/s，处于文档估计“无 SHA-NI 快路径”的区间。一个 400 MB 的 jar 要约 1.2 s【推断】。这进一步说明哈希只能用在未命中路径上。不确定这个文件在测量前是否已在页缓存中。
+- **mtime 语义**：
+  - rpm 安装的文件（python3、java、singularity、sha256sum）：mtime = 包的构建时间，ctime = 安装时间，两者不同；
+  - 源码编译安装在 `/opt/<site>/` 下的文件（minimap2、Rscript）：mtime = ctime。
+  - 和 Homebrew 上看到的规律一致：mtime 的含义因安装方式而异，只能当作“有没有变”的信号。
+- **版本能否从路径读出**：
+  - Rscript（`R-4.2.0/`）和 java（rpm 的完整 NVR 写在 jvm 目录名里）可以从路径读出，路径模式和 rpm 元数据都能用；
+  - minimap2 的路径 `/opt/<site>/minimap2/minimap2` 里没有版本，只能探测。
+- **规则表核对**，见第 5 节：
+  - minimap2 的正则在真实输出 `2.24-r1122` 上通过；
+  - java 1.8 的 `1.8.0_302` 经 `java` 规范化得到 `8.0.302`，这条规范化规则第一次在真实输出上得到验证；
+  - Rscript 4.2.0、python 3.6.8 均正确。
+  - 局限：脚本把 stderr 并进了 stdout，所以这次**没有**验证规则里声明的输出流。
 
 ### 2.3 推荐协议
 
@@ -194,7 +245,7 @@ pyenv、asdf、mise、jenv、nvm 的 shim 是同一类问题【文档】。规�
 - hashlib 的 sha256 约 2.9 GB/s，用的是 ARM SHA 指令；未缓存时约 1–1.8 GB/s，受 SSD 限制。blake2b 只有它的一半速度，md5 也不更快。
 - `shasum -a 256` 命令行是 Perl 实现，固定开销约 10 ms，速度约 0.5 GB/s，远端如果用它会慢很多。
 - 取 size 加首尾各 64 KiB 的部分哈希，固定在约 0.06 ms，与文件大小无关。
-- Linux x86 有 SHA-NI 时 sha256 约 1.5–2 GB/s，没有时约 0.4–0.5 GB/s【文档】。
+- Linux x86 有 SHA-NI 时 sha256 约 1.5–2 GB/s，没有时约 0.4–0.5 GB/s【文档】。在远端的 CentOS 8 主机上，coreutils `sha256sum` 实测为 335 MB/s【实测-远端】。
 - 在 1 GbE 的 NFS 上读 400 MB 约需 3–4 s【文档/推断】。**所以哈希不能放在命中路径上**，只用于未命中路径上的复核，并且只哈希小于等于约 200 MB 的文件，更大的文件用部分哈希加 stat。
 
 ### 3.6 只能来自文档的部分：共享文件系统、集群、时钟【文档】
@@ -362,8 +413,9 @@ sample = """samtools 1.17\nUsing htslib 1.17\n"""   # 文档中的输出样例�
   - 能从路径得到元数据的，结果和元数据一致：Rscript 4.6.2、python3.12 3.12.15（Cellar 是 3.12.15_1）、java 21.0.12.1、go 1.27.4、uv 0.13.7、node 26.14.0、openssl 4.1.1。
   - mamba/micromamba：被正确判为失败（exit -6），没有从报错里误取版本。
   - 每次探测的耗时（热，不含 Seatbelt）：1.7 ms（awk）到 54 ms（node）；java 18 ms。
-- **regex-only，22 个**：本机没装，正则只和文档中的样例对过，全部解析出了预期的版本和组件（例如 gatk 同时得到 HTSJDK 4.1.0 和 Picard 3.1.1）。
-  - bwa、samtools、bcftools、htslib（tabix/bgzip）、bedtools、STAR、minimap2、fastqc、gatk、snakemake、nextflow、salmon、hisat2、bowtie2、fastp、multiqc、seqkit、cutadapt、blast、conda、pixi、singularity/apptainer。
+- **measured-linux，1 个**：minimap2，在远端 CentOS 8 主机上的真实输出 `2.24-r1122` 通过【实测-远端】。同一次测量也在 Linux 上复核了 r（4.2.0）、python（3.6.8）、java（1.8.0_302 → 8.0.302）三个 measured-macos 条目，但没有核对输出流。
+- **regex-only，21 个**：本机没装，正则只和文档中的样例对过，全部解析出了预期的版本和组件（例如 gatk 同时得到 HTSJDK 4.1.0 和 Picard 3.1.1）。
+  - bwa、samtools、bcftools、htslib（tabix/bgzip）、bedtools、STAR、fastqc、gatk、snakemake、nextflow、salmon、hisat2、bowtie2、fastp、multiqc、seqkit、cutadapt、blast、conda、pixi、singularity/apptainer。
   - **注意**：样例输出是按上游文档和源码整理的，没有在本机捕获，实际格式可能随版本变化（例如 Rscript 旧版本输出到 stderr，STAR 2.5 的格式是 `STAR_2.5.x`）。
 - **untested，3 个**：bwa-mem2、picard、trimmomatic。只有文档依据，参数形式或退出码不确定。picard 应该优先读 jar manifest。
 
@@ -447,25 +499,24 @@ step_tools(step_id, tool_id, tool_version_id NULL,
 - Linux 上只用 `LD_PRELOAD` 时，静态链接和 Go 程序 exec 的子进程（basis 退化为 inferred）。
 - 本地 Windows 上下文：本原型完全没有覆盖。
 
-## 9. 开放风险，以及需要批准的远端测量
+## 9. 开放风险，以及还缺的测量
 
-1. **没有任何 Linux、远端或集群的实测数字。** 本机没有容器运行时，所以替身主机这一项为零。所有 NFS、Lustre、GPFS、CVMFS、时钟、fork 成本的结论都来自文档。
-2. **远端 shell 的可移植性**只在 macOS 的 bash（以 sh 模式运行）上验证过。待验证：dash、busybox；`stat -c '%.9Y'` 要求较新的 coreutils，旧版本会退回到秒精度；`readlink -f` 是否可用；`mktemp -d`；`set -m` 能不能为后台任务建立进程组。
+1. **只有一台 Linux 远端主机的实测数据，而且它不是集群**（第 2.2b 节）。工具不在共享文件系统上，没有模块系统，生信工具只有 minimap2。所以“共享文件系统上工具的 mtime 和 size 是否会过期”这个核心开放问题，**仍然没有实测**。NFS 属性缓存、Lustre、GPFS、CVMFS、时钟偏差和节点间差异的结论仍然来自文档。RTT 也没有直接测，只有复用通道 21 ms 这个上界。
+2. **远端 shell 的可移植性**：在 CentOS 8 上，GNU `stat -c '%.9Y'` 返回了纳秒精度，`readlink -f` 可用，`timeout -s KILL` 可用【实测-远端】。但 `resolver.py` 里的完整 sh 库（FIFO、`set -m`、融合闸门）**只在 macOS 的 bash（以 sh 模式运行）上跑过**，在远端没有运行。待验证：dash、busybox；`stat -c '%.9Y'` 要求较新的 coreutils，旧版本会退回到秒精度；`readlink -f` 是否可用；`mktemp -d`；`set -m` 能不能为后台任务建立进程组。
 3. **共享主连接是串行的**：慢探测会阻塞同一上下文的其他 RPC。闸门的预算必须远小于 RPC 超时，否则超时会导致主连接被重建。
 4. **setup 前缀**（`module load`、`conda activate`）要在解析之前执行，`module load` 本身可能要 0.2–2 s【文档】，也可能有副作用。可以按 `LOADEDMODULES` 和 `MODULEPATH` 的指纹缓存结果。
 5. **融合闸门会改变 Run 的启动路径**：nohup、sbatch 的包装都要改，而 `sbatch` 情况下闸门必须在计算节点上执行。
 6. **ctime 引起的多余未命中**：共享的 conda 包缓存每链接一个新环境，同一 inode 的 ctime 就会变，于是要复核哈希。大二进制在 NFS 上做哈希可能要数秒。
-7. **规则表需要维护**：输出格式会随版本变化，22 个 regex-only 条目的样例都需要在真实安装上补测。
+7. **规则表需要维护**：输出格式会随版本变化，21 个 regex-only 条目的样例都需要在真实安装上补测；输出流（stdout 还是 stderr）在远端也还没有核对。
 8. **探测仍然是在远端执行不可信代码**：Linux 上没有无特权的禁网手段（用户命名空间被禁用时），一个名不副实的工具在规则之内仍然可能做任何事。
 9. exec 观测依赖已标为 DEPRECATED 的 `sandbox-exec` 和 `log stream`，与原型 B 的风险相同。
 
-**建议补测，需要批准后才运行**：在一台已经配置为 Wisp 执行上下文的 Linux SSH 主机上（最好是带 NFS home 的集群登录节点）运行 `remote/`。
+**已经做过的远端测量**：`remote/remote_bench.sh` 和 `remote/client_rtt.sh` 已在用户批准的一台主机上运行，结果见第 2.2b 节和 `results/remote_linux.json`。
 
-- `ssh <host> sh -s < remote/remote_bench.sh`：
-  - 对约 20 个常见工具名做 `command -v`、`readlink -f`、`stat`、`stat -f -c %T`；
-  - 读取 `/proc/mounts` 中 nfs、lustre、gpfs、cvmfs 的挂载选项；
-  - 测量 200 次 `/bin/true` 的 fork 成本；
-  - 用规则表参数探测已安装的工具，stdin 关闭，`timeout -s KILL 5`，cwd 是临时目录；
-  - 对最大的那个二进制跑一次 `sha256sum`。
-  - 只读，唯一的写入是一个 `mktemp -d` 目录，结束时删除。
-- 本地运行 `sh remote/client_rtt.sh <alias>`：测 5 次新建连接和 20 次复用 ControlMaster 的耗时（ControlPath 放在临时目录里）。
+**仍然值得补测的**，每一项都需要另行批准：
+
+- 一台**集群登录节点**，工具装在 NFS、Lustre 或 GPFS 上，并且有模块系统。用同一套脚本，再加两项：
+  - 在另一个节点上替换文件后，立刻在本节点上 `stat`，看属性能过期多久；
+  - 在计算节点上做一次解析，看同一路径在不同节点上是否对应不同的文件。
+- 在远端运行 `resolver.py` 的融合闸门，验证 dash 下的可移植性和远端执行时间。
+- 在**登录 shell**（`sh -lc`）里重复解析，看 conda 和模块初始化后能多找到哪些工具。
