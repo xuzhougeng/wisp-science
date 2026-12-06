@@ -1,0 +1,483 @@
+{
+ "views": {
+  "whole session (52 cells)": {
+   "cells": 52,
+   "tokens": [
+    "pandas.read_csv",
+    "?.head",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.head",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "?.to_array",
+    "?.mean",
+    "numpy.linalg.svd",
+    "?.sum",
+    "matplotlib.pyplot.figure",
+    "matplotlib.pyplot.scatter",
+    "matplotlib.pyplot.savefig",
+    "numpy.apply_along_axis",
+    "numpy.linalg.svd",
+    "?.sum",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum",
+    "numpy.abs",
+    "?.sum",
+    "?.report",
+    "?.sort_values",
+    "?.head",
+    "?.copy",
+    "matplotlib.pyplot.figure",
+    "numpy.log10",
+    "matplotlib.pyplot.scatter",
+    "numpy.log10",
+    "matplotlib.pyplot.axhline",
+    "matplotlib.pyplot.title",
+    "matplotlib.pyplot.savefig",
+    "?.to_csv",
+    "?.report"
+   ],
+   "best_wJ": [
+    0.1402699048456707,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.5215819219326104,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": [
+    "bulk_de_pandas_py"
+   ]
+  },
+  "whole session, failed cells dropped": {
+   "cells": 50,
+   "tokens": [
+    "pandas.read_csv",
+    "?.head",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.head",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "?.to_array",
+    "?.mean",
+    "numpy.linalg.svd",
+    "?.sum",
+    "matplotlib.pyplot.figure",
+    "matplotlib.pyplot.scatter",
+    "matplotlib.pyplot.savefig",
+    "numpy.apply_along_axis",
+    "numpy.linalg.svd",
+    "?.sum",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum",
+    "numpy.abs",
+    "?.sum",
+    "?.report",
+    "?.sort_values",
+    "?.head",
+    "?.copy",
+    "matplotlib.pyplot.figure",
+    "numpy.log10",
+    "matplotlib.pyplot.scatter",
+    "numpy.log10",
+    "matplotlib.pyplot.axhline",
+    "matplotlib.pyplot.title",
+    "matplotlib.pyplot.savefig",
+    "?.to_csv",
+    "?.report"
+   ],
+   "best_wJ": [
+    0.1402699048456707,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.5215819219326104,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": [
+    "bulk_de_pandas_py"
+   ]
+  },
+  "T1_key_number observed slice (M3 lite)": {
+   "cells": 25,
+   "tokens": [
+    "pandas.read_csv",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum"
+   ],
+   "best_wJ": [
+    0.10789148453145657,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.24538579640727276,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": []
+  },
+  "T1_key_number LOO-necessary": {
+   "cells": 22,
+   "tokens": [
+    "pandas.read_csv",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum"
+   ],
+   "best_wJ": [
+    0.110173799644459,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.24538579640727276,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": []
+  },
+  "T1_key_number session up to target": {
+   "cells": 38,
+   "tokens": [
+    "pandas.read_csv",
+    "?.head",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.head",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "?.to_array",
+    "?.mean",
+    "numpy.linalg.svd",
+    "?.sum",
+    "matplotlib.pyplot.figure",
+    "matplotlib.pyplot.scatter",
+    "matplotlib.pyplot.savefig",
+    "numpy.apply_along_axis",
+    "numpy.linalg.svd",
+    "?.sum",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum",
+    "numpy.abs",
+    "?.sum"
+   ],
+   "best_wJ": [
+    0.10507553989475701,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.32741756535982375,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": []
+  },
+  "T2_volcano_svg observed slice (M3 lite)": {
+   "cells": 29,
+   "tokens": [
+    "pandas.read_csv",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum",
+    "matplotlib.pyplot.figure",
+    "numpy.log10",
+    "matplotlib.pyplot.scatter",
+    "numpy.log10",
+    "matplotlib.pyplot.axhline",
+    "matplotlib.pyplot.title",
+    "matplotlib.pyplot.savefig"
+   ],
+   "best_wJ": [
+    0.20051100160250696,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.4971607104620781,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": [
+    "bulk_de_pandas_py"
+   ]
+  },
+  "T2_volcano_svg LOO-necessary": {
+   "cells": 26,
+   "tokens": [
+    "pandas.read_csv",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum",
+    "matplotlib.pyplot.figure",
+    "numpy.log10",
+    "matplotlib.pyplot.scatter",
+    "numpy.log10",
+    "matplotlib.pyplot.axhline",
+    "matplotlib.pyplot.title",
+    "matplotlib.pyplot.savefig"
+   ],
+   "best_wJ": [
+    0.20439492855304175,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.4971607104620781,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": [
+    "bulk_de_pandas_py"
+   ]
+  },
+  "T2_volcano_svg session up to target": {
+   "cells": 48,
+   "tokens": [
+    "pandas.read_csv",
+    "?.head",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.head",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "?.to_array",
+    "?.mean",
+    "numpy.linalg.svd",
+    "?.sum",
+    "matplotlib.pyplot.figure",
+    "matplotlib.pyplot.scatter",
+    "matplotlib.pyplot.savefig",
+    "numpy.apply_along_axis",
+    "numpy.linalg.svd",
+    "?.sum",
+    "numpy.random.seed",
+    "numpy.random.permutation",
+    "?.row_mean",
+    "?.append",
+    "numpy.array",
+    "numpy.abs",
+    "?.mean",
+    "numpy.abs",
+    "?.sum",
+    "numpy.abs",
+    "?.sum",
+    "?.report",
+    "?.sort_values",
+    "?.head",
+    "?.copy",
+    "matplotlib.pyplot.figure",
+    "numpy.log10",
+    "matplotlib.pyplot.scatter",
+    "numpy.log10",
+    "matplotlib.pyplot.axhline",
+    "matplotlib.pyplot.title",
+    "matplotlib.pyplot.savefig"
+   ],
+   "best_wJ": [
+    0.13749407091895602,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.4971607104620781,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": [
+    "bulk_de_pandas_py"
+   ]
+  },
+  "T3_pca_svg observed slice (M3 lite)": {
+   "cells": 18,
+   "tokens": [
+    "pandas.read_csv",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "?.to_array",
+    "?.mean",
+    "numpy.linalg.svd",
+    "matplotlib.pyplot.figure",
+    "matplotlib.pyplot.scatter",
+    "matplotlib.pyplot.savefig"
+   ],
+   "best_wJ": [
+    0.060821474611011395,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.1723311747641562,
+    "plot_heatmap_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": []
+  },
+  "T3_pca_svg LOO-necessary": {
+   "cells": 13,
+   "tokens": [
+    "pandas.read_csv",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.log2p",
+    "?.to_array",
+    "?.mean",
+    "numpy.linalg.svd",
+    "matplotlib.pyplot.figure",
+    "matplotlib.pyplot.scatter",
+    "matplotlib.pyplot.savefig"
+   ],
+   "best_wJ": [
+    0.07431231249235301,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.16258644375852666,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": []
+  },
+  "T3_pca_svg session up to target": {
+   "cells": 25,
+   "tokens": [
+    "pandas.read_csv",
+    "?.head",
+    "?.dropna",
+    "?.startswith",
+    "?.row_sum",
+    "?.col_sums",
+    "?.copy",
+    "?.head",
+    "?.log2p",
+    "?.setdefault",
+    "?.append",
+    "?.row_mean",
+    "?.to_array",
+    "?.mean",
+    "numpy.linalg.svd",
+    "?.sum",
+    "matplotlib.pyplot.figure",
+    "matplotlib.pyplot.scatter",
+    "matplotlib.pyplot.savefig"
+   ],
+   "best_wJ": [
+    0.06791585759058495,
+    "bulk_de_pandas_py"
+   ],
+   "best_wC": [
+    0.2025821223290845,
+    "bulk_de_pandas_py"
+   ],
+   "fam_wJ": [],
+   "fam_wC": []
+  }
+ }
+}

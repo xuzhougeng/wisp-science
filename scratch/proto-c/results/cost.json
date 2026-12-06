@@ -1,0 +1,57 @@
+{
+ "tokenize": {
+  "py": {
+   "n": 734,
+   "median_us": 21.144747734069824,
+   "p90_us": 59.87565964460373,
+   "max_us": 159.8326489329338
+  },
+  "shell": {
+   "n": 855,
+   "median_us": 16.165897250175476,
+   "p90_us": 29.709190130233765,
+   "max_us": 291.166827082634
+  }
+ },
+ "r_parse": {
+  "n": 900,
+  "median_us": 150.0,
+  "p90_us": 150.0,
+  "max_us": 600.0,
+  "rscript_startup_ms": 75.72370767593384
+ },
+ "fingerprint": {
+  "us_per_recipe": 11.91387502476573,
+  "median_ngrams": 30.0,
+  "bytes_per_recipe_u64": 240.0
+ },
+ "lookup": {
+  "100": {
+   "brute_ms": 0.06752999499440193,
+   "inverted_ms": 0.015184152871370316,
+   "median_candidates": 98.0,
+   "distinct_ngrams": 1757,
+   "postings": 2900,
+   "index_bytes_est": 46740,
+   "fingerprint_bytes": 23200
+  },
+  "1000": {
+   "brute_ms": 0.6514566577970982,
+   "inverted_ms": 0.1059424877166748,
+   "median_candidates": 983.5,
+   "distinct_ngrams": 12967,
+   "postings": 30799,
+   "index_bytes_est": 382536,
+   "fingerprint_bytes": 246392
+  },
+  "10000": {
+   "brute_ms": 6.307198330760002,
+   "inverted_ms": 1.0477908328175545,
+   "median_candidates": 9779.5,
+   "distinct_ngrams": 76083,
+   "postings": 301712,
+   "index_bytes_est": 2728508,
+   "fingerprint_bytes": 2413696
+  }
+ }
+}
