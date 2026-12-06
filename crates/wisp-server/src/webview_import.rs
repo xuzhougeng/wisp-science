@@ -1,13 +1,15 @@
-//! Bringing the WebView desktop's projects to this host. The WebView's
-//! database is never written: its projects are listed through a read-only
-//! connection, and to bring one over that connection first copies the whole
-//! database, as one consistent file, into this host's data folder, from
-//! which everything is then read. A project the WebView keeps in its own
-//! database is copied from it and goes on using its folder where it is; a
-//! project that keeps its database in its folder is opened where it is, as
-//! a folder package is, so both desktops then share it. The WebView's
-//! settings that mean the same here come too, by group, never over one
-//! made here, and so do those of each project copied and its
+//! Bringing the WebView desktop's (Wisp 1.x) projects to this host. Nothing
+//! of the 1.x installation is written to or opened: its database, and the
+//! favorites library beside it, are first copied, with their write-ahead
+//! logs, into this host's data folder, from which everything is then read,
+//! so not even a `-wal` or `-shm` file appears beside the originals. Every
+//! project is copied into a new folder the user chose, which must not be
+//! its 1.x folder, inside it or around it (see [`crate::webview_copy`]); a
+//! project the WebView keeps in its own database brings its records from
+//! the copy, one that keeps its database in its folder brings that database
+//! with the folder. The 1.x installation can go on opening all of it. The
+//! WebView's settings that mean the same here come too, by group, never
+//! over one made here, and so do those of each project copied and its
 //! conversations. Its saved models come with their keys, which go from
 //! the keychain to the keychain under this desktop's names.
 //!
@@ -26,12 +28,16 @@ use std::sync::atomic::Ordering;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
 use crate::desktop::SecretStore;
 use crate::mcp::{McpServer, McpTransport};
 use crate::media_generation::MediaImport;
 use crate::quick_actions::QuickAction;
+use crate::webview_copy::{
+    copy_project, Candidate, CopyHooks, CopyRun, CopyStop, Placed, WebViewChoice, WebViewPlan,
+    WebViewRefusal,
+};
 use crate::workflows::{AgentSettings, Workflow, WorkflowApproval, WorkflowTask};
 use crate::Server;
 use wisp_dto::media_generation::{
@@ -40,9 +46,13 @@ use wisp_dto::media_generation::{
 use wisp_dto::{DecisionModelSettings, DecisionPreset, DECISION_PRESETS};
 use wisp_store::LibraryRecord;
 
-/// The folder in this host's data folder the copy is made in; emptied
-/// before and after every import.
+/// The folder in this host's data folder the copies of the WebView's
+/// databases are made in, one folder for each listing or import, removed
+/// when it is done.
 const SCRATCH: &str = "webview-import";
+/// The setting that says the first-launch offer to bring 1.x data over was
+/// made, so it is not made again.
+const IMPORT_OFFERED: &str = "desktop.webview_import_offered";
 
 /// The WebView's saved models, kept as one JSON list.
 const MODELS: &str = "model_profiles";
@@ -365,6 +375,10 @@ pub struct WebViewOutcome {
     /// The groups of [`LIST_GROUPS`] chosen, each with what came and
     /// what stayed.
     pub groups: Vec<WebViewGroup>,
+    /// The import was cancelled: the project being copied was removed,
+    /// the ones after it were not started, and no settings, models or
+    /// lists came.
+    pub cancelled: bool,
 }
 
 /// A project of the WebView desktop.
@@ -393,18 +407,139 @@ pub struct WebViewImport {
     pub name: String,
     /// Why it was not brought over; `None` when it was.
     pub error: Option<String>,
+    /// The reason, when the destination or the copy was refused.
+    pub refused: Option<WebViewRefusal>,
+    /// The new folder it was copied to, when it was.
+    pub destination: Option<PathBuf>,
+    /// Paths of its folder that could not be copied: special files, and
+    /// links the system would not make.
+    pub skipped: Vec<String>,
 }
 
-/// A connection that only reads the WebView's database.
-async fn read_only(database: &Path) -> Result<SqlitePool> {
-    ensure!(
-        database.is_file(),
-        "No WebView database at {}",
-        database.display()
-    );
+impl WebViewImport {
+    fn failed(project: &WebViewProject, refused: WebViewRefusal) -> Self {
+        Self {
+            refused: Some(refused.clone()),
+            ..Self::error(project, refused.message())
+        }
+    }
+
+    fn error(project: &WebViewProject, error: String) -> Self {
+        Self {
+            id: project.id.clone(),
+            name: project.name.clone(),
+            error: Some(error),
+            refused: None,
+            destination: None,
+            skipped: Vec::new(),
+        }
+    }
+}
+
+/// A copy of the WebView's database, and of the favorites library beside
+/// it, in this host's data folder, made without opening either (see
+/// [`crate::webview_copy::snapshot_sqlite`]); everything is read from here.
+/// Removed when dropped, after its connections are closed.
+struct WebViewSnapshot {
+    dir: PathBuf,
+}
+
+impl WebViewSnapshot {
+    async fn take(data: &Path, database: &Path) -> Result<Self> {
+        ensure!(
+            database.is_file(),
+            "No WebView database at {}",
+            database.display()
+        );
+        let scratch = data.join(SCRATCH);
+        sweep_stale(&scratch);
+        let dir = scratch.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir)?;
+        let snapshot = Self { dir };
+        let (source, target) = (database.to_path_buf(), snapshot.database());
+        let library = (database.with_file_name(LIBRARY), snapshot.library());
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            crate::webview_copy::snapshot_sqlite(&source, &target)
+                .context("Cannot copy the WebView's database")?;
+            // Favorites that cannot be copied are not offered.
+            if library.0.is_file()
+                && crate::webview_copy::snapshot_sqlite(&library.0, &library.1).is_err()
+            {
+                let _ = std::fs::remove_file(&library.1);
+            }
+            Ok(())
+        })
+        .await??;
+        // The copies become single files, out of WAL, while nothing else has
+        // them open: the store reads a snapshot only in rollback mode.
+        single_file(&snapshot.database())
+            .await
+            .context("Cannot read the copy of the WebView's database")?;
+        if snapshot.library().is_file() && single_file(&snapshot.library()).await.is_err() {
+            let _ = std::fs::remove_file(snapshot.library());
+        }
+        Ok(snapshot)
+    }
+
+    fn database(&self) -> PathBuf {
+        self.dir.join("wisp.sqlite")
+    }
+
+    fn library(&self) -> PathBuf {
+        self.dir.join(LIBRARY)
+    }
+}
+
+impl Drop for WebViewSnapshot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        if let Some(scratch) = self.dir.parent() {
+            let _ = std::fs::remove_dir(scratch);
+        }
+    }
+}
+
+/// Removes copies an earlier listing or import left behind, when it was
+/// cut off, an hour after they were made; a copy in use is never that old.
+fn sweep_stale(scratch: &Path) {
+    let Ok(entries) = std::fs::read_dir(scratch) else {
+        return;
+    };
+    let hour = std::time::Duration::from_secs(3600);
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|made| made.elapsed().ok())
+            .is_some_and(|age| age > hour);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Folds a copied database's write-ahead log into it and leaves it in
+/// rollback-journal mode, as one file.
+async fn single_file(database: &Path) -> Result<()> {
     let options = SqliteConnectOptions::new()
         .filename(database)
-        .read_only(true)
+        .journal_mode(SqliteJournalMode::Delete);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    pool.close().await;
+    Ok(())
+}
+
+/// A connection to a copy of the WebView's database, which this host owns,
+/// kept out of WAL.
+async fn open_copy(database: &Path) -> Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(database)
+        .journal_mode(SqliteJournalMode::Delete)
         .busy_timeout(std::time::Duration::from_secs(5));
     SqlitePoolOptions::new()
         .max_connections(1)
@@ -721,41 +856,35 @@ async fn project_settings(pool: &SqlitePool, project: &str) -> Result<Vec<(Strin
     .await?)
 }
 
-/// Brings one project over from the copy of the WebView's database.
-async fn bring(
+/// Registers a project whose folder was copied to `destination` from the
+/// copy of the WebView's database: one that keeps its own database brings
+/// it in its folder; one kept in the WebView's database brings its records,
+/// and its settings and its conversations' unless set here.
+async fn register(
     store: &wisp_store::Store,
     copy: &wisp_store::Store,
     rows: &SqlitePool,
     data: &Path,
     scratch: &Path,
     project: &WebViewProject,
+    destination: &Path,
 ) -> Result<()> {
-    ensure!(
-        store.get_project(&project.id).await?.is_none(),
-        "It is already here"
-    );
-    let folder = PathBuf::from(&project.folder);
-    ensure!(
-        !project.folder.is_empty() && folder.is_dir(),
-        "Its folder is not on this computer: {}",
-        project.folder
-    );
-    let folder = dunce::canonicalize(&folder)?;
-    ensure!(
-        !folder.starts_with(data),
-        "Keep project files separate from the host data directory"
-    );
     if project.own_database {
-        crate::project_archive::import_project_folder(store, data, &folder, None)
+        let id = crate::project_archive::import_project_folder(store, data, destination, None)
             .await
             .map_err(anyhow::Error::msg)?;
+        ensure!(
+            id == project.id,
+            "Its folder holds another project's database"
+        );
     } else {
         let records = scratch.join(format!("project-{}.sqlite", uuid::Uuid::new_v4()));
         copy.export_project_database(&project.id, &records).await?;
-        store
-            .import_project_database(&records, &project.id, &folder)
-            .await?;
+        let imported = store
+            .import_project_database(&records, &project.id, destination)
+            .await;
         let _ = std::fs::remove_file(&records);
+        imported?;
         // A copy leaves its settings behind; they come here unless set.
         for (key, value) in project_settings(rows, &project.id).await? {
             if store.get_setting(&key).await?.is_none() {
@@ -2117,12 +2246,13 @@ impl Server {
 
 impl Server {
     /// The WebView desktop's projects and settings in its database at
-    /// `database`, read without changing it: each project marked when it
-    /// is already here, the groups of settings this desktop has not made,
-    /// and its lists this desktop has none of, from its database and the
-    /// favorites library beside it.
+    /// `database`, read from a copy of it so nothing is written beside it:
+    /// each project marked when it is already here, the groups of settings
+    /// this desktop has not made, and its lists this desktop has none of,
+    /// from its database and the favorites library beside it.
     pub async fn webview_data(&self, database: &Path) -> Result<WebViewData> {
-        let pool = read_only(database).await?;
+        let snapshot = WebViewSnapshot::take(&self.0.config.data, database).await?;
+        let pool = open_copy(&snapshot.database()).await?;
         let read = async {
             anyhow::Ok((
                 projects(&pool).await?,
@@ -2167,13 +2297,9 @@ impl Server {
             .collect();
         let settings = offered(&self.0.store, &values).await?;
         let groups = self
-            .webview_lists(
-                &values,
-                &settings,
-                &available_profiles,
-                &database.with_file_name(LIBRARY),
-            )
+            .webview_lists(&values, &settings, &available_profiles, &snapshot.library())
             .await?;
+        drop(snapshot);
         Ok(WebViewData {
             projects,
             models,
@@ -2182,23 +2308,99 @@ impl Server {
         })
     }
 
-    /// Brings the WebView desktop's projects `ids`, groups `settings` (of
-    /// [`SETTING_GROUPS`] and of [`LIST_GROUPS`]) and saved models
-    /// `models` over from its database at `database`, which is not
-    /// changed, nor is the favorites library beside it: a project kept in
-    /// the WebView's database is copied, with its settings, and goes on
-    /// using its folder where it is, and one that keeps its database in
-    /// its folder is opened there; a group comes only while none of it is
-    /// here; a model comes with its key unless one with its id is here.
-    /// The reply says how each project went, one that fails not stopping
-    /// the rest, which groups and models came, and of each list what came
-    /// and what stayed.
+    /// What copying the WebView projects `choices` to their new folders
+    /// would do: for each, whether its destination is refused and why, and
+    /// the files and bytes to copy; for each volume the copies go to, what
+    /// they need and what is free. `found` is the WebView's projects as
+    /// [`Self::webview_data`] listed them, from its database at `database`.
+    /// Nothing is written.
+    pub async fn plan_webview_import(
+        &self,
+        database: &Path,
+        found: &[WebViewProject],
+        choices: &[WebViewChoice],
+    ) -> Result<WebViewPlan> {
+        self.plan_webview_import_with(database, found, choices, &CopyHooks::default())
+            .await
+    }
+
+    pub(crate) async fn plan_webview_import_with(
+        &self,
+        database: &Path,
+        found: &[WebViewProject],
+        choices: &[WebViewChoice],
+        hooks: &CopyHooks,
+    ) -> Result<WebViewPlan> {
+        let (candidates, guards, registered) =
+            candidates(&self.0.store, database, found, choices).await?;
+        let data = self.0.config.data.clone();
+        let probe = hooks.probe.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            crate::webview_copy::plan(candidates, &guards, &data, &registered, probe.as_ref())
+        })
+        .await?)
+    }
+
+    /// Stops the WebView import under way after the file it is copying:
+    /// what it copied of the project at hand is removed.
+    pub fn cancel_webview_import(&self) {
+        self.0.webview_cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether to offer, once, to bring the WebView desktop's data over:
+    /// the offer was not made before and no project of the user's own is
+    /// here, only the built-in one.
+    pub async fn webview_import_offer(&self) -> Result<bool> {
+        if self.0.store.get_setting(IMPORT_OFFERED).await?.is_some() {
+            return Ok(false);
+        }
+        Ok(!self
+            .0
+            .store
+            .list_projects()
+            .await?
+            .into_iter()
+            .any(|(id, ..)| {
+                id != crate::PROJECT && !id.starts_with("assistant:") && !id.starts_with("scratch:")
+            }))
+    }
+
+    /// Remembers that the first-launch offer was made and put away, so it
+    /// is not made again; the home page and the palette still offer it.
+    pub async fn mark_webview_import_offered(&self) -> Result<()> {
+        self.0.store.set_setting(IMPORT_OFFERED, "1").await
+    }
+
+    /// Brings the WebView desktop's projects `choices` (each copied into the
+    /// new folder chosen for it), groups `settings` (of [`SETTING_GROUPS`]
+    /// and of [`LIST_GROUPS`]) and saved models `models` over from its
+    /// database at `database`. Nothing of the WebView is written: not its
+    /// database, nor the favorites library beside it, nor any project's
+    /// folder. A project is refused when its destination is (see
+    /// [`Self::plan_webview_import`]); one that fails or is cancelled while
+    /// being copied leaves nothing behind, and the ones finished before it
+    /// stay. A group comes only while none of it is here; a model comes
+    /// with its key unless one with its id is here. The reply says how each
+    /// project went, one that fails not stopping the rest, which groups and
+    /// models came, and of each list what came and what stayed.
     pub async fn import_webview(
         &self,
         database: &Path,
-        ids: &[String],
+        choices: &[WebViewChoice],
         settings: &[String],
         models: &[String],
+    ) -> Result<WebViewOutcome> {
+        self.import_webview_with(database, choices, settings, models, &CopyHooks::default())
+            .await
+    }
+
+    pub(crate) async fn import_webview_with(
+        &self,
+        database: &Path,
+        choices: &[WebViewChoice],
+        settings: &[String],
+        models: &[String],
+        hooks: &CopyHooks,
     ) -> Result<WebViewOutcome> {
         if !models.is_empty() {
             self.editable_models()?;
@@ -2209,18 +2411,32 @@ impl Server {
             !self.0.shutting_down.load(Ordering::Relaxed),
             "Host is shutting down"
         );
-        let (done, values, (profiles, active)) = if ids.is_empty() {
-            let pool = read_only(database).await?;
+        self.0.webview_cancel.store(false, Ordering::Relaxed);
+        let snapshot = WebViewSnapshot::take(&self.0.config.data, database).await?;
+        let (done, cancelled, values, (profiles, active)) = if choices.is_empty() {
+            let pool = open_copy(&snapshot.database()).await?;
             let lists = async {
                 anyhow::Ok((setting_values(&pool).await?, webview_profiles(&pool).await?))
             }
             .await;
             pool.close().await;
             let (values, profiles) = lists?;
-            (Vec::new(), values, profiles)
+            (Vec::new(), false, values, profiles)
         } else {
-            copy_webview_projects(&self.0.store, &self.0.config.data, database, ids).await?
+            self.0.archive.clear();
+            let copied = self
+                .copy_webview_projects(&snapshot, database, choices, hooks)
+                .await;
+            self.0.archive.clear();
+            copied?
         };
+        if cancelled {
+            return Ok(WebViewOutcome {
+                projects: done,
+                cancelled,
+                ..Default::default()
+            });
+        }
 
         let offered = offered(&self.0.store, &values).await?;
         let mut brought = Vec::new();
@@ -2287,99 +2503,258 @@ impl Server {
                 .await?
         };
         let groups = self
-            .bring_lists(&values, settings, &database.with_file_name(LIBRARY))
+            .bring_lists(&values, settings, &snapshot.library())
             .await?;
+        drop(snapshot);
         Ok(WebViewOutcome {
             projects: done,
             models,
             settings: brought,
             groups,
+            cancelled,
         })
+    }
+
+    /// Copies each chosen project from the WebView into its new folder and
+    /// registers it here, from the copy of its database in `snapshot`.
+    async fn copy_webview_projects(
+        &self,
+        snapshot: &WebViewSnapshot,
+        database: &Path,
+        choices: &[WebViewChoice],
+        hooks: &CopyHooks,
+    ) -> Result<(
+        Vec<WebViewImport>,
+        bool,
+        HashMap<String, String>,
+        (Vec<WebViewProfile>, String),
+    )> {
+        let store = &self.0.store;
+        let data = &self.0.config.data;
+        let copy = snapshot.database();
+        // The copy forgets where projects keep their own databases, so
+        // nothing read from it reaches into their folders.
+        let pool = open_copy(&copy).await?;
+        let listed = async {
+            let found = projects(&pool).await?;
+            if has_table(&pool, "project_locations").await? {
+                sqlx::query("DELETE FROM project_locations")
+                    .execute(&pool)
+                    .await?;
+            }
+            anyhow::Ok((
+                found,
+                setting_values(&pool).await?,
+                webview_profiles(&pool).await?,
+            ))
+        }
+        .await;
+        let (found, values, (profiles, active)) = match listed {
+            Ok(listed) => listed,
+            Err(error) => {
+                pool.close().await;
+                return Err(error);
+            }
+        };
+        let records = match wisp_store::Store::open_snapshot(&copy).await {
+            Ok(records) => records,
+            Err(error) => {
+                pool.close().await;
+                return Err(error.context("Cannot read the copy of the WebView's database"));
+            }
+        };
+
+        let done = async {
+            let (candidates, guards, registered) =
+                candidates(store, database, &found, choices).await?;
+            let (host_data, probe) = (data.clone(), hooks.probe.clone());
+            let plan = tokio::task::spawn_blocking(move || {
+                crate::webview_copy::plan(
+                    candidates,
+                    &guards,
+                    &host_data,
+                    &registered,
+                    probe.as_ref(),
+                )
+            })
+            .await?;
+            let accepted = plan.projects.iter().filter(|row| row.refused.is_none());
+            let mut run = CopyRun {
+                cancel: self.0.webview_cancel.clone(),
+                reporter: Some(self.0.archive.clone()),
+                before_file: hooks.before_file.clone(),
+                total_files: accepted.clone().map(|row| row.files).sum(),
+                total_bytes: accepted.map(|row| row.bytes).sum(),
+                files: 0,
+                bytes: 0,
+            };
+            let mut done = Vec::with_capacity(plan.projects.len());
+            let mut cancelled = false;
+            for (row, choice) in plan.projects.into_iter().zip(choices) {
+                let Some(project) = found.iter().find(|project| project.id == row.id) else {
+                    done.push(WebViewImport {
+                        id: choice.id.clone(),
+                        name: String::new(),
+                        error: Some(WebViewRefusal::NoSuchProject.message()),
+                        refused: Some(WebViewRefusal::NoSuchProject),
+                        destination: None,
+                        skipped: Vec::new(),
+                    });
+                    continue;
+                };
+                if let Some(refused) = row.refused {
+                    done.push(WebViewImport::failed(project, refused));
+                    continue;
+                }
+                if cancelled {
+                    done.push(WebViewImport::failed(project, WebViewRefusal::Cancelled));
+                    continue;
+                }
+                let Ok(source) = dunce::canonicalize(&row.source) else {
+                    done.push(WebViewImport::failed(
+                        project,
+                        WebViewRefusal::FolderMissing,
+                    ));
+                    continue;
+                };
+                let copied = {
+                    let (spelled, destination, label) = (
+                        row.source.clone(),
+                        row.destination.clone(),
+                        project.name.clone(),
+                    );
+                    let mut moved = run;
+                    let (moved, result) = tokio::task::spawn_blocking(move || {
+                        let placed = match Placed::make(&destination) {
+                            Ok(placed) => placed,
+                            Err(error) => return (moved, Err((CopyStop::Failed(error), None))),
+                        };
+                        let copied =
+                            copy_project(&source, &spelled, &destination, &label, &mut moved);
+                        match copied {
+                            Ok(skipped) => (moved, Ok((placed, skipped))),
+                            Err(stop) => (moved, Err((stop, Some(placed)))),
+                        }
+                    })
+                    .await?;
+                    run = moved;
+                    result
+                };
+                let (placed, skipped) = match copied {
+                    Ok(copied) => copied,
+                    Err((stop, placed)) => {
+                        if let Some(placed) = placed {
+                            tokio::task::spawn_blocking(move || placed.remove()).await?;
+                        }
+                        done.push(match stop {
+                            CopyStop::Cancelled => {
+                                cancelled = true;
+                                WebViewImport::failed(project, WebViewRefusal::Cancelled)
+                            }
+                            CopyStop::Failed(error) => {
+                                WebViewImport::error(project, format!("{error:#}"))
+                            }
+                        });
+                        continue;
+                    }
+                };
+                self.0.archive.report(
+                    "registering",
+                    run.files,
+                    Some(run.total_files),
+                    run.bytes,
+                    Some(run.total_bytes),
+                    None,
+                );
+                let destination =
+                    dunce::canonicalize(&placed.root).unwrap_or_else(|_| placed.root.clone());
+                let registered = register(
+                    store,
+                    &records,
+                    &pool,
+                    data,
+                    &snapshot.dir,
+                    project,
+                    &destination,
+                )
+                .await;
+                match registered {
+                    Ok(()) => done.push(WebViewImport {
+                        id: project.id.clone(),
+                        name: project.name.clone(),
+                        error: None,
+                        refused: None,
+                        destination: Some(destination),
+                        skipped,
+                    }),
+                    Err(error) => {
+                        // Nothing half-registered is left: the project goes,
+                        // then its copied folder.
+                        if store.get_project(&project.id).await?.is_some() {
+                            let _ = store.delete_project(&project.id).await;
+                        }
+                        tokio::task::spawn_blocking(move || placed.remove()).await?;
+                        done.push(WebViewImport::error(project, format!("{error:#}")));
+                    }
+                }
+            }
+            anyhow::Ok((done, cancelled))
+        }
+        .await;
+        pool.close().await;
+        records.close_snapshot().await;
+        let (done, cancelled) = done?;
+        Ok((done, cancelled, values, (profiles, active)))
     }
 }
 
-/// Project imports migrate a private snapshot. A settings-only import reads the
-/// source directly and never copies project conversations into staging.
-async fn copy_webview_projects(
+/// The projects of `choices` as [`crate::webview_copy::plan`] checks them,
+/// each refused already when it is not in `found`, is here, or its folder
+/// is gone; the folders no destination may touch (every WebView project's
+/// folder and the WebView's data folder); and the roots of projects here.
+async fn candidates(
     store: &wisp_store::Store,
-    data: &Path,
     database: &Path,
-    ids: &[String],
-) -> Result<(
-    Vec<WebViewImport>,
-    HashMap<String, String>,
-    (Vec<WebViewProfile>, String),
-)> {
-    let scratch = data.join(SCRATCH);
-    // What an earlier import could not remove goes first.
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch)?;
-    let copy = scratch.join("wisp.sqlite");
-    let pool = read_only(database).await?;
-    let copied = sqlx::query("VACUUM INTO ?")
-        .bind(copy.to_string_lossy().as_ref())
-        .execute(&pool)
-        .await;
-    pool.close().await;
-    copied.context("Cannot copy the WebView's database")?;
-
-    // The copy forgets where projects keep their own databases, so
-    // nothing read from it reaches into their folders.
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(SqliteConnectOptions::new().filename(&copy))
-        .await?;
-    let listed = async {
-        let found = projects(&pool).await?;
-        if has_table(&pool, "project_locations").await? {
-            sqlx::query("DELETE FROM project_locations")
-                .execute(&pool)
-                .await?;
-        }
-        anyhow::Ok((
-            found,
-            setting_values(&pool).await?,
-            webview_profiles(&pool).await?,
-        ))
-    }
-    .await;
-    let (found, values, (profiles, active)) = match listed {
-        Ok(listed) => listed,
-        Err(error) => {
-            pool.close().await;
-            return Err(error);
-        }
-    };
-    let records = match wisp_store::Store::open_snapshot(&copy).await {
-        Ok(records) => records,
-        Err(error) => {
-            pool.close().await;
-            return Err(error.context("Cannot read the copy of the WebView's database"));
-        }
-    };
-
-    let mut done = Vec::with_capacity(ids.len());
-    for id in ids {
-        let Some(project) = found.iter().find(|project| &project.id == id) else {
-            done.push(WebViewImport {
-                id: id.clone(),
-                name: String::new(),
-                error: Some("The WebView has no such project".into()),
-            });
-            continue;
+    found: &[WebViewProject],
+    choices: &[WebViewChoice],
+) -> Result<(Vec<Candidate>, Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut candidates = Vec::with_capacity(choices.len());
+    for choice in choices {
+        let project = found.iter().find(|project| project.id == choice.id);
+        let refused = match project {
+            None => Some(WebViewRefusal::NoSuchProject),
+            Some(_) if store.get_project(&choice.id).await?.is_some() => {
+                Some(WebViewRefusal::AlreadyHere)
+            }
+            Some(project) if project.folder.is_empty() || !Path::new(&project.folder).is_dir() => {
+                Some(WebViewRefusal::FolderMissing)
+            }
+            Some(_) => None,
         };
-        let result = bring(store, &records, &pool, data, &scratch, project).await;
-        done.push(WebViewImport {
-            id: project.id.clone(),
-            name: project.name.clone(),
-            error: result.err().map(|error| format!("{error:#}")),
+        candidates.push(Candidate {
+            id: choice.id.clone(),
+            source: project
+                .map(|p| PathBuf::from(&p.folder))
+                .unwrap_or_default(),
+            destination: choice.destination.clone(),
+            refused,
         });
     }
-    pool.close().await;
-    records.close_snapshot().await;
-    let _ = std::fs::remove_dir_all(&scratch);
-
-    Ok((done, values, (profiles, active)))
+    let mut guards: Vec<PathBuf> = found
+        .iter()
+        .filter(|project| !project.folder.is_empty())
+        .map(|project| PathBuf::from(&project.folder))
+        .collect();
+    if let Some(folder) = database.parent() {
+        guards.push(folder.to_path_buf());
+    }
+    let registered = store
+        .list_projects()
+        .await?
+        .into_iter()
+        .map(|(_, _, root, ..)| PathBuf::from(root))
+        .collect();
+    Ok((candidates, guards, registered))
 }
 
 #[cfg(test)]

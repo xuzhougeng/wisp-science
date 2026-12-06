@@ -1,13 +1,17 @@
-//! Bringing the WebView desktop's projects and settings into this one:
-//! where its database is, which of its projects can come, what each group
-//! of its settings and each of its lists is called, what of a list would
-//! stay behind and why, and what to say about how it went.
-use std::collections::BTreeSet;
+//! Bringing the WebView desktop's (Wisp 1.x) projects and settings into
+//! this one: where its database is, which of its projects can come, the new
+//! folder each is copied to (1.x's own folders are never written), why a
+//! folder is refused, what the copy costs on each disk, what each group of
+//! its settings and each of its lists is called, what of a list would stay
+//! behind and why, and what to say about how it went. Also whether to offer
+//! all this by itself on the first launch.
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::i18n::{fill, tr};
 use wisp_server::desktop::{
-    WebViewGroup, WebViewHold, WebViewModel, WebViewOutcome, WebViewProject,
+    WebViewChoice, WebViewGroup, WebViewHold, WebViewModel, WebViewOutcome, WebViewPlan,
+    WebViewProject, WebViewRefusal, WebViewVolume,
 };
 
 /// Where the WebView desktop keeps its database under `data`, the
@@ -54,13 +58,178 @@ pub fn chosen(found: &[WebViewProject], picks: &BTreeSet<String>) -> Vec<String>
 }
 
 /// The line under a project's name: its conversations, or that it keeps
-/// its own database and so is opened where it is.
+/// its own database, which is copied with its folder.
 pub fn detail(project: &WebViewProject) -> String {
     match project.conversations {
-        _ if project.own_database => tr("Keeps its own database: opened where it is").into(),
+        _ if project.own_database => tr("Keeps its own database: copied with its folder").into(),
         Some(count) => crate::organise::conversations(count),
         None => String::new(),
     }
+}
+
+/// The folder name a project is copied to under the chosen parent: its
+/// name as a new project's folder is named, never one Windows reserves,
+/// and its id when its name leaves nothing.
+pub fn folder_name(project: &WebViewProject) -> String {
+    let mut name = wisp_server::desktop::project_folder_name(&project.name);
+    if name.is_empty() {
+        name = wisp_server::desktop::project_folder_name(&project.id);
+    }
+    if name.is_empty() {
+        name = "project".into();
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        name.push_str(" project");
+    }
+    name
+}
+
+/// Where each chosen project goes, in the order listed: the folder chosen
+/// for it, else a folder named after it under `parent`, numbered when a
+/// folder by that name is there (`exists`) or another project of the
+/// import takes it.
+pub fn destinations(
+    parent: &Path,
+    found: &[WebViewProject],
+    picks: &BTreeSet<String>,
+    overrides: &BTreeMap<String, PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<WebViewChoice> {
+    let mut taken: BTreeSet<String> = overrides
+        .values()
+        .map(|path| path.to_string_lossy().to_lowercase())
+        .collect();
+    chosen(found, picks)
+        .into_iter()
+        .filter_map(|id| found.iter().find(|project| project.id == id))
+        .map(|project| {
+            let destination = overrides.get(&project.id).cloned().unwrap_or_else(|| {
+                let name = folder_name(project);
+                let mut number = 1;
+                loop {
+                    let candidate = if number == 1 {
+                        parent.join(&name)
+                    } else {
+                        parent.join(format!("{name} {number}"))
+                    };
+                    let key = candidate.to_string_lossy().to_lowercase();
+                    if !exists(&candidate) && !taken.contains(&key) {
+                        taken.insert(key);
+                        break candidate;
+                    }
+                    number += 1;
+                }
+            });
+            WebViewChoice {
+                id: project.id.clone(),
+                destination,
+            }
+        })
+        .collect()
+}
+
+/// Why a project cannot go to the folder chosen for it, in words.
+pub fn refusal(refused: &WebViewRefusal) -> String {
+    match refused {
+        WebViewRefusal::AlreadyHere => tr("Already here").into(),
+        WebViewRefusal::NoSuchProject => tr("The WebView no longer has this project").into(),
+        WebViewRefusal::FolderMissing => tr("Its folder is not on this computer").into(),
+        WebViewRefusal::NotAbsolute => tr("Choose a full folder path").into(),
+        WebViewRefusal::SameFolder => {
+            tr("This is its 1.x folder; choose a new one so 1.x keeps its data").into()
+        }
+        WebViewRefusal::InsideSource => {
+            tr("This is inside its 1.x folder; choose a folder outside it").into()
+        }
+        WebViewRefusal::ContainsSource => {
+            tr("This folder holds its 1.x folder; choose one that does not").into()
+        }
+        WebViewRefusal::InsideWebView => {
+            tr("This is inside, or holds, a 1.x project or 1.x's data folder").into()
+        }
+        WebViewRefusal::InsideHostData => {
+            tr("Keep project files separate from the host data directory").into()
+        }
+        WebViewRefusal::SharedDestination => {
+            tr("Another project of this import goes to this folder").into()
+        }
+        WebViewRefusal::HoldsProject => tr("This folder already holds a project").into(),
+        WebViewRefusal::NotEmpty => {
+            tr("This folder is not empty; choose an empty or new folder").into()
+        }
+        WebViewRefusal::NotAFolder => tr("This is a file, not a folder").into(),
+        WebViewRefusal::NoSpace { needed, free } => fill(
+            tr("Not enough space: needs {}, {} free"),
+            &[
+                &crate::files::size_label(*needed),
+                &crate::files::size_label(*free),
+            ],
+        ),
+        WebViewRefusal::Unreadable(why) => crate::i18n::host(why),
+        WebViewRefusal::Cancelled => tr("Cancelled; nothing of it was kept").into(),
+    }
+}
+
+/// The plan's word on a project, when the plan is for these choices.
+pub fn planned<'a>(
+    plan: Option<&'a WebViewPlan>,
+    id: &str,
+) -> Option<&'a wisp_server::desktop::WebViewPlanned> {
+    plan?.projects.iter().find(|row| row.id == id)
+}
+
+/// Whether `plan` was made for exactly `choices`.
+pub fn plan_matches(plan: &WebViewPlan, choices: &[WebViewChoice]) -> bool {
+    plan.projects.len() == choices.len()
+        && plan
+            .projects
+            .iter()
+            .zip(choices)
+            .all(|(row, choice)| row.id == choice.id && row.destination == choice.destination)
+}
+
+/// Whether the projects can be copied as planned: the plan is for these
+/// choices and refuses none of them. No project chosen needs no plan.
+pub fn ready(plan: Option<&WebViewPlan>, choices: &[WebViewChoice]) -> bool {
+    choices.is_empty()
+        || plan.is_some_and(|plan| {
+            plan_matches(plan, choices) && plan.projects.iter().all(|row| row.refused.is_none())
+        })
+}
+
+/// What copying needs on one disk, and what is free there.
+pub fn volume_line(volume: &WebViewVolume, home: Option<&str>) -> String {
+    let at = crate::home::short_path(&volume.at.to_string_lossy(), home);
+    match volume.free {
+        Some(free) => fill(
+            tr("{} to copy to {} · {} free"),
+            &[
+                &crate::files::size_label(volume.needed),
+                &at,
+                &crate::files::size_label(free),
+            ],
+        ),
+        None => fill(
+            tr("{} to copy to {} · free space unknown"),
+            &[&crate::files::size_label(volume.needed), &at],
+        ),
+    }
+}
+
+/// Whether to open the dialog by itself at launch: the host has not made
+/// the offer before and has no project of the user's own, a WebView
+/// profile is where 1.x keeps it, and the first-run guide is not showing.
+pub fn offer_at_launch(host_offers: bool, profile_found: bool, guide_open: bool) -> bool {
+    host_offers && profile_found && !guide_open
 }
 
 /// The saved models ticked when the list is first shown: every one not
@@ -320,7 +489,10 @@ pub fn summary(outcome: &WebViewOutcome) -> String {
             &[&again.join(", ")],
         )
     });
-    let lines: Vec<String> = [projects, models, settings, lists, again]
+    let cancelled = outcome.cancelled.then(|| {
+        tr("Cancelled: the project being copied was removed, and nothing after it came.").to_owned()
+    });
+    let lines: Vec<String> = [cancelled, projects, models, settings, lists, again]
         .into_iter()
         .flatten()
         .collect();
@@ -353,6 +525,9 @@ mod tests {
             id: id.into(),
             name: id.into(),
             error: error.map(String::from),
+            refused: None,
+            destination: None,
+            skipped: Vec::new(),
         }
     }
 
@@ -391,7 +566,187 @@ mod tests {
         assert_eq!(detail(&row), "2 conversations");
         row.own_database = true;
         row.conversations = None;
-        assert_eq!(detail(&row), "Keeps its own database: opened where it is");
+        assert_eq!(
+            detail(&row),
+            "Keeps its own database: copied with its folder"
+        );
+    }
+
+    fn named(id: &str, name: &str) -> WebViewProject {
+        WebViewProject {
+            name: name.into(),
+            ..project(id, false, true)
+        }
+    }
+
+    #[test]
+    fn each_project_gets_a_new_folder_named_after_it() {
+        let found = [
+            named("a", "RNA: day 3"),
+            named("b", "RNA: day 3"),
+            named("c", "Taken"),
+            named("d", "con"),
+            named("e", " ... "),
+            named("f", "Chosen"),
+        ];
+        let picks: BTreeSet<String> = ["a", "b", "c", "d", "e", "f"].map(String::from).into();
+        let parent = Path::new("/space/wisp");
+        let overrides: BTreeMap<String, PathBuf> =
+            [("f".to_owned(), PathBuf::from("/elsewhere/mine"))].into();
+        let taken = parent.join("Taken");
+        let choices = destinations(parent, &found, &picks, &overrides, |path| path == taken);
+        let folders: Vec<(&str, PathBuf)> = choices
+            .iter()
+            .map(|choice| (choice.id.as_str(), choice.destination.clone()))
+            .collect();
+        assert_eq!(
+            folders,
+            [
+                ("a", parent.join("RNA- day 3")),
+                ("b", parent.join("RNA- day 3 2")),
+                ("c", parent.join("Taken 2")),
+                ("d", parent.join("con project")),
+                ("e", parent.join("e")),
+                ("f", PathBuf::from("/elsewhere/mine")),
+            ]
+        );
+        // Only ticked projects that can come are sent.
+        let one: BTreeSet<String> = ["b".to_owned()].into();
+        let choices = destinations(parent, &found, &one, &BTreeMap::new(), |_| false);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].destination, parent.join("RNA- day 3"));
+    }
+
+    fn planned_row(
+        id: &str,
+        refused: Option<WebViewRefusal>,
+    ) -> wisp_server::desktop::WebViewPlanned {
+        wisp_server::desktop::WebViewPlanned {
+            id: id.into(),
+            source: PathBuf::from(format!("/research/{id}")),
+            destination: PathBuf::from(format!("/new/{id}")),
+            files: 3,
+            bytes: 2048,
+            refused,
+        }
+    }
+
+    #[test]
+    fn copying_waits_for_a_plan_for_these_folders_that_refuses_nothing() {
+        let choice = |id: &str, to: &str| WebViewChoice {
+            id: id.into(),
+            destination: PathBuf::from(to),
+        };
+        let choices = [choice("a", "/new/a"), choice("b", "/new/b")];
+        assert!(ready(None, &[]));
+        assert!(!ready(None, &choices));
+        let mut plan = WebViewPlan {
+            projects: vec![planned_row("a", None), planned_row("b", None)],
+            volumes: Vec::new(),
+        };
+        assert!(ready(Some(&plan), &choices));
+        // A plan for other folders is stale.
+        assert!(!ready(
+            Some(&plan),
+            &[choice("a", "/new/a"), choice("b", "/other")]
+        ));
+        assert!(!ready(Some(&plan), &choices[..1]));
+        plan.projects[1].refused = Some(WebViewRefusal::NotEmpty);
+        assert!(!ready(Some(&plan), &choices));
+        assert_eq!(
+            planned(Some(&plan), "b")
+                .and_then(|row| row.refused.as_ref())
+                .map(refusal),
+            Some("This folder is not empty; choose an empty or new folder".to_owned())
+        );
+    }
+
+    #[test]
+    fn every_refusal_says_why_in_words() {
+        let all = [
+            WebViewRefusal::AlreadyHere,
+            WebViewRefusal::NoSuchProject,
+            WebViewRefusal::FolderMissing,
+            WebViewRefusal::NotAbsolute,
+            WebViewRefusal::SameFolder,
+            WebViewRefusal::InsideSource,
+            WebViewRefusal::ContainsSource,
+            WebViewRefusal::InsideWebView,
+            WebViewRefusal::InsideHostData,
+            WebViewRefusal::SharedDestination,
+            WebViewRefusal::HoldsProject,
+            WebViewRefusal::NotEmpty,
+            WebViewRefusal::NotAFolder,
+            WebViewRefusal::NoSpace {
+                needed: 3 * 1024 * 1024,
+                free: 1024,
+            },
+            WebViewRefusal::Unreadable("Permission denied".into()),
+            WebViewRefusal::Cancelled,
+        ];
+        let words: BTreeSet<String> = all.iter().map(refusal).collect();
+        assert_eq!(words.len(), all.len());
+        assert_eq!(
+            refusal(&all[4]),
+            "This is its 1.x folder; choose a new one so 1.x keeps its data"
+        );
+        assert_eq!(
+            refusal(&all[13]),
+            "Not enough space: needs 3.0 MB, 1.0 KB free"
+        );
+        assert_eq!(refusal(&all[14]), "Permission denied");
+    }
+
+    #[test]
+    fn each_disk_says_what_the_copy_needs_and_what_is_free() {
+        let volume = WebViewVolume {
+            at: PathBuf::from("/home/me/wisp"),
+            needed: 5 * 1024 * 1024,
+            free: Some(2 * 1024 * 1024 * 1024),
+        };
+        assert_eq!(
+            volume_line(&volume, Some("/home/me")),
+            "5.0 MB to copy to ~/wisp · 2.0 GB free"
+        );
+        let unknown = WebViewVolume {
+            free: None,
+            ..volume
+        };
+        assert_eq!(
+            volume_line(&unknown, Some("/home/me")),
+            "5.0 MB to copy to ~/wisp · free space unknown"
+        );
+    }
+
+    #[test]
+    fn the_dialog_opens_by_itself_only_on_a_first_launch_with_1x_data() {
+        assert!(offer_at_launch(true, true, false));
+        // Made before, or projects of the user's own are here.
+        assert!(!offer_at_launch(false, true, false));
+        // No 1.x profile where 1.x keeps it.
+        assert!(!offer_at_launch(true, false, false));
+        // The first-run guide goes first; the offer follows it.
+        assert!(!offer_at_launch(true, true, true));
+    }
+
+    #[test]
+    fn a_cancelled_import_says_so_first() {
+        let outcome = WebViewOutcome {
+            projects: vec![
+                done("a", None),
+                done(
+                    "b",
+                    Some("The import was cancelled; nothing of it was kept"),
+                ),
+            ],
+            cancelled: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            summary(&outcome),
+            "Cancelled: the project being copied was removed, and nothing after it came. \
+             1 of 2 projects were brought over."
+        );
     }
 
     #[test]
@@ -402,6 +757,7 @@ mod tests {
                 models: Vec::new(),
                 settings: settings.iter().map(|group| (*group).to_owned()).collect(),
                 groups: Vec::new(),
+                cancelled: false,
             }
         };
         assert_eq!(

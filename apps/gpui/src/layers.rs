@@ -585,6 +585,32 @@ pub fn shortcut(key: &str, primary: bool, shift: bool, others: bool) -> Option<S
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_1x_import_offered_at_launch_closes_with_one_escape() {
+        let mut layers = super::EscapeStack::default();
+        // Opened by itself on a first launch, nothing else open: one press
+        // at once, before any focus moves into it, closes it.
+        layers.open(super::Layer::WebViewImport);
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::WebViewImport));
+        assert_eq!(layers.dismiss_top(), None);
+        // Offered once the first-run guide is put away: the guide is gone
+        // first, so the dialog is the only layer.
+        layers.open(super::Layer::Onboarding);
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::Onboarding));
+        layers.open(super::Layer::WebViewImport);
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::WebViewImport));
+        assert_eq!(layers.dismiss_top(), None);
+        // A menu opened over it goes first and leaves it open; a copy under
+        // way puts it back at the top when Escape takes it.
+        layers.open(super::Layer::WebViewImport);
+        layers.open(super::Layer::Palette);
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::Palette));
+        assert!(layers.contains(super::Layer::WebViewImport));
+        assert_eq!(layers.dismiss_top(), Some(super::Layer::WebViewImport));
+        layers.open(super::Layer::WebViewImport);
+        assert!(layers.is_top(super::Layer::WebViewImport));
+    }
+
+    #[test]
     fn session_permission_question_closes_before_its_watch_only_card() {
         let mut layers = super::EscapeStack::default();
         layers.open(super::Layer::ConfirmFullAccess);

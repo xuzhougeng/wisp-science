@@ -48,7 +48,7 @@ pub(crate) struct TransferReporter(std::sync::Arc<std::sync::Mutex<Option<Archiv
 impl TransferReporter {
     fn set_project_id(&self, _project_id: String) {}
 
-    fn report(
+    pub(crate) fn report(
         &self,
         stage: &'static str,
         completed_files: u64,

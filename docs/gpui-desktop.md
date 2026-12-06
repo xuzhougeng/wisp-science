@@ -424,6 +424,56 @@ which it only reads, and, while this desktop has none of its own, its MCP
 servers, decision model, workflows, quick actions and favorites as far as this
 desktop can hold them as they are.
 
+### Bringing over 1.x data: always into a new folder
+
+Wisp 1.x (the WebView desktop) and this desktop are installed side by side, and
+a later 2.0 release changes the database schema. So that 1.x can always go on
+opening its own projects, Bring over never writes to anything of 1.x:
+
+- **What happens to the 1.x data.** Nothing. The 1.x application database and
+  the favorites library beside it are copied, with their write-ahead logs,
+  into a scratch folder in this desktop's data folder before anything opens
+  them, and are read only from there; the scratch copy is removed afterwards.
+  No `-wal`, `-shm` or journal file appears beside the originals. Project
+  folders are only read. A database 1.x writes while it is being copied is
+  copied again, up to three times; close 1.x first for a quiet copy.
+- **Why a new folder is required.** Every project, whether 1.x kept it in its
+  application database or in its own `.wisp/project.sqlite`, is copied into a
+  new folder: by default one named after it under the default workspace
+  (`wisp-science-gpui-workspace`), numbered when that name is taken. **Change…**
+  picks another parent folder for all of them and **Folder…** one project's own
+  folder. A destination is refused, with the reason shown under the project,
+  when it is the 1.x folder, inside it or holds it; inside or around another 1.x
+  project or the 1.x data folder; inside this desktop's data folder; the folder
+  of another project of the same import; a folder that already holds a project;
+  a folder that is not empty (system litter such as `.DS_Store` aside); or a
+  file. Paths are compared after resolving links, by component, ignoring case
+  on macOS and Windows, with `\\?\C:` and `\\?\UNC\server\share` compared as
+  `C:` and `\\server\share`; on Unix the folders' device and inode are compared
+  too. Opening, importing and exporting this desktop's own projects is
+  unchanged.
+- **Disk space.** Before anything is copied the dialog shows each project's
+  size and, for each disk the copies go to, what they need and what is free.
+  A project that would leave less than 64 MiB free is refused. The copy uses
+  the standard library, which clones files on APFS, Btrfs and XFS where it
+  can, but the check assumes a full copy, and on file systems that cannot
+  clone a project takes its full size twice.
+- **Progress and cancelling.** While copying, the dialog shows the files and
+  bytes done and the file at hand, and **Cancel** stops after that file. A
+  project that is cancelled or fails is removed again, folder and
+  registration; projects finished earlier in the same run stay, and nothing
+  after a cancel (projects, settings, models, lists) comes. Links are copied
+  as links (one pointing inside the 1.x folder is pointed at the same place in
+  the copy); special files and links the system will not make are listed as
+  left behind.
+- **Repeating.** A project already brought over is shown as already here and
+  is not copied again.
+- **First launch.** When this desktop starts with no projects of its own and a
+  1.x profile is where 1.x keeps it, the dialog opens by itself once the
+  first-run guide is done. Nothing is copied until **Bring over** is pressed.
+  Closing it (or Escape) is remembered, so it does not open by itself again;
+  Bring over on the home page and the palette still open it.
+
 ## Implemented slice
 
 | Surface | Behavior |
@@ -445,7 +495,7 @@ desktop can hold them as they are.
 | Privacy mode | ⌘⇧H (or the palette's Privacy mode) chooses projects to hide while the screen is recorded or shared: their cards, their conversations in the recent list and their rows in the palette are left out until Restore all. The choice is the WebView's, kept in the store, so both desktops honour it |
 | Pictures in answers | When an answer shows a picture of the project with Markdown image syntax, the picture is drawn under the answer, and so are the pictures its turn wrote with `write` or `edit` or recorded as artifacts (code the model ran included) that it does not show, under the turn's last answer, each once (an answer that links a figure and also shows it draws it once); clicking one opens it in the Files tab |
 | Generated files | Under the last answer of a turn that recorded artifacts, a folded Generated · N (已生成 · N) line opens to the files the turn recorded under their folders, each folder folded with its file count; a file opens in the Files tab, and one a later answer wrote again is greyed and labelled Updated. The list scrolls past a set height. Tab reaches the line, each folder and each file, and Enter or Space opens it; what is open stays open while the conversation does |
-| WebView projects | Bring over on the home page (or the palette's command) lists the WebView desktop's projects from its database, found where the WebView keeps it or chosen, and read without being changed: each with its folder and its conversations, the ones already here or whose folder is gone held back. The ticked ones come in one press, and a line says how many came and why any did not: one kept in the WebView's database is copied with its conversations and goes on using its folder where it is, one that keeps its own database in its folder is opened there, so both desktops share it; a starred one stays starred, and a copied one keeps its own settings and its conversations'. Under Settings the WebView's own settings that mean the same here are offered by group (network routes, skills switched off and tags, experts, ACP agents, command hooks, your credentials' names and more), each only while none of it is set here, so nothing made here is replaced. Under Saved models the WebView's models are listed with their model ids and whether their key comes: one brought over keeps its endpoint, limits and route, its key goes from the keychain to the keychain under this desktop's name, and the WebView's everyday model becomes the default while there is none (not while `WISP_*` variables set the model). Under More from the WebView its lists are offered, each only while this desktop has none of its own, with how many come, which need a key or value entered again, and what is left behind and why: its MCP servers (their header and variable values from the keychain to the keychain; one whose value the keychain does not give comes without it, and Settings, Connections names it to enter again; OAuth settings and usable sign-ins come from the keyring too, with missing credentials reported for sign-in; a program's own working folder comes along), the decision model with each service's key, its own workflows whose tasks need nothing agents here lack (no unsupported run activities, retired Skill bindings, missing model profiles or ACP agents, unsupported outside executors, or experts not here; local method searches, all three agent budgets and library descriptions come along), the quick actions that start those workflows (including their descriptions, icons, enabled state and relative order), available from the composer or on a passage selected in the transcript or a native text-file preview, and its favorites from the library beside its database, with their versions and pictures, a link to a conversation that is not here dropped (bring its project in the same go to keep it). The WebView's database and library are only read |
+| WebView projects | Bring over on the home page (or the palette's command) lists the WebView desktop's projects from its database, found where the WebView keeps it or chosen, and read without being changed: each with its folder and its conversations, the ones already here or whose folder is gone held back. Each ticked one is copied into a new folder (named after it under the default workspace, or chosen), never its 1.x folder or inside it, after the dialog has shown any refused folder with why, the size to copy and the free space on each disk; copying shows progress and can be cancelled, and a cancelled or failed project leaves nothing. A line says how many came and why any did not: one kept in the WebView's database brings its conversations, one that keeps its own database brings it in its folder; a starred one stays starred, and a copied one keeps its own settings and its conversations'. It opens by itself once on a first launch with 1.x data and no projects here (see Bringing over 1.x data above). Under Settings the WebView's own settings that mean the same here are offered by group (network routes, skills switched off and tags, experts, ACP agents, command hooks, your credentials' names and more), each only while none of it is set here, so nothing made here is replaced. Under Saved models the WebView's models are listed with their model ids and whether their key comes: one brought over keeps its endpoint, limits and route, its key goes from the keychain to the keychain under this desktop's name, and the WebView's everyday model becomes the default while there is none (not while `WISP_*` variables set the model). Under More from the WebView its lists are offered, each only while this desktop has none of its own, with how many come, which need a key or value entered again, and what is left behind and why: its MCP servers (their header and variable values from the keychain to the keychain; one whose value the keychain does not give comes without it, and Settings, Connections names it to enter again; OAuth settings and usable sign-ins come from the keyring too, with missing credentials reported for sign-in; a program's own working folder comes along), the decision model with each service's key, its own workflows whose tasks need nothing agents here lack (no unsupported run activities, retired Skill bindings, missing model profiles or ACP agents, unsupported outside executors, or experts not here; local method searches, all three agent budgets and library descriptions come along), the quick actions that start those workflows (including their descriptions, icons, enabled state and relative order), available from the composer or on a passage selected in the transcript or a native text-file preview, and its favorites from the library beside its database, with their versions and pictures, a link to a conversation that is not here dropped (bring its project in the same go to keep it). The WebView's database and library are only read |
 | Project archives | Export on a project's card writes the project, its records and its files, as one zip; its folder-package button writes them as a folder another computer opens in place, in a new folder named after the project. Import on the home page takes either: a zip is put in a folder you choose, a folder package is opened where it is. While either runs, a line on the home page says the step, the files and bytes done of all, and the file it is at |
 | Project sync | Project settings, Sync: Sync now publishes the project through a relay or a shared folder (set in Settings, Remote access) or brings in another device's changes, Copy device code, and after a conflict Use the other device's copy or Keep this device's copy, each asked first; a project in a cloud-drive folder can save itself there instead. Join a project from another device on the home page takes a device code and a folder |
 | Capabilities | A dialog for the open project: how many skills, connectors, MCP servers and SSH hosts are on or usable, the state of memory, and which command-line tools were found on this computer |

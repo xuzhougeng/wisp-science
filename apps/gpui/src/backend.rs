@@ -412,20 +412,52 @@ impl Backend {
         self.local(move |host| async move { host.webview_data(&database).await })
     }
 
-    /// Brings the chosen WebView projects, groups of settings and saved
-    /// models over; the reply says how each project went and which groups
-    /// and models came.
+    /// What copying the chosen WebView projects to their new folders would
+    /// do: each folder's refusal, if any, the size of each copy, and the
+    /// free space on each disk. Nothing is written.
+    pub fn plan_webview_import(
+        &self,
+        database: PathBuf,
+        found: Vec<wisp_server::desktop::WebViewProject>,
+        choices: Vec<wisp_server::desktop::WebViewChoice>,
+    ) -> Reply<wisp_server::desktop::WebViewPlan> {
+        self.local(move |host| async move {
+            host.plan_webview_import(&database, &found, &choices).await
+        })
+    }
+
+    /// Brings the chosen WebView projects (each copied into its new
+    /// folder), groups of settings and saved models over; the reply says
+    /// how each project went and which groups and models came.
     pub fn import_webview(
         &self,
         database: PathBuf,
-        ids: Vec<String>,
+        choices: Vec<wisp_server::desktop::WebViewChoice>,
         settings: Vec<String>,
         models: Vec<String>,
     ) -> Reply<wisp_server::desktop::WebViewOutcome> {
         self.local(move |host| async move {
-            host.import_webview(&database, &ids, &settings, &models)
+            host.import_webview(&database, &choices, &settings, &models)
                 .await
         })
+    }
+
+    /// Stops the WebView import under way after the file it is copying.
+    pub fn cancel_webview_import(&self) -> Reply<()> {
+        self.local(|host| async move {
+            host.cancel_webview_import();
+            Ok(())
+        })
+    }
+
+    /// Whether to offer bringing the WebView's data over at this launch.
+    pub fn webview_import_offer(&self) -> Reply<bool> {
+        self.local(|host| async move { host.webview_import_offer().await })
+    }
+
+    /// Remembers that the first-launch offer was put away.
+    pub fn mark_webview_import_offered(&self) -> Reply<()> {
+        self.local(|host| async move { host.mark_webview_import_offered().await })
     }
 
     /// What Wisp can draw on in a project, counted.

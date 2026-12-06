@@ -15,6 +15,8 @@ mod native_media;
 mod native_updates;
 #[path = "subagent_permission_tests.rs"]
 mod session_permissions;
+#[path = "webview_copy_tests.rs"]
+mod webview_copy;
 #[path = "workflow_acp_tests.rs"]
 mod workflow_acp;
 use serde_json::json;
@@ -23007,9 +23009,14 @@ async fn the_webview_desktops_projects_are_listed_and_brought_over_from_a_copy()
         .await
         .is_err());
 
-    let chosen: Vec<String> = ["kept", "own", "gone", "nothing"]
+    // Each goes to a new folder of its own, never where the WebView has it.
+    let copies = temp.path().join("copies");
+    let chosen: Vec<desktop::WebViewChoice> = ["kept", "own", "gone", "nothing"]
         .into_iter()
-        .map(String::from)
+        .map(|id| desktop::WebViewChoice {
+            id: id.into(),
+            destination: copies.join(id),
+        })
         .collect();
     let settings: Vec<String> = ["memory", "follow_ups", "compaction", "nothing"]
         .into_iter()
@@ -23062,7 +23069,8 @@ async fn the_webview_desktops_projects_are_listed_and_brought_over_from_a_copy()
         "{:?}",
         done[2].error
     );
-    // The copied project uses its folder where it is, starred as it was.
+    // The copied project uses its new folder, starred as it was, with the
+    // files of its WebView folder.
     assert_eq!(server.0.store.list_sessions("kept").await.unwrap().len(), 1);
     let (_, _, root) = server
         .0
@@ -23073,8 +23081,13 @@ async fn the_webview_desktops_projects_are_listed_and_brought_over_from_a_copy()
         .unwrap();
     assert_eq!(
         std::path::PathBuf::from(&root),
-        dunce::canonicalize(&kept).unwrap()
+        dunce::canonicalize(copies.join("kept")).unwrap()
     );
+    assert_eq!(
+        std::fs::read_to_string(copies.join("kept/counts.csv")).unwrap(),
+        "gene,count\nA,1\n"
+    );
+    assert_eq!(done[0].destination.as_deref(), Some(root.as_ref()));
     assert!(server
         .0
         .store
@@ -23091,8 +23104,21 @@ async fn the_webview_desktops_projects_are_listed_and_brought_over_from_a_copy()
         setting("frame_plan_mode:kept-1").await.as_deref(),
         Some("true")
     );
-    // The one with its own database is opened in its folder.
+    // The one with its own database brings it in its new folder; the
+    // WebView's folder is not registered here.
     assert_eq!(server.0.store.list_sessions("own").await.unwrap().len(), 1);
+    assert!(copies.join("own/.wisp/project.sqlite").is_file());
+    let (_, _, own_root) = server
+        .0
+        .store
+        .get_project_meta("own")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(&own_root),
+        dunce::canonicalize(copies.join("own")).unwrap()
+    );
     let again = server.webview_data(&database).await.unwrap();
     assert_eq!(again.settings, ["skills"]);
     let here: Vec<String> = again
@@ -23104,10 +23130,13 @@ async fn the_webview_desktops_projects_are_listed_and_brought_over_from_a_copy()
     assert_eq!(here, ["kept", "own"]);
     // A second time is refused, and the copy is not left behind.
     let again = server
-        .import_webview(&database, &["kept".to_owned()], &[], &[])
+        .import_webview(&database, &chosen[..1], &[], &[])
         .await
         .unwrap();
-    assert!(again.projects[0].error.is_some());
+    assert_eq!(
+        again.projects[0].refused,
+        Some(desktop::WebViewRefusal::AlreadyHere)
+    );
     assert!(!server.0.config.data.join("webview-import").exists());
     server.shutdown().await;
 
@@ -23620,7 +23649,15 @@ async fn the_webview_desktops_lists_come_as_they_are_only_while_none_are_here() 
         .map(|group| (*group).to_owned())
         .collect();
     let outcome = server
-        .import_webview(&database, &["kept".to_owned()], &chosen, &[])
+        .import_webview(
+            &database,
+            &[desktop::WebViewChoice {
+                id: "kept".into(),
+                destination: temp.path().join("copies").join("kept"),
+            }],
+            &chosen,
+            &[],
+        )
         .await
         .unwrap();
     assert!(

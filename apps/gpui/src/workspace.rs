@@ -2751,7 +2751,15 @@ impl Workspace {
             Some(Layer::ImportConversations) => {
                 self.imports = Default::default();
             }
-            Some(Layer::WebViewImport) => self.webview_imports = Default::default(),
+            // A copy under way is not walked away from; one offered at
+            // launch is not offered again.
+            Some(Layer::WebViewImport) => {
+                if self.webview_imports.busy {
+                    self.layers.open(Layer::WebViewImport);
+                } else {
+                    self.webview_imports_closed(cx);
+                }
+            }
             // A recovery under way is not walked away from.
             Some(Layer::WorkspaceRecovery) => {
                 if self.workspace_recovery.holds() {

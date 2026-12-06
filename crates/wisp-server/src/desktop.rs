@@ -9515,6 +9515,9 @@ pub use crate::papers::{
 pub use crate::pet::{Pet, PetLook, SHEET_HEIGHT, SHEET_WIDTH};
 pub use crate::plugins::PluginRow;
 pub use crate::project_archive::ArchiveProgress;
+pub use crate::webview_copy::{
+    WebViewChoice, WebViewPlan, WebViewPlanned, WebViewRefusal, WebViewVolume, SPACE_RESERVE,
+};
 pub use crate::webview_import::{
     WebViewData, WebViewGroup, WebViewHold, WebViewImport, WebViewModel, WebViewOutcome,
     WebViewProject, LIST_GROUPS as WEBVIEW_LIST_GROUPS, SETTING_GROUPS as WEBVIEW_SETTING_GROUPS,

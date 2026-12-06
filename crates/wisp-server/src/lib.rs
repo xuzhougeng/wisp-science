@@ -83,6 +83,7 @@ mod trajectory;
 mod turn_memory;
 mod turn_undo;
 mod updates;
+mod webview_copy;
 mod webview_import;
 mod workflows;
 mod workspace_recovery;
@@ -191,6 +192,8 @@ struct Inner {
     quick_action_write: tokio::sync::Mutex<()>,
     /// How far the project export or import under way has got.
     archive: crate::project_archive::TransferReporter,
+    /// Set to stop the WebView import under way.
+    webview_cancel: Arc<AtomicBool>,
     _lock: File,
     models: ModelFactory,
     /// The model new turns use. A desktop can replace it while running.
@@ -554,6 +557,7 @@ impl Server {
             expert_write: Default::default(),
             quick_action_write: Default::default(),
             archive: Default::default(),
+            webview_cancel: Default::default(),
             _lock: lock,
             models,
             model: std::sync::RwLock::new(model),

@@ -34,6 +34,10 @@ impl Workspace {
                     this.onboarding_error = None;
                     this.layers.open(Layer::Onboarding);
                     cx.notify();
+                } else {
+                    // Bringing 1.x data over is offered once the guide is
+                    // out of the way.
+                    this.offer_webview_import(cx);
                 }
             });
         })
@@ -74,6 +78,9 @@ impl Workspace {
             let _ = receive(reply).await;
         })
         .detach();
+        // Escape has already taken the guide off the stack; either way the
+        // offer to bring 1.x data over follows it, at most once.
+        self.offer_webview_import(cx);
         cx.notify();
     }
 
