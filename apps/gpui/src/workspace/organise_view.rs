@@ -29,6 +29,10 @@ use crate::{
 /// Name the sidebar's arrangement is saved under.
 const ARRANGEMENT: &str = "sidebar";
 
+/// How high a conversation's row in the sidebar is at least: its title
+/// and the line under it.
+const SESSION_ROW_HEIGHT: f32 = 44.;
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1060,39 +1064,28 @@ impl Workspace {
         };
         let id = session.id.clone();
         let accent = cx.theme().sidebar_accent;
+        // The open one and the one under the pointer are a soft ink ground,
+        // with no box, bar or line round them.
+        let ground = cx.theme().foreground.opacity(0.06);
+        let hover = cx.theme().foreground.opacity(0.035);
         let open = Some(&id) == self.state.session.as_ref();
         let picked = selecting && self.picks.contains(&id);
         let mut row = div()
             .id(SharedString::from(format!("session-{id}")))
             .relative()
             .h_flex()
+            .items_center()
             .gap_2()
             .px_2()
             .pl(px(8. + if indented && !selecting { 14. } else { 0. }
                 // Deep chains stop stepping in before the title has no room.
                 + 14. * depth.min(3) as f32))
-            .h(px(30.))
+            .py_1p5()
+            .min_h(px(SESSION_ROW_HEIGHT))
             .flex_shrink_0()
-            .rounded(cx.theme().radius)
+            .rounded(cx.theme().radius_lg)
             .text_sm()
-            .border_1()
-            .border_color(cx.theme().transparent)
-            // The open one is white with a hairline and a quiet teal bar on its left edge.
-            .when(open && !selecting, |row| {
-                row.bg(cx.theme().popover).border_color(cx.theme().border)
-            })
-            .when(open && !selecting, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top(px(7.))
-                        .w(px(2.))
-                        .h(px(14.))
-                        .rounded_full()
-                        .bg(cx.theme().primary),
-                )
-            })
+            .when(open && !selecting, |row| row.bg(ground))
             .when(picked, |row| row.bg(accent.opacity(0.6)));
         if selecting {
             row = row.child(if picked {
@@ -1104,21 +1097,23 @@ impl Workspace {
         if depth > 0 {
             row = row.child(icon("branch").text_color(cx.theme().muted_foreground));
         }
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(crate::present::title_line(&session.title)),
-        );
-        // Its state is an icon alone in the state's colour, the word its
-        // tooltip, so the title keeps its room.
+        // Under the title, a quiet line: its state, as an icon and its word
+        // in the state's colour, then when it was last active.
+        let muted = cx.theme().muted_foreground;
+        let mut meta = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .text_xs()
+            .text_color(muted);
+        let mut said = false;
         if let Some((glyph_name, word, tone)) =
             present::session_mark(session, self.pinned.contains(&id))
         {
             let colour = match surfaces::StampKind::from_tone(tone) {
                 Some(kind) => surfaces::stamp_color(kind, cx),
-                None => cx.theme().muted_foreground,
+                None => muted,
             };
             let mark = if glyph_name == "loader" {
                 surfaces::spinning_icon(
@@ -1130,20 +1125,47 @@ impl Workspace {
             } else {
                 icon(glyph_name).text_color(colour).into_any_element()
             };
-            row = row.child(
+            meta = meta.child(
                 div()
                     .id(SharedString::from(format!("session-mark-{id}")))
                     .flex_none()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .text_color(colour)
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(word).build(window, cx)
                     })
-                    .child(mark),
+                    .child(mark)
+                    .child(word),
             );
+            said = true;
         }
+        let when = home::clock(unix_now(), session.activity_at.max(session.ts));
+        if !when.is_empty() {
+            if said {
+                meta = meta.child("·");
+            }
+            meta = meta.child(div().truncate().child(when));
+            said = true;
+        }
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .v_flex()
+                .gap_0p5()
+                .child(
+                    div()
+                        .truncate()
+                        .child(crate::present::title_line(&session.title)),
+                )
+                .when(said, |text| text.child(meta)),
+        );
         if !self.pending {
             row = row
                 .cursor_pointer()
-                .hover(move |style| style.bg(accent.opacity(0.7)))
+                .when(!open, |row| row.hover(move |style| style.bg(hover)))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if this.layers.contains(Layer::SelectMode) {
                         this.pick(&id, event.modifiers().shift, cx)

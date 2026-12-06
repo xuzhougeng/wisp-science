@@ -455,6 +455,10 @@ mod tests {
                     .map(|a| a.text.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
+                // A narrow page may wrap an item (`-1. Nested` / `negative`
+                // with the fonts on Linux), so the items are looked for in
+                // the text with its line breaks as spaces.
+                let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 for line in [
                     "-2. Before zero",
                     "-1. Next",
@@ -466,7 +470,7 @@ mod tests {
                     "-3. Reset down",
                     "-4. Final",
                 ] {
-                    assert!(text.contains(line), "missing {line}: {text}");
+                    assert!(flat.contains(line), "missing {line}: {text}");
                 }
                 assert!(
                     doc.body.iter().any(|a| a.text.trim() == "3."),

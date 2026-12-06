@@ -455,9 +455,9 @@ const STAMP_RADIUS: f32 = 2.;
 /// The bell's size in the home page's stamp, smaller than its count.
 const STAMP_ICON: f32 = 11.;
 
-/// The mark of a status: square corners, a hairline in the status colour,
-/// no fill, and a word (a fact, at the regular weight) in that colour; no
-/// icon. At most one on a row; counts and tags keep their round pills.
+/// The mark of a status: a word (a fact, at the regular weight) in the
+/// status colour, no fill; a failure or a wait also has square corners
+/// and a hairline in that colour (`stamp_boxed`). No icon. At most one on a row; counts and tags keep their round pills.
 /// Where there is no room for one, the status icon alone in the status
 /// colour with the word as its tooltip stands in its place.
 pub(super) fn stamp(kind: StampKind, word: impl Into<SharedString>, cx: &App) -> Div {
@@ -483,7 +483,15 @@ pub(super) fn stamp_with(
         .child(word.into())
 }
 
-/// The box of a stamp of `kind`, in its colour.
+/// Whether a stamp of `kind` asks to be seen: a failure or something
+/// waiting for the user keeps its box; what went well or is under way is
+/// said in its colour alone, so a list of finished calls stays calm.
+pub(super) const fn stamp_boxed(kind: StampKind) -> bool {
+    matches!(kind, StampKind::Failed | StampKind::Waiting)
+}
+
+/// The box of a stamp of `kind`, in its colour: a hairline round it when
+/// it asks to be seen (`stamp_boxed`), none otherwise.
 fn stamp_box(kind: StampKind, cx: &App) -> Div {
     let ink = stamp_color(kind, cx);
     div()
@@ -494,7 +502,11 @@ fn stamp_box(kind: StampKind, cx: &App) -> Div {
         .px_1p5()
         .rounded(px(STAMP_RADIUS))
         .border_1()
-        .border_color(ink)
+        .border_color(if stamp_boxed(kind) {
+            ink
+        } else {
+            cx.theme().transparent
+        })
         .font(fact_face())
         .text_xs()
         .line_height(relative(1.5))
@@ -513,6 +525,9 @@ pub(super) fn status(word: impl Into<SharedString>, tone: Tone, cx: &App) -> Div
 
 /// How high a record row is at least.
 pub(super) const RECORD_ROW_HEIGHT: f32 = 32.;
+
+/// How high a quiet row (a call in the conversation) is at least.
+pub(super) const QUIET_ROW_HEIGHT: f32 = 28.;
 
 /// The narrowest a record row's time column is: room for `17:04`, `昨天`
 /// or `11-15` in the fact face. A group whose times are longer (`2025-11-15`,
@@ -572,6 +587,7 @@ pub(super) fn record_row(id: impl Into<ElementId>, content: impl Into<SharedStri
         mono: false,
         expandable: None,
         actions: Vec::new(),
+        quiet: false,
     }
 }
 
@@ -602,6 +618,9 @@ pub(super) struct RecordRow {
     expandable: Option<bool>,
     /// Icon buttons at the right end, after the value.
     actions: Vec<AnyElement>,
+    /// A line in the conversation: faded, with no hairlines, so a call
+    /// reads as a note between the answers rather than a form's row.
+    quiet: bool,
 }
 
 impl RecordRow {
@@ -686,6 +705,13 @@ impl RecordRow {
         self.value_column = true;
         self
     }
+
+    /// Sets the row as a line in the conversation: faded text, no
+    /// hairline under it or above what it opens to, a lower floor.
+    pub(super) fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
 }
 
 impl Styled for RecordRow {
@@ -721,6 +747,9 @@ impl RenderOnce for RecordRow {
             .min_w_0()
             .gap_1()
             .when(self.mono, |content| content.font(fact_face()).text_xs())
+            .when(self.quiet && !self.mono, |content| {
+                content.text_color(muted)
+            })
             .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
             .children(self.lead.map(|lead| {
                 div()
@@ -774,6 +803,8 @@ impl RenderOnce for RecordRow {
                 .child(content)
         });
         let open = below.is_some();
+        let quiet = self.quiet;
+        let line = if quiet { cx.theme().transparent } else { line };
         let row = self
             .base
             .group(ICON_HOVER)
@@ -784,7 +815,11 @@ impl RenderOnce for RecordRow {
             .gap_2p5()
             .px_1()
             .py_1()
-            .min_h(px(RECORD_ROW_HEIGHT))
+            .min_h(px(if quiet {
+                QUIET_ROW_HEIGHT
+            } else {
+                RECORD_ROW_HEIGHT
+            }))
             .when(expandable.is_some(), |row| {
                 row.rounded(cx.theme().radius)
                     .hover(move |style| style.bg(hover))
@@ -894,8 +929,12 @@ pub(super) const ICON_INSET: f32 = (ICON_BUTTON - IconSize::Toolbar.px()) / 2.;
 /// so do the bars above it.
 pub(super) const BOX_PAD: f32 = 12.;
 
-/// The space above and below the hairline between two entries.
-pub(super) const ENTRY_SPACE: f32 = 18.;
+/// The composer's corner: rounder than a card's, as a thing that floats.
+pub(super) const COMPOSER_RADIUS: f32 = 10.;
+
+/// The space above each question after the first: entries are told apart
+/// by room and the question's bubble, not by a hairline.
+pub(super) const ENTRY_SPACE: f32 = 28.;
 
 /// What sits between the transcript and the composer (`surfaces::bar`
 /// items, the composer's strips, the read-only card), and the composer's
@@ -912,9 +951,10 @@ pub(super) fn column_box(content: impl IntoElement) -> Div {
     div().px(px(ENTRY_TEXT - BOX_PAD - 1.)).child(content)
 }
 
-/// The line an entry opens with, above its question: `№ n` and its time in
-/// faded fact text on the text edge; the entry whose turn runs has a solid
-/// teal dot before the number that gently breathes while active.
+/// An entry's quiet head beside its question's bubble, at its foot:
+/// `№ n` and its time in faded fact text. It shows while the pointer is
+/// over the entry; the entry whose turn runs keeps it, with a solid teal
+/// dot before the number that gently breathes.
 pub(super) fn entry_head(
     number: Option<usize>,
     time: Option<SharedString>,
@@ -946,38 +986,55 @@ pub(super) fn entry_head(
         .children(time.map(|time| fact(time, cx)))
 }
 
-/// The hairline between two entries, across the text column; the question
-/// row draws it at its top, with `ENTRY_SPACE` above and below.
-pub(super) fn entry_rule(cx: &App) -> Div {
-    div().w_full().flex_none().h(px(1.)).bg(cx.theme().border)
-}
-
 /// How an entry's number is written in its head.
 pub(super) fn entry_label(number: usize) -> String {
     format!("№ {number}")
 }
 
-/// How high a folded question stands: three lines of the title face.
+/// The size of reading text, the answers' and the questions', in rems:
+/// 15 px when the body is 14, a step above the interface around it so the
+/// record is the thing read. Moves with the General text-size setting.
+pub(super) const READING_SIZE: f32 = 15. / 16.;
+
+/// The line height of an answer: open enough for a long Chinese passage.
+pub(super) const ANSWER_LEADING: f32 = 1.75;
+
+/// The line height of a question in its bubble.
+pub(super) const QUESTION_LEADING: f32 = 1.6;
+
+/// Reading text: the body face at `READING_SIZE`, at `leading`. Answers
+/// and questions are set in it; the interface around them stays body text.
+pub(super) fn reading_text(leading: f32, cx: &App) -> Div {
+    div()
+        .font(body_face(cx))
+        .text_size(rems(READING_SIZE))
+        .line_height(relative(leading))
+}
+
+/// How many lines of a folded question show.
 pub(super) const QUESTION_FOLD_LINES: f32 = 3.;
 
-/// The question that opens an entry, left-aligned on the paper with no
-/// bubble: a short one (`present::title_question`) in the Title role, the
-/// serif at its regular weight; a longer one as body text in ink. A long one is cut
-/// to three lines while `folded`.
-pub(super) fn question(title: bool, folded: bool, cx: &App) -> Div {
-    // A line of the title (18 px at 1.45) or of body text (14 px at 1.5),
-    // in rems.
-    let line = (if title { 18. * 1.45 } else { 14. * 1.5 }) / 16.;
-    div()
-        .when(title, |question| {
-            question.font(serif()).text_lg().line_height(relative(1.45))
-        })
-        .when(!title, |question| {
-            question.font(body_face(cx)).line_height(relative(1.5))
-        })
+/// The question that opens an entry: reading text in a quiet bubble of the
+/// margin's colour at the column's right, at most four fifths of its
+/// width (it gives way first to the actions beside it), its corner by the column's edge squared off. The answer below it
+/// is the thing read, so the question does not speak louder than it. A
+/// long one is cut to three lines while `folded`.
+pub(super) fn question(folded: bool, cx: &App) -> Div {
+    let line = 15. * QUESTION_LEADING / 16.;
+    let round = px(14.);
+    reading_text(QUESTION_LEADING, cx)
+        .min_w_0()
+        .max_w(relative(0.8))
+        .px_3p5()
+        .py_2p5()
+        .bg(cx.theme().accent)
+        .rounded_tl(round)
+        .rounded_tr(round)
+        .rounded_bl(round)
+        .rounded_br(px(4.))
         .when(folded, |question| {
             question
-                .max_h(rems(line * QUESTION_FOLD_LINES))
+                .max_h(rems(line * QUESTION_FOLD_LINES + 1.25))
                 .overflow_hidden()
         })
 }
@@ -1688,7 +1745,7 @@ impl RenderOnce for OnOff {
 }
 
 /// The widest a conversation runs, its rows' own padding included.
-pub(super) const READING_WIDTH: f32 = 800.;
+pub(super) const READING_WIDTH: f32 = 760.;
 
 /// The widest the home page's column runs.
 pub(super) const HOME_WIDTH: f32 = 880.;
@@ -2464,7 +2521,7 @@ mod tests {
         DISPLAY_WEIGHT, DialogWidth, ICON_BUTTON, IconSize, OWN_TITLE_BAR, READING_WIDTH,
         RECORD_ROW_HEIGHT, SERIF_FALLBACK_SERIFS, SERIF_FALLBACKS, StampKind, TITLE_BAR_HEIGHT,
         TITLE_WEIGHT, TRAFFIC_LIGHTS, TRAFFIC_LIGHTS_INSET, dialog, record_row, rows_of,
-        stamp_shade, switch, window_titlebar,
+        stamp_boxed, stamp_shade, switch, window_titlebar,
     };
 
     /// Every `.rs` file under `src`, with its path.
@@ -2858,6 +2915,8 @@ mod tests {
             ("workspace/files_panel.rs", "files_menu"),
             ("workspace/files_panel.rs", "file_preview_menu"),
             ("workspace/tabs_view.rs", "waiting_list"),
+            // The composer floats a little over the end of the record.
+            ("workspace/shell.rs", "render_composer"),
         ];
         let mut found = Vec::new();
         for (path, text) in sources() {
@@ -3489,12 +3548,17 @@ mod tests {
             .split("// An answer with no text draws nothing")
             .nth(1)
             .expect("the answer arm");
-        assert!(answer.contains(".font(surfaces::body_face(cx))"));
+        assert!(answer.contains("surfaces::reading_text(surfaces::ANSWER_LEADING, cx)"));
+        let reading = include_str!("surfaces.rs")
+            .split("pub(super) fn reading_text(")
+            .nth(1)
+            .expect("reading text");
+        assert!(reading.contains(".font(body_face(cx))"));
         let question = include_str!("surfaces.rs")
             .split("pub(super) fn question(")
             .nth(1)
             .expect("the question");
-        assert!(question.contains("question.font(body_face(cx))"));
+        assert!(question.contains("reading_text(QUESTION_LEADING, cx)"));
     }
 
     #[test]
@@ -3538,7 +3602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stamp_is_a_word_in_a_hairline_box_that_reads_on_the_page_in_both_themes() {
+    fn a_stamp_is_a_word_boxed_only_when_it_asks_to_be_seen_and_reads_in_both_themes() {
         use crate::present::Tone;
         assert_eq!(
             StampKind::ALL.map(StampKind::icon),
@@ -3566,6 +3630,12 @@ mod tests {
         assert!(shape.contains(".font(fact_face())"));
         assert!(shape.contains(".rounded(px(STAMP_RADIUS))"));
         assert!(!shape.contains(".bg("));
+        // Only what asks to be seen keeps the hairline box.
+        assert!(shape.contains("stamp_boxed(kind)"));
+        assert!(stamp_boxed(StampKind::Failed));
+        assert!(stamp_boxed(StampKind::Waiting));
+        assert!(!stamp_boxed(StampKind::Success));
+        assert!(!stamp_boxed(StampKind::Running));
         let users: Vec<_> = files
             .iter()
             .filter(|(_, text)| code(text).contains("surfaces::stamp_with("))
@@ -3646,8 +3716,11 @@ mod tests {
         assert!(render.contains(".w(rems(self.time_width / 16.))"));
         assert!(render.contains(".gap_2p5()"));
         assert!(render.contains(".w(IconSize::Inline.rems())"));
-        assert!(render.contains(".min_h(px(RECORD_ROW_HEIGHT))"));
+        assert!(render.contains("RECORD_ROW_HEIGHT"));
         assert!(render.contains(".border_b_1()"));
+        // A quiet row (a call in the conversation) draws no hairline.
+        assert!(render.contains("let line = if quiet { cx.theme().transparent } else { line };"));
+        assert!(record_row("r", "ls").quiet().quiet);
         assert!(
             free_function(surfaces, "record_group")
                 .unwrap()
@@ -3851,23 +3924,28 @@ mod tests {
         assert!(!code(shell).contains("entry_gutter"));
         let body = method(shell, "row_body").unwrap();
         let user = arm(body, "user", "\"tool\" => {");
-        // An entry opens with its head, numbered by one function, through
-        // one helper; a hairline above it, none before the first.
+        // An entry opens with its question, numbered by one function; its
+        // head goes under the bubble through one helper, and no hairline
+        // stands between entries.
         assert!(user.contains("present::entry_number(&self.rows, index, self.earlier_users)"));
-        assert!(user.contains("surfaces::entry_head(number, time, live, cx)"));
+        assert!(user.contains("surfaces::entry_head(number, time.clone(), live, cx)"));
         assert!(user.contains("let first = index == 0;"));
-        assert!(user.contains(".when(!first, |message| {"));
-        assert!(user.contains("surfaces::entry_rule(cx)"));
+        assert!(user.contains("px(surfaces::ENTRY_SPACE)"));
+        assert!(!code(surfaces).contains("fn entry_rule("));
         let head = free_function(code(surfaces), "entry_head").unwrap();
         assert!(head.contains(".bg(cx.theme().primary)"));
         assert!(head.contains("fact(entry_label(number), cx)"));
         assert!(!head.contains(".border_l"));
-        // The question is a title on the paper: no bubble, no fill, not to
-        // the right.
+        // The question is a quiet bubble at the column's right, in reading
+        // text, not a serif title; the head shows on hover unless live.
         assert!(user.contains("surfaces::question("));
-        for bubble in [".bg(", ".rounded(", ".items_end()", ".justify_end()"] {
-            assert!(!user.contains(bubble), "the question uses {bubble}");
-        }
+        assert!(user.contains(".items_end()"));
+        assert!(user.contains(".justify_end()"));
+        assert!(user.contains(".group_hover(MESSAGE"));
+        let question = free_function(code(surfaces), "question").unwrap();
+        assert!(question.contains("reading_text(QUESTION_LEADING, cx)"));
+        assert!(question.contains(".bg(cx.theme().accent)"));
+        assert!(!question.contains("serif()"));
         // Tool calls, thoughts, reviews and branches brought back are
         // record rows, drawn only through `record_row`.
         let tool = arm(body, "tool", "\"reasoning\" if");
@@ -3890,12 +3968,10 @@ mod tests {
             assert!(!rest.contains(".border_1()"), "{name}");
         }
         let record = method(shell, "transcript_record").unwrap();
-        assert!(record.contains("surfaces::record_group("));
-        // A short question is a title, a long one body text, on the text
-        // edge; their actions lie over the head's right end.
-        assert!(user.contains("present::title_question(&text)"));
+        assert!(record.contains("record.quiet()"));
+        assert!(!record.contains("surfaces::record_group("));
+        // The question's right edge is the text edge.
         assert!(user.contains(".px(px(surfaces::ENTRY_TEXT))"));
-        assert!(user.contains(".absolute()"));
         // A call that runs something is one row, the run's: its title,
         // state and time, ask aside and open in Runs at its end, and the
         // rest of its card only when it is opened.
@@ -4195,14 +4271,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {name}"))
         };
         let organise = file("workspace/organise_view.rs");
-        // A conversation's state is an icon in its colour with the word as
-        // its tooltip, not a word that takes the title's room.
+        // A conversation's state is its icon and word in its colour, on a
+        // quiet line under the title with when it was last active, so the
+        // title keeps the row's width.
         let row = method(organise, "session_row").unwrap();
         assert!(row.contains("present::session_mark("));
         assert!(row.contains(".tooltip("));
+        assert!(row.contains("home::clock(unix_now(), session.activity_at.max(session.ts))"));
         assert!(!row.contains("chip("));
-        // The open conversation is white with a hairline.
-        assert!(row.contains(".bg(cx.theme().popover).border_color(cx.theme().border)"));
+        // The open conversation is a soft ink ground: no white box, no
+        // teal bar, no hairline.
+        assert!(row.contains(".when(open && !selecting, |row| row.bg(ground))"));
+        assert!(!row.contains("cx.theme().popover"));
+        assert!(!row.contains("cx.theme().primary),\n"));
         // The list's heading: its icon and count, then at most three icon
         // buttons and More.
         let heading = method(organise, "render_list_heading").unwrap();
@@ -4848,10 +4929,13 @@ mod tests {
                 .unwrap()
                 .contains(".code_block_actions(")
         );
-        // Composer and wrapped search fields show the teal focus ring.
+        // The composer marks focus with a firmer ink line, not a teal ring
+        // that stays lit while it is in use; wrapped search fields keep the
+        // teal focus ring.
         let composer = method(shell, "render_composer").unwrap();
         assert!(composer.contains("self.composer.focus_handle(cx).is_focused(window)"));
-        assert!(composer.contains("cx.theme().ring"));
+        assert!(composer.contains("if focused { firm } else { cx.theme().input }"));
+        assert!(!composer.contains("cx.theme().ring"));
         assert!(
             free_function(surfaces, "field_focused")
                 .unwrap()
