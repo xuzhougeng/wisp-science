@@ -1,0 +1,69 @@
+{
+  "static_one_level": [
+    {
+      "name": "<scratch>/world/envs/rnaseq/bin/samtools",
+      "via": "script-line",
+      "error": null
+    },
+    {
+      "name": "<scratch>/world/envs/rnaseq/bin/bwa",
+      "via": "script-line",
+      "error": null
+    },
+    {
+      "name": "bzip2",
+      "via": "script-line",
+      "error": null
+    },
+    {
+      "name": "git",
+      "via": "script-line",
+      "error": null
+    }
+  ],
+  "observed_execs": [
+    {
+      "op": "process-exec*",
+      "path": "/bin/bash"
+    },
+    {
+      "op": "process-exec*",
+      "path": "<scratch>/world/envs/rnaseq/bin/samtools"
+    },
+    {
+      "op": "process-exec-interpreter",
+      "path": "/bin/sh"
+    },
+    {
+      "op": "process-exec*",
+      "path": "/bin/bash"
+    },
+    {
+      "op": "process-exec*",
+      "path": "<scratch>/world/envs/rnaseq/bin/bwa"
+    },
+    {
+      "op": "process-exec-interpreter",
+      "path": "/bin/sh"
+    },
+    {
+      "op": "process-exec*",
+      "path": "/bin/bash"
+    },
+    {
+      "op": "process-exec*",
+      "path": "/usr/bin/bzip2"
+    },
+    {
+      "op": "process-exec*",
+      "path": "/usr/bin/git"
+    },
+    {
+      "op": "process-exec*",
+      "path": "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+    }
+  ],
+  "wall_ms_seatbelt": 59.2,
+  "wall_ms_plain": 21.6,
+  "note": "static parse sees $T only as a variable; Seatbelt reports bzip2 and that /usr/bin/git execs the Xcode git"
+}
