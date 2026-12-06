@@ -1,0 +1,21 @@
+[package]
+name = "wisp-model-catalog"
+description = "models.dev model limits: distilled catalog, checked-in snapshot, and exact model-ID lookup."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Fetch models.dev over blocking HTTP. Only the desktop build script and the
+# snapshot refresh binary need it; runtime consumers stay network-free.
+fetch = ["dep:reqwest"]
+
+[[bin]]
+name = "refresh-model-catalog"
+path = "src/bin/refresh-model-catalog.rs"
+required-features = ["fetch"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"], optional = true }

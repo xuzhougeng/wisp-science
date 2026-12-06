@@ -7,13 +7,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-#[path = "src/model_catalog_shared.rs"]
-#[allow(dead_code)] // build.rs only uses distill(); the runtime uses the rest
-mod model_catalog_shared;
-
-const MODELS_DEV_API: &str = "https://models.dev/api.json";
 
 fn main() {
     purge_stale_seed_dirs();
@@ -38,14 +31,15 @@ fn main() {
 }
 
 /// Distill models.dev into `$OUT_DIR/model_catalog.json`, falling back to the
-/// committed snapshot when offline so builds and tests never require network.
+/// committed snapshot in `crates/wisp-model-catalog` when offline so builds and
+/// tests never require network. A refreshed snapshot rebuilds that
+/// build-dependency, which reruns this script.
 fn bake_model_catalog() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let dest = out_dir.join("model_catalog.json");
-    println!("cargo:rerun-if-changed=model_catalog.snapshot.json");
     println!("cargo:rerun-if-env-changed=WISP_CATALOG_OFFLINE");
     if std::env::var_os("WISP_CATALOG_OFFLINE").is_none() {
-        match fetch_distilled_catalog() {
+        match wisp_model_catalog::fetch_distilled() {
             Ok(json) => {
                 fs::write(&dest, json).expect("write distilled model catalog");
                 return;
@@ -53,49 +47,12 @@ fn bake_model_catalog() {
             Err(err) => {
                 println!(
                     "cargo:warning=models.dev fetch failed ({}); using bundled snapshot",
-                    error_chain(&*err)
+                    wisp_model_catalog::error_chain(&*err)
                 );
             }
         }
     }
-    let snapshot = manifest_dir().join("model_catalog.snapshot.json");
-    fs::copy(&snapshot, &dest).unwrap_or_else(|e| {
-        panic!(
-            "model catalog unavailable: no network and {} ({e}); \
-             run scripts/refresh_model_catalog.sh once with network",
-            snapshot.display()
-        )
-    });
-}
-
-fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
-    let mut out = err.to_string();
-    let mut source = err.source();
-    while let Some(cause) = source {
-        out.push_str(&format!(" <- {cause}"));
-        source = cause.source();
-    }
-    out
-}
-
-fn fetch_distilled_catalog() -> Result<String, Box<dyn std::error::Error>> {
-    let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20));
-    // curl-style env proxy, lowercase first: some sandboxes export a dead
-    // HTTPS_PROXY next to a working https_proxy; reqwest's system-proxy picks
-    // the wrong one, so resolve explicitly.
-    let proxy = ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
-        .iter()
-        .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()));
-    if let Some(proxy) = proxy {
-        builder = builder.proxy(reqwest::Proxy::https(proxy)?);
-    }
-    let body = builder
-        .build()?
-        .get(MODELS_DEV_API)
-        .send()?
-        .error_for_status()?
-        .text()?;
-    Ok(model_catalog_shared::distill(&body)?)
+    fs::write(&dest, wisp_model_catalog::SNAPSHOT_JSON).expect("write model catalog snapshot");
 }
 
 fn purge_stale_seed_dirs() {

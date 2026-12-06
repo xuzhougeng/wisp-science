@@ -2,10 +2,10 @@ name: Headless Linux Server
 
 on:
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "deploy/server/**", "src-tauri/model_catalog.snapshot.json", "src-tauri/src/model_catalog_shared.rs", ".github/workflows/server.yml"]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "deploy/server/**", ".github/workflows/server.yml"]
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "deploy/server/**", "src-tauri/model_catalog.snapshot.json", "src-tauri/src/model_catalog_shared.rs", ".github/workflows/server.yml"]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "deploy/server/**", ".github/workflows/server.yml"]
   workflow_dispatch:
 
 permissions:

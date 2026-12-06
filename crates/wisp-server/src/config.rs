@@ -3,11 +3,9 @@ use std::{net::SocketAddr, path::PathBuf};
 use wisp_llm::{ProviderConfig, ProviderKind};
 use wisp_sync::RemoteCode;
 
-// Use the exact lookup and checked-in catalog also used by the desktop. No
-// network fetch or Tauri build is required for the server.
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/model_catalog_shared.rs"]
-mod catalog;
+// The exact lookup and checked-in snapshot from `wisp-model-catalog`, which
+// the desktop also uses. No network fetch is required for the server.
+use wisp_model_catalog as catalog;
 
 /// The model a turn runs on, with the exact-ID catalog limits already applied.
 #[derive(Clone)]
@@ -78,12 +76,8 @@ impl ModelConfig {
             ProviderKind::OpenAiCodex => "openai_codex",
             ProviderKind::OpenAiChatGpt => "openai_chatgpt",
         };
-        let catalog: catalog::Catalog = serde_json::from_str(include_str!(
-            "../../../src-tauri/model_catalog.snapshot.json"
-        ))
-        .ok()?;
         catalog::lookup(
-            &catalog,
+            catalog::snapshot(),
             provider,
             &self.provider.base_url,
             &self.provider.model,
@@ -124,10 +118,7 @@ impl ModelConfig {
         let mut provider = ProviderConfig::openai(&url, required("WISP_API_KEY")?, &model);
         provider.kind = kind;
         provider.reasoning_effort = get("WISP_REASONING_EFFORT").filter(|v| !v.trim().is_empty());
-        let catalog: catalog::Catalog = serde_json::from_str(include_str!(
-            "../../../src-tauri/model_catalog.snapshot.json"
-        ))?;
-        let entry = catalog::lookup(&catalog, &provider_name, &url, &model);
+        let entry = catalog::lookup(catalog::snapshot(), &provider_name, &url, &model);
         let context = positive(&get, "WISP_MAX_CONTEXT")?;
         let output = positive(&get, "WISP_MAX_TOKENS")?;
         let (context, output) = match entry {
@@ -166,13 +157,12 @@ impl ModelConfig {
             config: mut provider,
             info,
         } = connection;
-        let catalog: Option<catalog::Catalog> = serde_json::from_str(include_str!(
-            "../../../src-tauri/model_catalog.snapshot.json"
-        ))
-        .ok();
-        let entry = catalog.as_ref().and_then(|catalog| {
-            catalog::lookup(catalog, "openai", &provider.base_url, &provider.model)
-        });
+        let entry = catalog::lookup(
+            catalog::snapshot(),
+            "openai",
+            &provider.base_url,
+            &provider.model,
+        );
         if info.output.is_none() {
             if let Some(output) = entry.map(|entry| entry.o).filter(|tokens| *tokens >= 16) {
                 provider.max_tokens = output;

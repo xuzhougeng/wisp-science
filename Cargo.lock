@@ -8268,6 +8268,7 @@ dependencies = [
  "wisp-dto",
  "wisp-llm",
  "wisp-mcp",
+ "wisp-model-catalog",
  "wisp-runs",
  "wisp-runtime",
  "wisp-skills",
@@ -8353,6 +8354,15 @@ dependencies = [
  "windows-sys 0.61.2",
  "wisp-llm",
  "wisp-tools",
+]
+
+[[package]]
+name = "wisp-model-catalog"
+version = "1.27.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8453,6 +8463,7 @@ dependencies = [
  "wisp-dto",
  "wisp-llm",
  "wisp-mcp",
+ "wisp-model-catalog",
  "wisp-paths",
  "wisp-runs",
  "wisp-runtime",
@@ -8610,6 +8621,7 @@ dependencies = [
  "wisp-dto",
  "wisp-llm",
  "wisp-mcp",
+ "wisp-model-catalog",
  "wisp-paths",
  "wisp-runs",
  "wisp-runtime",

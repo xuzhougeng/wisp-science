@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/wisp-llm",
+    "crates/wisp-model-catalog",
     "crates/wisp-core",
     "crates/wisp-tools",
     "crates/wisp-store",
@@ -89,6 +90,7 @@ wisp-paths = { path = "crates/wisp-paths" }
 wisp-sync = { path = "crates/wisp-sync" }
 wisp-dto = { path = "crates/wisp-dto" }
 wisp-app = { path = "crates/wisp-app" }
+wisp-model-catalog = { path = "crates/wisp-model-catalog" }
 
 [profile.release]
 codegen-units = 1
