@@ -38,7 +38,11 @@ pages and confirms sending them to an existing project conversation. Only select
 compressed copies and optional text are sent; this starts a conversation turn.
 Unknown delivery is not automatically retried. See the [iOS guide](../apps/ios/README.md)
 for limits, storage and offline manual checks.
-The desktop dials out to your own `wisp-relay`; no inbound port is opened on
+Every host serves the same commands to the phones and the web page: the GPUI
+desktop and the headless Linux server serve what the WebView desktop served
+(the list is `wisp_dto::remote_access::COMMANDS`), so research history, the
+checklist, queueing, photo uploads and inline pictures work against any of
+them. The desktop dials out to your own `wisp-relay`; no inbound port is opened on
 the computer. One relay serves any number of computers: each computer has its
 own connection code, and browsers reach the computer whose code they hold.
 
@@ -359,12 +363,14 @@ needed.
   sync can edit plan titles, dates and status, but cannot assign or execute work.
   Terminal input, kernel execution, file save and file actions, references,
   reordering or editing the queue, and ACP conversations are not available
-  remotely. Approvals apply once; a remote browser cannot grant
-  session/project/global permissions. Browser and iOS turns default to asking
-  before mutating tools. Full Permission explicitly enabled on the desktop for
-  that same conversation also applies to its remote turns, including a running turn.
-  Each turn uses its target conversation's grant. Explicit tool denials,
-  mandate review constraints and lab-mail approvals remain in force.
+  remotely. Every host serves exactly the shared list and refuses anything
+  else. Approvals apply once; a remote browser cannot grant
+  session/project/global permissions. Which approvals a remote turn asks
+  for depends on the host; see *Remote turns and approvals* below. Full
+  Permission explicitly enabled on the desktop for that same conversation
+  also applies to its remote turns, including a running turn. Each turn uses
+  its target conversation's grant. Explicit tool denials, mandate review
+  constraints and lab-mail approvals remain in force.
 - **Bounded picture uploads.** A browser can add a picture to its own message.
   The desktop accepts at most 768 KiB, checks that the bytes are a JPEG, PNG or
   WebP, picks the file name itself and stores it under `uploads/`. A message
@@ -383,11 +389,20 @@ needed.
   text, never interpreted.
 - **One oversized reply cannot drop the tunnel.** A reply that would exceed the
   relay's frame limit is answered with an error for that request only.
-- **Remote turns always ask.** Messages sent from the web run with the same
-  origin as IM channels: writing files, editing and running shell commands
-  require approval even if the desktop default is Allow. A message queued from
-  the web keeps that origin while it waits, so it asks too. Inserting a queued
-  message into the running turn stays a desktop action.
+- **Remote turns and approvals.** On the WebView desktop, messages sent from
+  the web run with the same origin as IM channels: writing files, editing and
+  running shell commands require approval even if the desktop default is
+  Allow, unless that conversation has its own Full Permission. On the GPUI
+  desktop and the headless server, a remote message currently starts its turn
+  as a desktop message does, so it follows the project's approval mode: with
+  the default per-tool rules, changing tools ask unless the conversation has
+  Full Permission or the tool was allowed for good on the desktop; with
+  Auto-approve or Full bypass chosen on the desktop they run without asking
+  from the phone as well. Whether remote turns should always ask on these
+  hosts too is an open decision. A message queued from the web keeps its
+  remote origin while it waits, so whatever rule applies to a remote send
+  applies to it. Inserting a queued message into the running turn stays a
+  desktop action.
 - **The loopback native broker is unchanged.** It still rejects any request
   with a browser `Origin`; the web page never talks to the computer directly.
 
@@ -414,8 +429,13 @@ the desktop's outbound connection. The desktop host name comes from
 | Cloudflare edition of the rendezvous (same envelopes, one Durable Object per code) | `crates/wisp-sync/cloudflare/relay.mjs`, tests in `relay.test.mjs` |
 | Web client (vanilla JS, `textContent` only, strict CSP) | `crates/wisp-sync/src/remote.{html,js}` |
 | Browser test of that page against a fake sealed-frame host | `crates/wisp-sync/web-tests/remote-web.spec.ts` |
-| Desktop tunnel, allowlist, settings commands | `src-tauri/src/channels/remote.rs` |
-| Remote actor stamp and IM-origin turns | `Broker::remote` in `native_settings.rs`, `remote_turn` in `native_conversations.rs` |
+| The remote command list every host serves | `wisp_dto::remote_access::COMMANDS` in `crates/wisp-dto/src/remote_access.rs` |
+| GPUI and headless hosts: request checks, research, queue, photos, pictures | `crates/wisp-server/src/remote_commands.rs`, run by `Server::execute` in `crates/wisp-server/src/lib.rs` |
+| GPUI desktop tunnel to the relay | `crates/wisp-server/src/remote_access.rs` |
+| Headless server's own endpoint | `crates/wisp-sync/src/direct.rs` |
+| Remote origin of a sent or queued message | `MessageOrigin` in `crates/wisp-server/src/queue.rs` |
+| WebView desktop tunnel, allowlist, settings commands | `src-tauri/src/channels/remote.rs` |
+| WebView remote actor stamp and IM-origin turns | `Broker::remote` in `native_settings.rs`, `remote_turn` in `native_conversations.rs` |
 
 Relay ↔ host envelopes are plain JSON (`{"t":"open"|"msg"|"close","c":<browser>,"d":<sealed>}`).
 Sealed frames are `base64(iv ‖ ciphertext ‖ tag)`. The host's first sealed

@@ -5,8 +5,12 @@
 //!
 //! The next one waits while the last turn failed, or while it ended on a
 //! question or a plan for the user, so it is never taken for the answer.
+//!
+//! A message keeps who wrote it while it waits: one queued from a phone or
+//! the relay's web page starts its turn as a remote message, as if it had
+//! been sent when its turn came.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use anyhow::{ensure, Result};
 use wisp_dto::native_conversations::SendRequest;
@@ -15,6 +19,36 @@ use crate::Server;
 
 /// How many messages may wait in one conversation.
 pub const LIMIT: usize = 10;
+
+/// How many remote request ids a conversation remembers, so a phone that
+/// sends the same queued message again gets the first answer back.
+const REQUEST_LEDGER: usize = 1024;
+
+/// Who wrote a message: this desktop, or a remote client (a phone or the
+/// relay's web page) over the encrypted tunnel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MessageOrigin {
+    #[default]
+    Desktop,
+    Remote,
+}
+
+impl MessageOrigin {
+    /// The origin the message's turn starts with: the one place where a
+    /// remote message's approval floor is decided, for sending and queueing
+    /// alike.
+    pub(crate) fn turn_origin(self) -> crate::channels::TurnOrigin {
+        match self {
+            Self::Desktop => crate::channels::TurnOrigin::Desktop,
+            // Still the desktop's, as remote sends were before queueing came
+            // over the tunnel: the conversation's own permission and the
+            // project's approval mode apply. Whether remote turns should
+            // instead always ask before changes (the WebView host's IM floor)
+            // is an open decision; changing it here changes both paths.
+            Self::Remote => crate::channels::TurnOrigin::Desktop,
+        }
+    }
+}
 
 /// A message waiting for its conversation's turn to end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,9 +60,34 @@ pub struct QueuedMessage {
     pub attachments: Vec<String>,
     /// What it refers to, as a message's references.
     pub references: Vec<wisp_dto::ComposerReferenceArg>,
+    /// Who wrote it; its turn starts with that origin.
+    pub origin: MessageOrigin,
 }
 
 impl QueuedMessage {
+    /// What it says and carries, hashed: a remote client names the message
+    /// it acts on by id and this, so a message changed meanwhile is not
+    /// the one it meant.
+    pub fn digest(&self) -> String {
+        wisp_sync::sha256_hex(
+            &serde_json::to_vec(&(&self.message, &self.attachments, &self.references))
+                .expect("a queued message serializes"),
+        )
+    }
+
+    /// The message as a client's queue lists it, with its id as a decimal
+    /// string so no client rounds it.
+    pub fn item(&self) -> wisp_dto::native_queue::QueueItem {
+        wisp_dto::native_queue::QueueItem {
+            id: self.id.to_string(),
+            digest: self.digest(),
+            state: "queued".into(),
+            message: self.message.clone(),
+            attachments: self.attachments.clone(),
+            references: self.references.clone(),
+        }
+    }
+
     /// The message as a turn of `session`'s, with a request id of its own.
     fn request(&self, session: &str) -> SendRequest {
         SendRequest {
@@ -51,6 +110,8 @@ pub(crate) struct Waiting {
     project: String,
     messages: VecDeque<QueuedMessage>,
     next_id: u64,
+    /// Remote request ids already queued, with the message's id and digest.
+    requests: HashMap<String, (u64, String)>,
 }
 
 impl Waiting {
@@ -62,6 +123,24 @@ impl Waiting {
         message: &str,
         attachments: Vec<String>,
         references: Vec<wisp_dto::ComposerReferenceArg>,
+    ) -> Result<u64> {
+        self.push_from(
+            project,
+            message,
+            attachments,
+            references,
+            MessageOrigin::Desktop,
+        )
+    }
+
+    /// [`Self::push`], for a message `origin` wrote.
+    pub(crate) fn push_from(
+        &mut self,
+        project: &str,
+        message: &str,
+        attachments: Vec<String>,
+        references: Vec<wisp_dto::ComposerReferenceArg>,
+        origin: MessageOrigin,
     ) -> Result<u64> {
         let message = message.trim();
         ensure!(
@@ -79,8 +158,45 @@ impl Waiting {
             message: message.to_owned(),
             attachments,
             references,
+            origin,
         });
         Ok(self.next_id)
+    }
+
+    /// [`Self::push_from`] once per `request_id`: the same request again
+    /// gets the id it was given, whether or not the message still waits,
+    /// and another message under the same id is refused.
+    pub(crate) fn push_request(
+        &mut self,
+        request_id: &str,
+        project: &str,
+        message: &str,
+        attachments: Vec<String>,
+        references: Vec<wisp_dto::ComposerReferenceArg>,
+        origin: MessageOrigin,
+    ) -> Result<u64> {
+        let digest = QueuedMessage {
+            id: 0,
+            message: message.trim().to_owned(),
+            attachments: attachments.clone(),
+            references: references.clone(),
+            origin,
+        }
+        .digest();
+        if let Some((id, previous)) = self.requests.get(request_id) {
+            ensure!(
+                *previous == digest,
+                "Queued request ID was already used for another message"
+            );
+            return Ok(*id);
+        }
+        ensure!(
+            self.requests.len() < REQUEST_LEDGER,
+            "Too many queued requests in this conversation"
+        );
+        let id = self.push_from(project, message, attachments, references, origin)?;
+        self.requests.insert(request_id.to_owned(), (id, digest));
+        Ok(id)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -161,6 +277,33 @@ impl Server {
         Ok(id)
     }
 
+    /// Keeps a message a remote client queued, once per request id, as
+    /// [`Self::queue_message`] keeps the desktop's: the message remembers
+    /// that it came from the tunnel and its turn starts as a remote one.
+    pub(crate) async fn queue_remote_message(
+        &self,
+        project: &str,
+        request: SendRequest,
+    ) -> Result<u64> {
+        self.own_conversation(project, &request.session_id).await?;
+        self.ensure_not_frozen_branch(&request.session_id).await?;
+        let id = self
+            .session(&request.session_id)
+            .queue
+            .lock()
+            .unwrap()
+            .push_request(
+                &request.request_id,
+                project,
+                &request.message,
+                request.attachments,
+                request.references,
+                MessageOrigin::Remote,
+            )?;
+        self.drain_later(&request.session_id);
+        Ok(id)
+    }
+
     /// What waits in a conversation, first to go first.
     pub async fn queued_messages(
         &self,
@@ -227,12 +370,7 @@ impl Server {
         let root = self.project_root(project).await?;
         let request = next.request(session);
         match self
-            .start_turn(
-                project,
-                &root,
-                request,
-                crate::channels::TurnOrigin::Desktop,
-            )
+            .start_turn(project, &root, request, next.origin.turn_origin())
             .await
         {
             Ok(_) => Ok(true),
@@ -289,12 +427,7 @@ impl Server {
         };
         let request = next.request(session);
         if let Err(error) = self
-            .start_turn(
-                &project,
-                &root,
-                request,
-                crate::channels::TurnOrigin::Desktop,
-            )
+            .start_turn(&project, &root, request, next.origin.turn_origin())
             .await
         {
             // Refused (a turn began meanwhile, or the conversation became
@@ -333,6 +466,36 @@ mod tests {
             waiting.push("p", &format!("m{n}"), vec![], vec![]).unwrap();
         }
         assert!(waiting.push("p", "over", vec![], vec![]).is_err());
+    }
+
+    #[test]
+    fn a_remote_request_is_queued_once_and_keeps_its_origin() {
+        let mut waiting = Waiting::default();
+        let remote = MessageOrigin::Remote;
+        let first = waiting
+            .push_request("r1", "p", "look", vec![], vec![], remote)
+            .unwrap();
+        assert_eq!(
+            waiting
+                .push_request("r1", "p", " look ", vec![], vec![], remote)
+                .unwrap(),
+            first
+        );
+        assert!(waiting
+            .push_request("r1", "p", "other", vec![], vec![], remote)
+            .is_err());
+        let desktop = waiting.push("p", "mine", vec![], vec![]).unwrap();
+        let listed = waiting.list();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].origin, MessageOrigin::Remote);
+        assert_eq!(listed[0].item().id, first.to_string());
+        assert_eq!(listed[0].item().digest, listed[0].digest());
+        assert_eq!(listed[1].id, desktop);
+        assert_eq!(listed[1].origin, MessageOrigin::Desktop);
+        // Taken to be sent and put back, it is still the remote message.
+        let (_, next) = waiting.next().unwrap();
+        waiting.put_back(next);
+        assert_eq!(waiting.list()[0].origin, MessageOrigin::Remote);
     }
 
     #[test]

@@ -13,6 +13,8 @@ mod native_mcp_oauth;
 mod native_media;
 #[path = "native_update_tests.rs"]
 mod native_updates;
+#[path = "remote_commands_tests.rs"]
+mod remote_commands_tests;
 #[path = "subagent_permission_tests.rs"]
 mod session_permissions;
 #[path = "workflow_acp_tests.rs"]
@@ -7972,7 +7974,8 @@ async fn desktop_messages_carry_project_files_and_turn_scoped_references() {
         "data/counts.csv"
     );
 
-    // The remote send command still takes text only.
+    // A remote send carries only pictures it sent itself, which wait
+    // under uploads/: a project file is not one of them.
     let refused = call(
         &server,
         "native_conversation_send",
@@ -7982,7 +7985,7 @@ async fn desktop_messages_carry_project_files_and_turn_scoped_references() {
     )
     .await
     .unwrap_err();
-    assert!(refused.contains("text messages"), "{refused}");
+    assert!(refused.contains("pictures sent"), "{refused}");
     server.shutdown().await;
 }
 

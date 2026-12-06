@@ -9587,7 +9587,7 @@ pub struct HostStorage {
     pub saved: bool,
 }
 pub use crate::project_sync::{ProjectSyncInfo, ProjectSyncResult, SyncSettings};
-pub use crate::queue::QueuedMessage;
+pub use crate::queue::{MessageOrigin, QueuedMessage};
 pub use crate::quick_actions::{QuickAction, QuickActionInput};
 pub use crate::remote_access::{RemoteAccess, RemoteState};
 pub use crate::remote_dir::RemoteDirectory;

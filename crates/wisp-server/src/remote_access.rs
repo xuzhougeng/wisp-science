@@ -1,14 +1,15 @@
 //! Remote web access from the desktop: this host dials out to a
-//! self-hosted `wisp-relay`, and a browser that holds the connection code
-//! reaches the same short list of commands a headless server offers. No
-//! inbound port is opened. Frames are sealed end to end with a key made
-//! from the code, so the relay sees neither requests nor transcripts.
+//! self-hosted `wisp-relay`, and a phone or browser that holds the
+//! connection code reaches the commands in `wisp_dto::remote_access::
+//! COMMANDS`, the same list a headless server serves on its own endpoint
+//! and the whole list the iOS app, the Android app and the relay's page
+//! use. Both go through `Server::execute` and its checks. No inbound
+//! port is opened. Frames are sealed end to end with a key made from the
+//! code, so the relay sees neither requests nor transcripts.
 //!
-//! The tunnel follows `src-tauri/src/channels/remote.rs`, which cannot be
-//! shared from here because it lives in the Tauri shell. Whether it is on
-//! and the relay's address are kept under the WebView's settings keys;
-//! the relay token and the code are kept in the secret store under this
-//! data directory's own names, never in SQLite.
+//! Whether it is on and the relay's address are kept under the WebView's
+//! settings keys; the relay token and the code are kept in the secret
+//! store under this data directory's own names, never in SQLite.
 
 use std::{
     collections::HashMap,
@@ -453,5 +454,30 @@ impl Server {
             tunnel.clients.clone(),
             stopped,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_reply_fails_one_request_instead_of_the_tunnel() {
+        let key = RemoteCode::generate().unwrap().key();
+        let open = |sealed: String| -> Value {
+            let plain = open_frame(&key, HOST_TO_CLIENT, &sealed).unwrap();
+            serde_json::from_slice::<Value>(&plain).unwrap()["response"].clone()
+        };
+        let small = open(seal_reply(&key, "1", Ok(json!({"text": "ok"}))).unwrap());
+        assert_eq!(small["result"]["text"], "ok");
+        assert!(small["error"].is_null());
+
+        let huge = Value::String("x".repeat(REMOTE_HOST_MAX_FRAME_BYTES));
+        let sealed = seal_reply(&key, "2", Ok(huge)).unwrap();
+        assert!(sealed.len() < MAX_REPLY_BYTES);
+        let reply = open(sealed);
+        assert_eq!(reply["id"], "2");
+        assert!(reply["result"].is_null());
+        assert_eq!(reply["error"], "This is too large to show remotely");
     }
 }

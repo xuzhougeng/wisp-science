@@ -58,6 +58,7 @@ pub mod queue;
 mod quick_actions;
 mod recaps;
 mod remote_access;
+mod remote_commands;
 mod remote_dir;
 mod remote_file;
 mod research_archive;
@@ -112,19 +113,9 @@ const PROJECT: &str = "server";
 /// What a conversation is told while an exploration round froze its
 /// project, as the WebView says it.
 const EXPLORATION_FROZEN_NOTE: &str = "An active isolated exploration has frozen project state for possible promotion. This separate mainline conversation remains available for normal discussion and read-only inspection, but project-mutating tools are unavailable. Do not attempt to write files, run commands or jobs, change project records, or call mutating external tools until the exploration round finishes.";
-const COMMANDS: &[&str] = &[
-    "list_projects",
-    "remote_sessions",
-    "native_conversation_inbox",
-    "native_conversation_create",
-    "native_conversation_snapshot",
-    "native_conversation_send",
-    "native_conversation_stop",
-    "native_conversation_approve",
-    "native_conversation_seen",
-    "native_conversation_panel_file_directory",
-    "native_conversation_panel_file_read",
-];
+/// What a remote client may call over the encrypted tunnel, on this host
+/// as on any other: the whole list the phones and the relay's page use.
+const COMMANDS: &[&str] = wisp_dto::remote_access::COMMANDS;
 
 /// A row of the conversation list, with what it is doing now: waiting for
 /// an approval or an unread answer, running, or done.
@@ -771,10 +762,10 @@ impl Server {
     }
 
     async fn execute(&self, request: RemoteRequest) -> Result<Value> {
-        ensure!(
-            COMMANDS.contains(&request.command.as_str()) && request.args.is_object(),
-            "Unsupported command"
-        );
+        remote_commands::check(&request)?;
+        if let Some(result) = self.remote_research(&request).await? {
+            return Ok(result);
+        }
         if request.command == "list_projects" {
             let (running, awaiting) = self.activity();
             let projects =
@@ -835,14 +826,28 @@ impl Server {
                 self.snapshot(project, &args).await
             }
             "native_conversation_send" => {
+                // `check` let through text and the pictures this client
+                // sent, and no references.
                 let args: dto::SendRequest = serde_json::from_value(request.args)?;
-                // Files and references are a desktop-only way to send.
-                ensure!(
-                    args.attachments.is_empty() && args.references.is_empty(),
-                    "This server currently accepts text messages"
-                );
-                self.start(project, &root, args).await
+                self.refuse_remote_acp(&args.session_id).await?;
+                self.start_turn(
+                    project,
+                    &root,
+                    args,
+                    queue::MessageOrigin::Remote.turn_origin(),
+                )
+                .await
             }
+            "native_conversation_enqueue" => {
+                let args: dto::SendRequest = serde_json::from_value(request.args)?;
+                self.remote_enqueue(project, &root, args).await
+            }
+            "native_conversation_queue_action" => {
+                let args = serde_json::from_value(request.args)?;
+                self.remote_queue_action(project, args).await
+            }
+            "remote_attach_image" => self.remote_attach_image(&root, &request.args).await,
+            "native_conversation_image" => self.remote_image(project, &request.args).await,
             "native_conversation_stop" => {
                 let args: dto::SessionRequest = serde_json::from_value(request.args)?;
                 self.session(&args.session_id).stop();
@@ -2086,6 +2091,20 @@ impl Server {
         } else {
             Vec::new()
         };
+        // What waits for the turn to end, as the WebView's queue shows it.
+        // Read before the live state: the queue is not part of a generation.
+        let queue = wisp_dto::native_queue::QueueSnapshot {
+            items: session
+                .queue
+                .lock()
+                .unwrap()
+                .list()
+                .iter()
+                .map(queue::QueuedMessage::item)
+                .collect(),
+            outcomes: Vec::new(),
+            can_cut_in: options.acp_agent.is_empty(),
+        };
         let live = session.live.lock().unwrap();
         // Completion clears the live transcript only after persisting it. If it
         // crossed these store reads, reload instead of returning an old page as
@@ -2212,7 +2231,7 @@ impl Server {
             acp: None,
             acp_state: None,
             history_state: None,
-            queue: None,
+            queue: Some(queue),
             request_id: turn.as_ref().map(|turn| turn.request_id.clone()),
             error,
             error_kind,

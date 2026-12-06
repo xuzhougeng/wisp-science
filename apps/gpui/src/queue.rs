@@ -57,6 +57,7 @@ mod tests {
             message: text.into(),
             attachments: attachments.iter().map(|path| (*path).into()).collect(),
             references: vec![],
+            origin: Default::default(),
         }
     }
 

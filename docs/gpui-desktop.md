@@ -2114,13 +2114,20 @@ Limits of this slice:
   saved, a newer version in the folder, a version conflict, or waiting for
   the drive. Sync keeps the WebView's names, so a project synchronized on
   either desktop syncs on the other.
-- Remote web access is the only tunnel ported. A browser
-  gets the commands a headless `wisp-server` offers (projects,
-  conversations, messages, stopping a turn, answering an approval
-  once), which is fewer than the WebView desktop's tunnel: no research
-  calendar or journey, checklist, queue, file browser or picture
-  upload. There is no QR code; the link and the code are copied
-  instead. The tunnel dials the relay directly and does not use the
+- Remote web access is the only tunnel ported. A phone or browser
+  gets the same commands a headless `wisp-server` serves, which are
+  the WebView desktop tunnel's whole list
+  (`wisp_dto::remote_access::COMMANDS`): projects and conversations,
+  sending (with up to four pictures the phone sent first), queueing a
+  message while a turn runs and cancelling it, stopping a turn,
+  answering an approval once, the research calendar and project
+  history, checklist sync, the read-only file browser and inline
+  pictures. The phone sees the conversation's queue, the desktop's
+  messages included, and a message it queues keeps its remote origin
+  while it waits. Reordering, editing and giving a queued message to
+  the running turn stay here, as do references, ACP conversations and
+  everything else not on that list. The link and the code can be copied,
+  and the link shown as a QR code. The tunnel dials the relay directly and does not use the
   proxy set under Network. Whether it is on and the relay's address are
   kept under the WebView's keys (`remote_access_enabled`,
   `remote_relay_url`); the relay token and the code are kept in the
@@ -2782,8 +2789,9 @@ Limits of this slice:
   the WebView the host keeps the queue, in memory: it moves on whether or
   not its conversation is open, in any window, and quitting drops it. A
   correction an automatic review asks for goes before it. Deleting or
-  moving the conversation drops what waits in it, and a paired phone
-  neither sees nor feeds it. While the turn runs, the lightning button
+  moving the conversation drops what waits in it. A paired phone sees
+  what waits, queues its own messages and can cancel one, but cannot
+  reorder, edit or give one to the running turn. While the turn runs, the lightning button
   on a waiting message without attachments gives it to the turn at once: the
   turn reads it at its next step, as your message, and answers it before it
   ends; one that arrives after the turn's last look is answered in the same
