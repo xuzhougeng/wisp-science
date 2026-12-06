@@ -656,7 +656,14 @@ mod tests {
     #[test]
     fn the_menu_commands_have_their_usual_keys() {
         use super::*;
-        let keys = menu_bindings("cmd");
+        // The modifier the app binds on this system: GPUI writes `cmd` back
+        // as `super` off macOS, where the app binds `ctrl` instead.
+        let primary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let keys = menu_bindings(primary);
         let named = |action: &dyn Action| {
             keys.iter()
                 .filter(|key| key.action().partial_eq(action))
@@ -669,9 +676,9 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(named(&Quit), ["cmd-q"]);
-        assert_eq!(named(&NewWindow), ["cmd-shift-n"]);
-        assert_eq!(named(&OpenSettings), ["cmd-,"]);
+        assert_eq!(named(&Quit), [format!("{primary}-q")]);
+        assert_eq!(named(&NewWindow), [format!("{primary}-shift-n")]);
+        assert_eq!(named(&OpenSettings), [format!("{primary}-,")]);
         if cfg!(target_os = "macos") {
             assert_eq!(named(&Hide), ["cmd-h"]);
             assert_eq!(named(&Minimize), ["cmd-m"]);
