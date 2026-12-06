@@ -92,21 +92,18 @@ mod mcp_bridge;
 mod mcp_broker;
 mod mcp_connections;
 pub use mcp_bridge::run_mcp_bridge_cli;
-mod mcp_oauth;
-mod mcp_secrets;
-mod memory_commands;
-mod method_search;
-mod method_search_coordinator;
-mod model_catalog;
-// The runtime only uses lookup()/types; build.rs uses distill() instead.
 #[cfg(test)]
 mod dto_contract_tests;
 mod magpie;
 mod mandate_report;
 mod mandates;
+mod mcp_oauth;
+mod mcp_secrets;
+mod memory_commands;
 mod memory_tidy;
-#[allow(dead_code)]
-mod model_catalog_shared;
+mod method_search;
+mod method_search_coordinator;
+mod model_catalog;
 mod models;
 mod native_delegation;
 mod pet_commands;

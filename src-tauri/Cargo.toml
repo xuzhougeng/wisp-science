@@ -14,11 +14,9 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-# model-catalog bake: blocking HTTP + JSON in build.rs (offline snapshot
-# fallback keeps network-free builds working).
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+# model-catalog bake: fetch + distill models.dev in build.rs, with the
+# crate's checked-in snapshot as the offline fallback.
+wisp-model-catalog = { path = "../crates/wisp-model-catalog", features = ["fetch"] }
 
 [dependencies]
 tauri = { version = "2", features = ["devtools", "tray-icon", "unstable"] }
@@ -76,6 +74,7 @@ wisp-app = { workspace = true }
 # Shared UI ⇄ Tauri invoke/event DTOs. Contract tests still round-trip backend
 # payloads into these types; live commands such as browser tab cleanup emit them.
 wisp-dto = { workspace = true }
+wisp-model-catalog = { workspace = true }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 futures-util.workspace = true

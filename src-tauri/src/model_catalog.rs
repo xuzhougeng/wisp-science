@@ -1,10 +1,11 @@
 //! Compiled-in model catalog: models.dev limits distilled by `build.rs`
-//! (offline snapshot fallback). Exact-match lookup backs the context/output
-//! clamps in `models.rs` and the settings form auto-fill.
+//! (offline fallback: the `wisp-model-catalog` snapshot). Exact-match lookup
+//! backs the context/output clamps in `models.rs` and the settings form
+//! auto-fill.
 
-use crate::model_catalog_shared::{Catalog, CatalogEntry};
 use serde::Serialize;
 use std::sync::OnceLock;
+use wisp_model_catalog::{Catalog, CatalogEntry};
 
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
 
@@ -20,7 +21,7 @@ pub fn catalog() -> &'static Catalog {
 }
 
 pub fn lookup(provider: &str, api_url: &str, model: &str) -> Option<&'static CatalogEntry> {
-    crate::model_catalog_shared::lookup(catalog(), provider, api_url, model)
+    wisp_model_catalog::lookup(catalog(), provider, api_url, model)
 }
 
 /// The model's own output ceiling, when the catalog knows this exact model id.

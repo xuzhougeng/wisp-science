@@ -10013,6 +10013,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wisp-model-catalog"
+version = "1.27.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "wisp-paths"
 version = "1.27.0"
 
@@ -10106,6 +10114,7 @@ dependencies = [
  "wisp-dto",
  "wisp-llm",
  "wisp-mcp",
+ "wisp-model-catalog",
  "wisp-paths",
  "wisp-runs",
  "wisp-runtime",

@@ -1,25 +1,18 @@
 //! Headless clients use the same exact-ID catalog and snapshot as the desktop.
 use anyhow::{ensure, Context, Result};
-use std::sync::OnceLock;
 use wisp_llm::{ProviderConfig, ProviderKind};
 
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/model_catalog_shared.rs"]
-mod catalog;
-
-fn entry(config: &ProviderConfig) -> Option<&'static catalog::CatalogEntry> {
-    static CATALOG: OnceLock<catalog::Catalog> = OnceLock::new();
-    let catalog = CATALOG.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../../src-tauri/model_catalog.snapshot.json"
-        ))
-        .expect("checked-in model catalog must parse")
-    });
+fn entry(config: &ProviderConfig) -> Option<&'static wisp_model_catalog::CatalogEntry> {
     let provider = match config.kind {
         ProviderKind::Anthropic => "anthropic",
         _ => "openai",
     };
-    catalog::lookup(catalog, provider, &config.base_url, &config.model)
+    wisp_model_catalog::lookup(
+        wisp_model_catalog::snapshot(),
+        provider,
+        &config.base_url,
+        &config.model,
+    )
 }
 
 pub fn resolve(

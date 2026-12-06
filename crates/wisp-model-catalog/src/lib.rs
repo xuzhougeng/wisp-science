@@ -1,10 +1,32 @@
-//! Shared model-catalog logic: types, distillation from the models.dev
-//! `api.json`, and exact-match lookup. No IO — this file is compiled both by
-//! `build.rs` (via `#[path]`) and by the runtime crate (as a module), so it
-//! must stay free of async, filesystem, and network dependencies.
+//! Model catalog shared by every Wisp host: types, distillation from the
+//! models.dev `api.json`, exact-match lookup, and the checked-in snapshot.
+//!
+//! The library itself does no IO, so headless clients link it without async,
+//! filesystem, or network dependencies. The optional `fetch` feature adds the
+//! blocking models.dev download used by the desktop build script and by the
+//! `refresh-model-catalog` binary that rewrites the snapshot.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+#[cfg(feature = "fetch")]
+mod fetch;
+#[cfg(feature = "fetch")]
+pub use fetch::{error_chain, fetch_distilled, MODELS_DEV_API};
+
+/// The checked-in distilled catalog (`model_catalog.snapshot.json` beside this
+/// crate's manifest). Headless hosts use it as-is; the desktop build falls
+/// back to it when models.dev is unreachable or `WISP_CATALOG_OFFLINE` is set.
+pub const SNAPSHOT_JSON: &str = include_str!("../model_catalog.snapshot.json");
+
+/// [`SNAPSHOT_JSON`], parsed once on first use.
+pub fn snapshot() -> &'static Catalog {
+    static SNAPSHOT: OnceLock<Catalog> = OnceLock::new();
+    SNAPSHOT.get_or_init(|| {
+        serde_json::from_str(SNAPSHOT_JSON).expect("checked-in model catalog must parse")
+    })
+}
 
 /// vendor namespace -> (model id -> entry). BTreeMap keeps the distilled
 /// snapshot deterministic for diff-friendly refreshes.
@@ -773,6 +795,52 @@ mod tests {
             namespace_candidates(&catalog, "openai", "https://api.x.ai/v1"),
             vec!["xai", "impostor", "openai"]
         );
+    }
+
+    /// Regression anchors on the checked-in snapshot every headless host
+    /// uses. If a refresh changes one of these entries, update it
+    /// deliberately alongside `scripts/refresh_model_catalog.sh`.
+    #[test]
+    fn checked_in_snapshot_parses_and_keeps_exact_id_rules() {
+        let catalog = snapshot();
+        assert!(
+            catalog.models.len() > 100,
+            "catalog should cover many vendors"
+        );
+        assert!(
+            catalog.api.len() > 100,
+            "snapshot records models.dev api base URLs"
+        );
+        let kimi = "https://api.kimi.com/coding/v1";
+        // The family id `k3` and its longer sibling `k3-256k` both exist and
+        // resolve to their own limits: the shorter id absorbs nothing.
+        let entry = lookup(catalog, "openai", kimi, "k3-256k")
+            .expect("k3-256k must resolve under the Kimi Code namespace");
+        assert_eq!((entry.c, entry.o), (262_144, 262_144));
+        let entry = lookup(catalog, "openai", kimi, "k3").expect("k3 resolves");
+        assert_eq!(entry.c, 1_048_576);
+        assert!(lookup(catalog, "openai", kimi, "k3-512k").is_none());
+        let moonshot = "https://api.moonshot.ai/v1";
+        assert!(lookup(catalog, "openai", moonshot, "kimi-k3-256k").is_none());
+        // A gateway `vendor/model` id matches on its last segment only.
+        assert_eq!(
+            lookup(catalog, "openai", moonshot, "moonshotai/kimi-k3"),
+            lookup(catalog, "openai", moonshot, "kimi-k3"),
+        );
+        assert!(lookup(catalog, "openai", moonshot, "moonshotai/kimi-k3").is_some());
+        // No hand-written row knows api.z.ai: the namespace comes from the
+        // snapshot's `api` map alone (`zai` -> https://api.z.ai/api/paas/v4).
+        let entry = lookup(catalog, "openai", "https://api.z.ai/api/paas/v4", "glm-5.1")
+            .expect("glm-5.1 must resolve under zai via the derived host map");
+        assert_eq!((entry.c, entry.o), (200_000, 131_072));
+    }
+
+    #[test]
+    fn snapshot_constant_round_trips_through_distilled_shape() {
+        // The snapshot is distill()'s output verbatim; re-encoding the parsed
+        // catalog must reproduce it byte for byte, so a refresh stays a
+        // deterministic, diff-friendly overwrite.
+        assert_eq!(serde_json::to_string(snapshot()).unwrap(), SNAPSHOT_JSON);
     }
 
     #[test]

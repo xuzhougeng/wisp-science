@@ -26,6 +26,7 @@ wisp-runtime = { workspace = true }
 wisp-mcp = { workspace = true }
 wisp-bio = { workspace = true }
 wisp-llm = { workspace = true }
+wisp-model-catalog = { workspace = true }
 wisp-core = { workspace = true }
 wisp-skills = { workspace = true }
 wisp-tools = { workspace = true }
