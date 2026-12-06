@@ -94,6 +94,7 @@ mod webview_import_view;
 #[cfg(feature = "window-benchmark")]
 pub(crate) mod window_benchmark;
 mod workbook_view;
+mod workspace_recovery_view;
 
 use crate::i18n::tr;
 use std::{
@@ -217,6 +218,10 @@ pub struct Workspace {
     /// The import dialog.
     imports: import_view::Imports,
     webview_imports: webview_import_view::WebViewImports,
+    /// The dialog that recovers conversations from a workspace folder,
+    /// and the name of the project it makes.
+    workspace_recovery: crate::workspace_recovery::Recovery,
+    workspace_recovery_name: Entity<InputState>,
     /// Title, report, and the name and text of the script shown.
     archive_fields: [Entity<InputState>; 4],
     model_view: Option<wisp_server::desktop::ModelView>,
@@ -1389,6 +1394,8 @@ impl Workspace {
         let join_code = cx.new(|cx| InputState::new(window, cx).placeholder("wisp-sync:…"));
         let new_project_name =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Project name")));
+        let workspace_recovery_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Project name")));
         let new_project_description = cx.new(|cx| {
             InputState::new(window, cx)
                 .multi_line(true)
@@ -1974,6 +1981,8 @@ impl Workspace {
             merge_summary,
             imports: Default::default(),
             webview_imports: Default::default(),
+            workspace_recovery: Default::default(),
+            workspace_recovery_name,
             archive_fields,
             model_view: None,
             model_view_request: Default::default(),
@@ -2743,6 +2752,14 @@ impl Workspace {
                 self.imports = Default::default();
             }
             Some(Layer::WebViewImport) => self.webview_imports = Default::default(),
+            // A recovery under way is not walked away from.
+            Some(Layer::WorkspaceRecovery) => {
+                if self.workspace_recovery.holds() {
+                    self.layers.open(Layer::WorkspaceRecovery);
+                } else {
+                    self.workspace_recovery.close();
+                }
+            }
             // The page stays open underneath.
             Some(Layer::JournalForm) => {}
             Some(Layer::RecapForm) => self.recap_editing = None,
@@ -2960,6 +2977,7 @@ impl Workspace {
             (&self.browser_fields[3], tr("Reason (optional)")),
             (&self.workflow_request, tr("What the workflow is for")),
             (&self.new_project_name, tr("Project name")),
+            (&self.workspace_recovery_name, tr("Project name")),
             (
                 &self.new_project_description,
                 tr("What the project is about (optional)"),
@@ -5730,6 +5748,7 @@ impl Render for Workspace {
                 Layer::ShareMessages,
                 Layer::BranchMerge,
                 Layer::WebViewImport,
+                Layer::WorkspaceRecovery,
                 Layer::ImportConversations,
                 Layer::Onboarding,
                 Layer::ConfirmClearMemory,
@@ -5954,6 +5973,11 @@ impl Render for Workspace {
         };
         let root = if self.layers.contains(Layer::WebViewImport) {
             root.child(self.render_webview_import(cx))
+        } else {
+            root
+        };
+        let root = if self.layers.contains(Layer::WorkspaceRecovery) {
+            root.child(self.render_workspace_recovery(cx))
         } else {
             root
         };

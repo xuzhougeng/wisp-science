@@ -220,6 +220,9 @@ pub enum Layer {
     ImportConversations,
     /// The WebView desktop's projects to bring over: a dialog.
     WebViewImport,
+    /// Conversations to recover from a workspace folder's saved history:
+    /// a dialog over the home page.
+    WorkspaceRecovery,
     /// The first-run guide, over whatever the first screen is.
     Onboarding,
     /// The name field in the Files panel: a new folder or file, or a rename.
@@ -1524,6 +1527,20 @@ mod tests {
         stack.open(Layer::WebViewImport);
         assert_eq!(stack.dismiss_top(), Some(Layer::WebViewImport));
         assert_eq!(stack.dismiss_top(), None);
+        // So is recovering conversations from a workspace, opened from the
+        // home page's start menu: the menu closes as it opens, and Escape
+        // pressed at once closes the dialog alone.
+        stack.open(Layer::StartMenu);
+        stack.close(Layer::StartMenu);
+        stack.open(Layer::WorkspaceRecovery);
+        assert_eq!(stack.dismiss_top(), Some(Layer::WorkspaceRecovery));
+        assert_eq!(stack.dismiss_top(), None);
+        // A menu opened over it goes first, and leaves it open.
+        stack.open(Layer::WorkspaceRecovery);
+        stack.open(Layer::Palette);
+        assert_eq!(stack.dismiss_top(), Some(Layer::Palette));
+        assert!(stack.contains(Layer::WorkspaceRecovery));
+        assert_eq!(stack.dismiss_top(), Some(Layer::WorkspaceRecovery));
         // The first-run guide is put away with one Escape, and a menu
         // opened above it goes first.
         stack.open(Layer::Onboarding);

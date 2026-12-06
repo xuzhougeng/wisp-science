@@ -381,6 +381,25 @@ impl Backend {
         self.local(move |host| async move { host.import_project(&archive, &parent).await })
     }
 
+    /// What recovering the conversations kept in a workspace folder's
+    /// `.wisp/history` would bring back and leave behind. Only reads.
+    pub fn preview_workspace_recovery(
+        &self,
+        folder: PathBuf,
+    ) -> Reply<wisp_dto::WorkspaceRecoveryScan> {
+        self.local(move |host| async move { host.preview_workspace_recovery(&folder).await })
+    }
+
+    /// Registers a workspace folder as a new project and saves the
+    /// conversations its `.wisp/history` holds into it, all or nothing.
+    pub fn recover_workspace(
+        &self,
+        folder: PathBuf,
+        name: String,
+    ) -> Reply<wisp_dto::WorkspaceSessionRecoveryResult> {
+        self.local(move |host| async move { host.recover_workspace(&folder, &name).await })
+    }
+
     /// The WebView desktop's projects and settings in its database, which
     /// is only read.
     pub fn webview_data(&self, database: PathBuf) -> Reply<wisp_server::desktop::WebViewData> {

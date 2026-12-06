@@ -2951,6 +2951,10 @@ mod tests {
             ("workspace/privacy_view.rs", "render_privacy"),
             ("workspace/run_review_view.rs", "render_run_review"),
             ("workspace/webview_import_view.rs", "render_webview_import"),
+            (
+                "workspace/workspace_recovery_view.rs",
+                "render_workspace_recovery",
+            ),
             ("workspace/demos_view.rs", "render_examples"),
             ("workspace/onboarding_view.rs", "render_onboarding"),
             ("workspace/import_view.rs", "render_imports"),
@@ -4503,6 +4507,7 @@ mod tests {
         for way in [
             "this.open_examples(",
             "this.open_webview_import(",
+            "this.open_workspace_recovery(",
             "this.open_join_synced(",
             "this.create_sample_project(",
         ] {

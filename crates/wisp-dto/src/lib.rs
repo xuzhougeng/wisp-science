@@ -3501,6 +3501,104 @@ pub struct WorkspaceSessionRecoveryResult {
     pub duplicate_archive_count: usize,
 }
 
+/// One conversation a workspace recovery would bring back, as its preview
+/// lists it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct WorkspaceRecoverySession {
+    /// The archive it comes from, relative to the workspace (`/`-separated).
+    pub source_path: String,
+    /// The start of its first user message, on one line.
+    pub title: String,
+    pub message_count: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Why an archive in a workspace's `.wisp/history` is not recovered.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceRecoverySkipReason {
+    /// A link, a folder, an empty file or one over the per-archive size limit.
+    Unreadable,
+    /// Not JSON, or not an archive of messages.
+    Damaged,
+    /// An archive format this version does not read.
+    UnsupportedVersion,
+    /// It has no message from the user.
+    NoUserMessage,
+    /// Another archive of the same conversation, with more of it, is
+    /// recovered instead; `detail` names that archive.
+    Duplicate,
+    /// The conversation is already in a project here; `detail` names it.
+    AlreadyPresent,
+}
+
+/// One archive a workspace recovery leaves where it is, and why.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct WorkspaceRecoverySkip {
+    pub source_path: String,
+    pub reason: WorkspaceRecoverySkipReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// The GPUI desktop's preview of a workspace recovery: the WebView's counts,
+/// plus each conversation that would come back and each archive that would
+/// not, with its reason. Nothing is written while it is made.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct WorkspaceRecoveryScan {
+    pub summary: WorkspaceSessionRecoveryPreview,
+    #[serde(default)]
+    pub sessions: Vec<WorkspaceRecoverySession>,
+    #[serde(default)]
+    pub skipped: Vec<WorkspaceRecoverySkip>,
+}
+
+#[cfg(test)]
+mod workspace_recovery_scan_tests {
+    use super::*;
+
+    #[test]
+    fn scan_reasons_are_snake_case_and_lists_are_optional() {
+        let skip = WorkspaceRecoverySkip {
+            source_path: ".wisp/history/a.json".into(),
+            reason: WorkspaceRecoverySkipReason::AlreadyPresent,
+            detail: Some("Study".into()),
+        };
+        let value = serde_json::to_value(&skip).unwrap();
+        assert_eq!(value["reason"], "already_present");
+        assert_eq!(
+            serde_json::from_value::<WorkspaceRecoverySkip>(value).unwrap(),
+            skip
+        );
+        let plain = serde_json::to_value(WorkspaceRecoverySkip {
+            detail: None,
+            reason: WorkspaceRecoverySkipReason::NoUserMessage,
+            ..skip
+        })
+        .unwrap();
+        assert_eq!(plain["reason"], "no_user_message");
+        assert!(plain.get("detail").is_none());
+        // A summary alone, as an older host would send it, still reads.
+        let scan: WorkspaceRecoveryScan = serde_json::from_value(serde_json::json!({
+            "summary": {
+                "workspace_dir": "/w",
+                "suggested_name": "w",
+                "archive_count": 0,
+                "valid_archive_count": 0,
+                "recoverable_session_count": 0,
+                "message_count": 0,
+                "invalid_archive_count": 0,
+                "duplicate_archive_count": 0,
+                "earliest_message_at": null,
+                "latest_message_at": null
+            }
+        }))
+        .unwrap();
+        assert!(scan.sessions.is_empty() && scan.skipped.is_empty());
+    }
+}
+
 /// Editable project settings (Project Settings modal). `agent_context` is the
 /// project's `.wisp/WISP.md`, injected into every seeded system prompt.
 #[derive(Clone, Deserialize, Default)]

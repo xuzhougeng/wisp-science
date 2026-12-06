@@ -85,6 +85,7 @@ mod turn_undo;
 mod updates;
 mod webview_import;
 mod workflows;
+mod workspace_recovery;
 
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;

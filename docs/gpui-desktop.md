@@ -3311,6 +3311,88 @@ Run this acceptance on each supported OS; do not mark the ledger Done from tests
 or compilation alone. No new overlay is introduced; the workflow editor retains
 its existing window Escape stack.
 
+## Recovering conversations from a workspace
+
+When a project's record is gone (the database was lost, or the folder came
+from another computer without it) but its folder still holds
+`.wisp/history`, the conversations can be brought back from there. On the
+home page open **More ways to start → Recover conversations** (the `history`
+icon). The system's folder dialog opens at once; choose the workspace folder.
+The dialog then shows:
+
+- the folder, with **Choose folder…** to read another one;
+- the project name, filled in from `.wisp/project.toml` or the folder's name;
+- how many conversations and messages would come back and the days they span;
+- **Will come back**: each conversation, as the start of its first message,
+  its last day and its number of messages;
+- **Left behind**: each archive that would not come back and why: not a
+  readable file (a link, a folder, empty or over 50 MiB), damaged (not an
+  archive of messages), written in a newer format, no message from the user,
+  an earlier copy of another archive of the same conversation (the longer one
+  comes instead), or a conversation that is still in a project here (named).
+
+**Recover N** registers the folder as a new project and saves the
+conversations into it, in one transaction; the result says how many came, and
+**Open project** opens it. A folder that is already a project, one that keeps
+its own project database (`.wisp/project.sqlite` or `.wisp/project.json`;
+use **Import**, which opens it with everything in it), one inside or holding
+the app's data folder, and one that cannot be written to are refused, each
+with its reason. Escape, pressed at once after the dialog opens, closes the
+dialog alone; while a recovery is being saved, Escape and a click beside the
+dialog leave it open.
+
+The host side is `crates/wisp-server/src/workspace_recovery.rs`, ported from
+the WebView's `src-tauri/src/workspace_session_recovery.rs`, behind
+`Server::preview_workspace_recovery` and `Server::recover_workspace`; the
+preview's shape is `wisp_dto::WorkspaceRecoveryScan`. The dialog's states are
+`apps/gpui/src/workspace_recovery.rs`, its view
+`apps/gpui/src/workspace/workspace_recovery_view.rs`.
+
+What it does not do:
+
+- Only message timelines come back. Runs, artifacts' records, reviews,
+  approvals, memos, a conversation's title, folder, model choice and every
+  other record kept only in the project database do not; the conversations go
+  into a folder named Recovered, under the default model.
+- The archives in `.wisp/history` are only read, never changed or removed.
+  The only things written in the folder are a write probe, removed at once,
+  and, when projects keep their own database, that database, made after the
+  conversations are saved.
+- It does not add to an existing project: a folder that is already a project
+  is refused, so its conversations are never copied a second time.
+- A compaction snapshot carries no conversation id, so one whose conversation
+  is still in another project here is recovered again; only exploration
+  checkpoints, which name their conversation, are recognised as already here.
+- The limits are the WebView's: at most 1,000 archives, 50 MiB each and
+  200 MiB together, and 100,000 messages.
+
+Differences from the WebView's version: the WebView shows only counts and
+opens the project as soon as it is recovered; this dialog lists each
+conversation and each archive left behind with its reason, and shows the
+result before **Open project**. It also leaves out a conversation still in a
+project here, and refuses a folder that keeps its own project database in the
+preview instead of failing at the save. The host's refusals are fixed
+sentences, translated in the app, instead of the WebView's
+`workspace_recovery_*:` codes with the system's error text after them.
+
+Automated coverage uses fixture workspaces in temporary directories. After
+local test permission:
+
+```sh
+cargo test --locked -p wisp-server workspace_recovery --lib
+cargo test --locked -p wisp-dto workspace_recovery_scan_tests --lib
+cargo test --locked --manifest-path apps/gpui/Cargo.toml workspace_recovery --bin wisp-gpui
+cargo test --locked --manifest-path apps/gpui/Cargo.toml escape --bin wisp-gpui
+```
+
+For manual acceptance, copy a project folder that has `.wisp/history` to a
+temporary place (never use the real one), remove `.wisp/project.sqlite` and
+`.wisp/project.json` from the copy if they are there, and recover it. Check
+the lists and reasons, the result, and that every file under the copy's
+`.wisp/history` is unchanged. Recover the same copy again: it is refused as a
+project. Open the dialog and press Escape at once without clicking into it:
+only the dialog closes.
+
 ## History import acceptance
 
 Automated coverage uses temporary projects and fake SSH / WSL command runners,
