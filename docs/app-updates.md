@@ -44,7 +44,10 @@ architectures.
   outside the application bundle and are not removed by this repair.
 
 There is no background install or automatic downgrade. A rollback uses the same
-manual `.dmg` path with the desired older release.
+manual `.dmg` path with the desired older release. An older release refuses to
+open a database whose structure a newer release changed and asks you to update
+instead; see [Automatic database copies](upgrade-backups.md#a-database-a-newer-version-changed-is-not-opened)
+for that message and how to go back to an earlier copy.
 
 ## Cutting a GitHub release
 

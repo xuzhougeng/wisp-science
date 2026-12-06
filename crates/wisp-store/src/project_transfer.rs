@@ -1704,6 +1704,13 @@ impl Store {
         if self.get_project(project_id).await?.is_some() {
             anyhow::bail!("this project is already present on this device");
         }
+        // An export from a newer Wisp holds data this version would drop.
+        super::schema_guard::refuse_newer_schema(
+            archive_database,
+            super::DatabaseKind::Project,
+            super::KNOWN_MIGRATIONS,
+        )
+        .await?;
         let mut connection = self.pool.acquire().await?;
         sqlx::query("ATTACH DATABASE ? AS transfer")
             .bind(archive_database.to_string_lossy().as_ref())

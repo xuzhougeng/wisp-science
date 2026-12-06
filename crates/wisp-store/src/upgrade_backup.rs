@@ -27,7 +27,7 @@ const DAILY_QUOTA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(crate) const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// 1.17.0 -> 1_017_000. Pre-release suffixes are ignored.
-fn stamp_of(version: &str) -> i64 {
+pub(crate) fn stamp_of(version: &str) -> i64 {
     let mut parts = version.split('.').map(|part| {
         let digits = part
             .find(|c: char| !c.is_ascii_digit())
@@ -36,6 +36,16 @@ fn stamp_of(version: &str) -> i64 {
     });
     let mut next = || parts.next().unwrap_or(0);
     next() * 1_000_000 + next() * 1_000 + next()
+}
+
+/// 1_017_000 -> "1.17.0"; the inverse of [`stamp_of`] for a positive stamp.
+pub(crate) fn version_of(stamp: i64) -> String {
+    format!(
+        "{}.{}.{}",
+        stamp / 1_000_000,
+        stamp / 1_000 % 1_000,
+        stamp % 1_000
+    )
 }
 
 async fn stamp(pool: &SqlitePool) -> Result<i64> {
@@ -162,16 +172,13 @@ async fn copy_before_opening(
         return Ok(());
     }
     if last.abs() > current {
-        // Older versions are expected to keep working on additive schema
-        // changes, so this is not refused. The copy keeps the newer state.
-        let (major, minor, patch) = (
-            last.abs() / 1_000_000,
-            last.abs() / 1_000 % 1_000,
-            last.abs() % 1_000,
-        );
+        // Reached only when this build knows every migration the database
+        // applied (`schema_guard` refuses the rest before this runs), so the
+        // newer version added nothing this one cannot read. The copy keeps
+        // the newer state.
         tracing::warn!(
             database = %database.display(),
-            last_migrated_by = %format!("{major}.{minor}.{patch}"),
+            last_migrated_by = %version_of(last.abs()),
             "Opening a database last migrated by a newer version"
         );
     }

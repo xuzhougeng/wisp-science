@@ -140,6 +140,9 @@ impl LibraryStore {
     }
 
     pub async fn open(path: &Path) -> Result<Self> {
+        // The library records no migration names yet, so any recorded name
+        // came from a newer build.
+        super::schema_guard::refuse_newer_schema(path, super::DatabaseKind::Library, &[]).await?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

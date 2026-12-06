@@ -269,6 +269,12 @@ impl Store {
                 .await;
         }
         let database = workspace.join(PROJECT_DATABASE);
+        super::schema_guard::refuse_newer_schema(
+            &database,
+            super::DatabaseKind::Project,
+            super::KNOWN_MIGRATIONS,
+        )
+        .await?;
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(&database)
             .create_if_missing(false);
@@ -504,6 +510,16 @@ impl Store {
         id: &str,
         database: &Path,
     ) -> Result<SqlitePool> {
+        // A read-only registry never writes; every other one may migrate or
+        // write, so a newer schema is refused before the pool opens.
+        if !registry.read_only {
+            super::schema_guard::refuse_newer_schema(
+                database,
+                super::DatabaseKind::Project,
+                super::KNOWN_MIGRATIONS,
+            )
+            .await?;
+        }
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(database)
             .create_if_missing(false)

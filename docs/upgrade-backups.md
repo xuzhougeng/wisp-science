@@ -56,6 +56,45 @@ Installing an older version is not a rollback by itself: the older version
 opens the database as the newer one left it. It does take its own copy first,
 so the newer state is kept too.
 
+## A database a newer version changed is not opened
+
+Every schema change Wisp makes is recorded by name in the database. Before
+opening, migrating, copying or writing a database, Wisp reads those names
+through a read-only connection. When the database holds a change this
+version does not know, a newer version of Wisp changed its structure, and
+this version refuses to open it instead of guessing:
+
+- **A project** shows *This project was last opened by a newer version of
+  Wisp. Update Wisp to open it; the project was left unchanged.*, with the
+  newer version when it is known and the database's path. Other projects keep
+  working.
+- **The application database** (`wisp.sqlite`) stops the desktop at startup
+  with *Your Wisp data was last opened by a newer version of Wisp…*. Wisp
+  does not start over with an empty database. `wisp-server` and the
+  `wisp-science` CLI print the same refusal and exit.
+- **The library** (`library.sqlite`) shows the refusal where starred items
+  are used.
+- A synced project folder whose latest version another device published
+  with a newer Wisp, and a project export made by one, are refused the same
+  way when imported or pulled.
+
+Nothing is written to a refused database: no migration, no copy in
+`backups/`, no change to the recorded version, and no `-wal` or `-shm` file
+beside it when there was none.
+
+What to do: install the newest Wisp (see [App updates](app-updates.md)) and
+open the project or data again. If you need to stay on this version, restore
+the copy taken before the newer version opened it — the
+`….pre-<newer version>.sqlite` file in `backups/` — by following
+[Restoring a copy by hand](#restoring-a-copy-by-hand); everything the newer
+version recorded since is lost.
+
+The version number alone does not refuse a database. One last opened by a
+newer release that changed nothing in its structure (a typical patch release)
+opens as before, with the copy described above, so stepping back one release
+keeps working. Wisp releases made before this check was added do not have it
+and still open newer databases as described above.
+
 ## Code snapshots are kept for recent Runs only
 
 Each Run records the command it ran, the git commit and any uncommitted patch

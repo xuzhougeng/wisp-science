@@ -621,6 +621,22 @@ impl Store {
             Store::portable_project_database_hash(&copy.0).await? == tip.state_hash,
             "The published project version failed integrity verification"
         );
+        // Another device may run a newer Wisp; its version is not migrated
+        // into this one. The refusal names the published file, not the copy.
+        let published = snapshot_path(workspace, &tip.revision_id);
+        super::schema_guard::refuse_newer_schema(
+            &copy.0,
+            super::DatabaseKind::Project,
+            super::KNOWN_MIGRATIONS,
+        )
+        .await
+        .map_err(|error| match super::newer_schema_error(&error) {
+            Some(newer) => anyhow::Error::new(super::NewerSchemaError {
+                path: published,
+                ..newer.clone()
+            }),
+            None => error,
+        })?;
         Ok(copy)
     }
 

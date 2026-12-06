@@ -1267,6 +1267,74 @@ async fn mobile_project_list_omits_a_missing_registered_database() {
 }
 
 #[tokio::test]
+async fn a_project_a_newer_wisp_wrote_is_refused_while_the_rest_keeps_working() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path());
+    let store = Store::open_application(&cfg.data.join("wisp.sqlite"))
+        .await
+        .unwrap();
+    store
+        .set_setting("decentralized_project_storage", "true")
+        .await
+        .unwrap();
+    let folder = root.path().join("newer");
+    store
+        .create_project("newer", "Newer", folder.to_str().unwrap())
+        .await
+        .unwrap();
+    // As a newer build would leave it: a migration this build does not know.
+    let database = folder.join(wisp_store::PROJECT_DATABASE);
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(&database),
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO wisp_schema_migrations(version,applied_at) VALUES('9999_newer',1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version=99000000")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    drop(store);
+
+    // Startup settles every other project and does not stop at this one.
+    let server = Server::open_with_models(cfg, models(Arc::default(), false))
+        .await
+        .unwrap();
+    let error = server
+        .conversation_pages("newer", "", false, 1)
+        .await
+        .err()
+        .expect("refused");
+    let refused = crate::newer_schema_error(&error).expect("typed refusal");
+    assert_eq!(refused.kind, crate::DatabaseKind::Project);
+    assert_eq!(refused.newer_version.as_deref(), Some("99.0.0"));
+    assert_eq!(refused.unknown_migrations, ["9999_newer"]);
+    // Remote clients read the same explanation as plain text.
+    let said = call(&server, "remote_sessions", "newer", json!({}))
+        .await
+        .unwrap_err();
+    assert!(said.contains("newer version of Wisp"), "{said}");
+    // The built-in project works, and the list still offers the refused one.
+    server
+        .conversation_pages(PROJECT, "", false, 1)
+        .await
+        .unwrap();
+    assert!(server
+        .0
+        .store
+        .list_projects()
+        .await
+        .unwrap()
+        .iter()
+        .any(|row| row.0 == "newer"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_document_of_the_project_reads_as_markdown() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = config(tmp.path());

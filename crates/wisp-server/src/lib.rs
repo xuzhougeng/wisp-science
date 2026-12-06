@@ -103,6 +103,8 @@ use std::{
 use tokio::sync::{RwLock, Semaphore};
 use wisp_dto::{native_conversations as dto, remote_access::RemoteRequest};
 use wisp_store::Store;
+/// A database a newer Wisp wrote is refused with this error; hosts explain it.
+pub use wisp_store::{newer_schema_error, DatabaseKind, NewerSchemaError};
 use wisp_sync::DirectRemoteHost;
 
 const PROJECT: &str = "server";
@@ -492,8 +494,12 @@ impl Server {
         store
             .create_project(PROJECT, &name, &config.workspace.to_string_lossy())
             .await?;
+        // One project that cannot open (an offline folder, or a database a
+        // newer Wisp wrote) must not keep the others from starting.
         for (id, ..) in store.list_projects().await? {
-            store.interrupt_server_turns(&id).await?;
+            if let Err(error) = store.interrupt_server_turns(&id).await {
+                tracing::warn!(project_id = %id, error = %format!("{error:#}"), "Could not settle interrupted turns");
+            }
         }
         // A promotion cut off mid-way is rolled back or finished before any
         // tool can touch a workspace, and disposed workspaces are swept.
