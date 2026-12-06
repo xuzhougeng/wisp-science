@@ -1,4 +1,4 @@
-"""Prototype B (throwaway): run r/trace_reads.R twice and merge the results.
+"""Prototype B (throwaway): run r/trace_reads.R in up to three passes and merge the results.
 
 Pass 1: plain Rscript -> in-process columns (connection trace, entry trace).
 Pass 2 (macOS): the same script under a Seatbelt report profile; reports are

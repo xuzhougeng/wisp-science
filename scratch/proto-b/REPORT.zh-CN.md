@@ -55,7 +55,7 @@ basis 取值说明：
 | Step 类型 | macOS 本地 | Windows 本地 | Linux 本地 | SSH 远端 Linux（含集群共享 FS） | WSL（由 Windows 驱动） |
 |---|---|---|---|---|---|
 | **Python kernel cell** | **observed**：审计钩子【实测】+ 入口包装【实测】+ kernel 在 Seatbelt 下运行【实测】，覆盖 C 库和子进程。前提：`sandbox-exec` 存在、`log stream` 可读。 | **observed**：审计钩子覆盖 Python 层的 open【文档：审计钩子跨平台】；**observed(API)**：入口包装列表内的 C 读取。其余 C 库和子进程只能 **declared-verified / inferred**。 | **observed**：审计钩子 + 入口包装 + kernel 带 `LD_PRELOAD` 拦截器【文档；未实测】。拦截器漏 Go、静态链接、setuid 程序。 | 同 Linux。审计钩子和入口包装是纯 Python，随 kernel_worker 一起走，不受共享 FS 影响【源码】。拦截器 `.so` 需要随上下文上传，并按 glibc 和架构构建【文档】。 | 同 Linux，在发行版内部执行【文档】。`/mnt/c` 上的文件照样能被 Linux 侧观测【文档】。 |
-| **R kernel cell** | **observed**：`trace()` 连接构造函数；**observed(API)**：fread、readr、arrow、hdf5r 的入口追踪；C 层的读取由 Seatbelt 兜底。**R 部分全部未实测**（本机没有 R，见第 8 节）。 | 连接追踪 + 入口追踪【源码】。C 层读取只能 **declared / inferred**。 | 连接追踪 + 入口追踪 + `LD_PRELOAD`【源码/文档】。 | 同 Linux【源码/文档】。 | 同 Linux【文档】。 |
+| **R kernel cell** | **observed**：`trace()` 连接构造函数覆盖 base R 全部读取方【实测】；**observed(API)**：fread、readr/vroom 的入口追踪【实测】；子进程和 `file.copy` 由 Seatbelt 兜底【实测】。arrow、hdf5r 没装上，未测（见第 3.2 节）。 | 连接追踪 + 入口追踪【实测于 macOS；R 层机制与平台无关】。C 层读取和子进程只能 **declared / inferred**。 | 连接追踪 + 入口追踪 + `LD_PRELOAD`【入口部分实测于 macOS；`LD_PRELOAD` 为文档】。 | 同 Linux【同上】。 | 同 Linux【同上】。 |
 | **shell：直接命令** | **observed**：Seatbelt 报告模式【实测，SIP 二进制和孙进程都覆盖】。DYLD 拦截器不可用【实测】。 | **declared-verified + inferred**。无特权的进程树观测手段不存在：ETW 文件 I/O 需要管理员【文档】。Detours 注入可作为 P2 研究项。 | **observed**：`LD_PRELOAD`（不需要特权，漏静态链接、Go、setuid）或 `strace -f`（完整，但要求 ptrace 允许且已安装）【文档】。 | **observed**：前提同 Linux，另外要求远端可写临时目录放拦截器、`ptrace_scope` 不超过 1。否则退回 **declared-verified + inferred**【文档】。 | **observed**：同 Linux【文档】。 |
 | **shell：脚本（`bash run.sh`）** | 同上，**observed**（进程树级别，脚本内部的调用全部覆盖）【实测：`sh`→`xargs`→`wc` 链】。 | **declared-verified + inferred**。推断时要扫描脚本文件本身，而不只是命令行【源码：1.x 只扫命令行】。 | 同直接命令【文档】。 | 同直接命令【文档】。 | 同直接命令【文档】。 |
 | **shell：工作流引擎（snakemake/nextflow）** | **declared(Run)**：引擎的规则输入（snakemake 的 `input:`，nextflow 暂存到工作目录的输入），运行前哈希核验【文档】。本地执行器下再叠加 Seatbelt **observed**【由第一行实测外推】。 | **declared(Run)**【文档】。 | **declared(Run)** + 本地执行器下 `LD_PRELOAD`/strace **observed**【文档】。 | **declared(Run)**。集群执行器把任务提交到计算节点，外层包装器够不着，作业脚本里没有包装器的部分只有 declared【文档】。 | **declared(Run)** + Linux 机制【文档】。 |
@@ -70,7 +70,9 @@ basis 取值说明：
 
 ---
 
-## 3. Python：审计钩子逐库覆盖（实测）
+## 3. 解释器内读取方覆盖（实测）
+
+### 3.1 Python：审计钩子逐库覆盖
 
 脚本：`py/readers_coverage.py`。每个用例在一个新的子解释器里运行。四种机制同时测，结果文件是 `results/coverage_venv_macos.json` 和 `results/coverage_py312_macos.json`。
 
@@ -117,6 +119,42 @@ basis 取值说明：
 入口包装要注意的两个实现细节，都已实测：
 - 库在 cell 内部才 import 时，必须在 import 之后再装包装。所以要挂在 kernel_worker 已有的 `builtins.__import__` 包装上；第一版漏了这一步，pyarrow 的包装就没有生效。
 - pysam 这类 Cython 扩展类型的构造在 `__cinit__` 里完成，子类包装不能再把参数传给 `object.__init__`。
+
+### 3.2 R：连接追踪和入口追踪（实测）
+
+脚本：`r/trace_reads.R` 和驱动 `r/run_r_coverage.py`，结果在 `results/coverage_r_macos.json`。
+
+测试环境：
+- R 4.6.2（Homebrew，由用户安装）；
+- data.table 1.18.6.1、readr 2.2.0、vroom 1.7.1、Matrix 1.7.6，装在临时库里。
+
+机制说明：
+- **连接追踪**：对 base 命名空间里的 `file`/`gzfile`/`bzfile`/`xzfile`/`url` 做 `trace()`。
+- **入口追踪**：对 `data.table::fread`、`readr::read_*`、`vroom::vroom` 做 `trace()`，从被追踪函数自己的帧里取路径参数。
+- **DYLD**：直接启动 `bin/exec/R`。原因见下文第三条。
+- **Seatbelt**：用哨兵文件按用例切分报告。
+
+| 读取方式 | 连接追踪 | 入口追踪 | DYLD 拦截器 | Seatbelt |
+|---|---|---|---|---|
+| `read.csv`（含 .gz）、`read.table`、`readLines`、`scan`、`readBin`、`readChar` | Y | n/a | Y | Y |
+| `readRDS`、`load`、`source`、`sys.source` | Y | n/a | Y | Y |
+| `Matrix::readMM` | Y | n/a | Y | Y |
+| `file.copy`（读端，在 C 里复制） | **—** | n/a | Y | Y |
+| `data.table::fread`（位置参数和 `file=` 两种写法） | Y（见下） | Y | Y | Y |
+| `readr::read_csv`（含 .gz）、`read_lines` | Y（见下） | Y | Y | Y |
+| `system('cat …')` | **—** | — | **—**（经 `/bin/sh`） | **Y（进程名 cat）** |
+| `system2` 启动子 Rscript | **—** | — | **—** | Y |
+| arrow 的 `read_parquet`/`read_feather`/`read_csv_arrow`/`open_dataset`，hdf5r 的 `H5File` | 未测 | 未测 | 未测 | 未测 |
+
+要点：
+- **base R 的读取全部经过连接构造函数**，包括 `readRDS`、`load`、`source`。trace 改的是 base 命名空间里的绑定，所以 base 函数之间的内部调用也能看到【实测】。
+- **fread 和 readr 被连接追踪看到，是因为它们检测压缩格式时用 `readBin(path)` 读了文件开头的几个字节。真正解析文件的读取在 C/C++ 里（fread 用 mmap，vroom 用 mio）**【实测调用栈，见 `results/r_conn_trace_explained.txt`】。这个信号依赖库的实现细节，不能当作机制依赖，入口追踪才是有意的手段。
+- **DYLD 拦截器对 R 默认无效**：`Rscript` 会 exec `bin/R`，而 `bin/R` 是 `#!/bin/sh` 脚本，SIP 的 `/bin/sh` 会清掉 `DYLD_*`【实测】。改为直接启动 `bin/exec/R` 并设好 `R_HOME` 后就能生效【实测】。如果 P1 要在 R kernel 上用 DYLD 拦截器，启动器必须这样做；用 Seatbelt 则没有这个限制。
+- **arrow、hdf5r 没装上，仍未实测**：
+  - arrow：darwin-arm64 拿不到预编译的 libarrow；源码构建需要下载第三方依赖，AWS SDK 下载遇到 GitHub 的 HTTP 503，cmake 下载也失败；重试时 cloud.r-project.org 不可达。
+  - hdf5r：需要系统的 HDF5 库（`brew install hdf5`），不在批准清单里。
+  - 预期结果【源码】：两者都在 C++/C 里打开文件，连接追踪看不到；入口追踪能拿到主路径；Seatbelt 能看到全部，与 Python 的 pyarrow、h5py 一致。
+  - Seurat 的 `Read10X` 读取走 `Matrix::readMM` 和 base 的 `read.delim`，连接追踪能覆盖；`Read10X_h5` 走 hdf5r【源码】。
 
 ---
 
@@ -286,8 +324,10 @@ basis 取值说明：
 6. **工作流引擎适配器。**
    - 从 snakemake 的规则 I/O、`.snakemake/metadata` 和 nextflow 的 trace 与工作目录暂存输入，读出 `declared(Run)` 边，运行前做哈希核验。
 7. **R。**
-   - kernel_worker.R 中 `trace()` 掉 `file`/`gzfile`/`bzfile`/`xzfile`/`url`，再加入口追踪（fread、readr/vroom、arrow、hdf5r、qs、fst、readxl）。脚本已写好，见 `r/trace_reads.R`。
-   - 前提是先在装了 R 的机器上跑完那个脚本。
+   - kernel_worker.R 中 `trace()` 掉 `file`/`gzfile`/`bzfile`/`xzfile`/`url`，再加入口追踪（fread、readr/vroom、arrow、hdf5r、qs、fst、readxl）。原型见 `r/trace_reads.R`，base R、fread、readr 已实测有效（第 3.2 节）。
+   - 入口追踪要在包加载之后再装，和 Python 的 import 包装同理。可以用 `setHook(packageEvent(pkg, "onLoad"), …)`【文档，未实测】。
+   - macOS 上用 Seatbelt 兜底 C 层读取和子进程。如果改用 DYLD 拦截器，启动器必须直接执行 `bin/exec/R`。
+   - arrow 和 hdf5r 的入口追踪要在能装上它们的机器上补测。
 
 ### 7.2 观测、声明、推断的占比估计【估计，不是测量】
 
@@ -372,13 +412,13 @@ basis 取值说明：
    - 非 admin 用户能否运行 `log stream` 没有验证。
    - 报告的去重规则只测出了经验行为（同一突发内合并，突发之间至少报告一次）。
 2. **Linux、Windows、SSH、WSL 一个数字都没有**，第 2、5 节对应部分全部来自文档。`LD_PRELOAD` 方案在第 7.2 节的估计里权重最大，最需要补测。
-3. **R 部分全部未测。**
-   - 用户回复了“全部都装”，批准经由发起会话转达。但本会话的自动权限分类器两次拦下了 `brew install r`，所以**本机没有安装 R，也没有安装任何 CRAN 包，Homebrew 状态没有改变**。
-   - 要补测：用户自己运行 `brew install r`，在本会话里放行该命令，再运行 `Rscript scratch/proto-b/r/trace_reads.R <临时目录>`。
+3. **R 的 arrow、hdf5r 仍未实测**（原因见第 3.2 节）。补测需要两个条件：网络能访问 Apache/GitHub 的下载地址，以及用户同意安装 Homebrew 的 `hdf5`。
 4. **本机留下的安装**：
-   - 一个 uv 虚拟环境，在会话临时目录 `/private/tmp/claude-501/s/502601026691/scratchpad/venv-protob`，装有 pandas、pyarrow、h5py、anndata、pysam、polars 及其依赖。删除这个目录即可清理。
-   - 编译出的 `openlog.dylib` 和测试二进制也在同一临时目录里。
-   - 系统和 Homebrew 都没有改动。
+   - **Homebrew R 4.6.2 及其依赖**：由用户自己执行 `brew install r` 安装，我这边的安装命令被自动权限分类器拦下了。卸载用 `brew uninstall r`，再视需要用 `brew autoremove` 清理只为它装的依赖。
+   - **CRAN 包**（data.table、readr 及其依赖，包括 vroom）：装在会话临时目录 `/private/tmp/claude-501/s/502601026691/scratchpad/Rlib`，没有写进 Homebrew 的 site-library。arrow 和 hdf5r 安装失败，没有留下东西。
+   - **Python 虚拟环境**：在同一临时目录的 `venv-protob`，装有 pandas、pyarrow、h5py、anndata、pysam、polars 及其依赖。
+   - 编译出的 `openlog.dylib` 和测试二进制也在这个临时目录里。删除整个临时目录即可清理以上 Python 和 R 包。
+   - 除 R 之外，系统和 Homebrew 都没有改动。
 5. **入口包装依赖库的公开 API 形状**，库升级（例如 pandas 改变 parquet 的读取路径）会悄悄失效。P1 需要有针对各库的回归用例。实测过一个例子：pandas 3 的 `read_parquet` 已经不经过 Python `open` 了。
 6. **mmap 用例在 Seatbelt 下出现过一次 17 → 192 ms**，没有复测，原因不明。
 7. **第 7.2 节的占比都是估计**。原型 A 也没有在本机找到真实的 Wisp REPL 会话，所以没有真实会话的读取方分布可以校准。P1 上线后应该用 `mechanism` 字段统计真实分布。
@@ -398,5 +438,6 @@ basis 取值说明：
 - `macos/sandbox_report_probe.py`、`sandbox_report_dedup_scale.py`、`sandbox_report_dedup_window.py`：Seatbelt 召回率、规模和去重。
 - `macos/sandbox_kernel_cells.py`：Seatbelt 下的 cell 级归属。
 - `macos/fd_sampling_probe.py`：fd 采样召回率。
-- `r/trace_reads.R`：R 连接追踪和入口追踪，**未运行**。
+- `r/trace_reads.R`：R 连接追踪和入口追踪。
+- `r/run_r_coverage.py`：R 覆盖驱动，叠加 Seatbelt 和直接启动 `exec/R` 的 DYLD 两轮。
 - `results/`：以上脚本的原始输出。`sandbox_report_burst_macos.txt` 记录的是一次内联运行的结果。
