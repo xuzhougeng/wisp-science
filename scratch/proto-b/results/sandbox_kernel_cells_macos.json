@@ -1,0 +1,29 @@
+{
+ "cells": 30,
+ "cells_exactly_correct": 30,
+ "reads_outside_any_cell": [],
+ "unexpected_buckets": [],
+ "child_reads_by_cell": {
+  "c000": [
+   "cat"
+  ],
+  "c007": [
+   "cat"
+  ],
+  "c014": [
+   "cat"
+  ],
+  "c021": [
+   "cat"
+  ],
+  "c028": [
+   "cat"
+  ]
+ },
+ "end_sentinel_latency_ms": {
+  "min": 0.0,
+  "median": 7.5,
+  "max": 7.6
+ },
+ "mismatches": {}
+}

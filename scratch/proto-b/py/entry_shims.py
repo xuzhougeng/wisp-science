@@ -65,7 +65,10 @@ def _wrap_class(module, attr, kind, record, mode_arg=1, default_mode="r"):
                 mode = args[mode_arg] if len(args) > mode_arg else kwargs.get("mode", default_mode)
                 if path is not None:
                     record(kind, path, mode if isinstance(mode, str) else default_mode)
-                super().__init__(*args, **kwargs)
+                # Cython extension types construct in __cinit__ and inherit
+                # object.__init__, which rejects arguments.
+                if original.__init__ is not object.__init__:
+                    super().__init__(*args, **kwargs)
 
         Wrapped.__name__ = original.__name__
         Wrapped.__qualname__ = original.__qualname__

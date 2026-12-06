@@ -11,7 +11,7 @@ The parent runs each case twice: plain, and with the DYLD/LD_PRELOAD open
 interposer (`--shim`), whose log shows the C-level opens the hook misses.
 
 Usage:
-  python readers_coverage.py --work DIR [--shim /abs/openlog.dylib] [--entry-shims] [--out results.json]
+  python readers_coverage.py --work DIR [--shim /abs/openlog.dylib] [--entry-shims] [--sandbox] [--out results.json]
 
 --entry-shims also installs the API-entry wrappers from entry_shims.py (h5py,
 pysam, pyarrow, polars, netCDF4) after the case's imports.
@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 
 # --------------------------------------------------------------------------
@@ -181,6 +182,9 @@ CASES = [
     ("pyarrow.csv.read_csv", "csv", ["pyarrow"], "import pyarrow.csv as pc; pc.read_csv(P)"),
     ("pyarrow.dataset", "parquet", ["pyarrow"], "import pyarrow.dataset as ds; ds.dataset(P).to_table()"),
     ("polars.read_csv", "csv", ["polars"], "import polars as pl; pl.read_csv(P)"),
+    ("polars.scan_csv().collect()", "csv", ["polars"], "import polars as pl; pl.scan_csv(P).collect()"),
+    ("polars.read_parquet", "parquet", ["polars"], "import polars as pl; pl.read_parquet(P)"),
+    ("pandas.read_parquet via fsspec-free path obj", "parquet", ["pandas", "pyarrow"], "import pandas as pd, pathlib; pd.read_parquet(pathlib.Path(P))"),
     ("h5py.File", "h5", ["h5py"], "import h5py; f=h5py.File(P,'r'); f['x'][:]; f.close()"),
     ("anndata.read_h5ad", "h5ad", ["anndata"], "import anndata as ad; ad.read_h5ad(P)"),
     ("anndata.read_h5ad backed", "h5ad", ["anndata"], "import anndata as ad; ad.read_h5ad(P, backed='r')"),
@@ -240,6 +244,15 @@ CHILD = textwrap.dedent(
             if active and mentions(path):
                 events.append(["entry." + kind, path, mode])
         entry_shims.install(record)
+        # Like kernel_worker.py's import wrapper: patch modules imported later
+        # (e.g. `import pyarrow.parquet` inside the cell).
+        import builtins
+        _orig_import = builtins.__import__
+        def _import(name, *a, **k):
+            mod = _orig_import(name, *a, **k)
+            entry_shims.install(record)
+            return mod
+        builtins.__import__ = _import
     sys.addaudithook(hook)
     active = True
     err = None
@@ -260,7 +273,7 @@ def importable(py, mods):
     return subprocess.run([py, "-c", code], capture_output=True).returncode == 0
 
 
-def run_case(py, child_path, path, code, mods, shim, work, entry_shims=False):
+def run_case(py, child_path, path, code, mods, shim, work, entry_shims=False, sandbox=None):
     env = dict(os.environ)
     if entry_shims:
         env["PROTOB_ENTRY_SHIMS"] = os.path.dirname(os.path.abspath(__file__))
@@ -273,8 +286,9 @@ def run_case(py, child_path, path, code, mods, shim, work, entry_shims=False):
             env["DYLD_INSERT_LIBRARIES"] = shim
         else:
             env["LD_PRELOAD"] = shim
+    prefix = ["sandbox-exec", "-f", sandbox] if sandbox else []
     proc = subprocess.run(
-        [py, "-B", child_path, path, code, ",".join(mods)],
+        prefix + [py, "-B", child_path, path, code, ",".join(mods)],
         capture_output=True, text=True, env=env, cwd=work,
     )
     out = None
@@ -317,6 +331,43 @@ def summarize(name, res, kernel_pid_hint=None):
     return row
 
 
+def sandbox_pass(a, child, fx):
+    """Rerun every case under a Seatbelt profile that reports reads under --work.
+
+    sandbox-exec is itself a SIP binary, so it strips DYLD_* variables: this pass
+    runs without the shim. One `log stream` spans the pass; each case owns the
+    reports whose timestamps fall inside its wall-clock window.
+    """
+    import datetime
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "macos"))
+    from sandbox_report_probe import profile, start_stream, stop_stream
+    root = os.path.realpath(a.work)
+    sb = os.path.join(root, "_report.sb")
+    with open(sb, "w") as f:
+        f.write(profile(root, report_writes=False))
+    log = os.path.join(root, "_sandbox_stream.txt")
+    p, fh = start_stream(root, log)
+    windows = []
+    fmt = "%Y-%m-%d %H:%M:%S.%f"
+    for name, key, mods, code in CASES:
+        if key not in fx or not importable(a.python, mods):
+            continue
+        t0 = datetime.datetime.now().strftime(fmt)[:23]
+        res = run_case(a.python, child, fx[key], code, mods, None, a.work, False, sandbox=sb)
+        time.sleep(0.4)
+        t1 = datetime.datetime.now().strftime(fmt)[:23]
+        windows.append((name, fx[key], t0, t1, res.get("error")))
+        time.sleep(0.4)
+    recs = stop_stream(p, fh, log, 4.0)
+    out = {}
+    for name, path, t0, t1, err in windows:
+        base = os.path.basename(path)
+        hits = [r for r in recs if t0 <= r["t"] <= t1 and r["op"] == "file-read-data"
+                and os.path.basename(r["path"]) == base]
+        out[name] = {"seen": bool(hits), "procs": sorted({r["proc"] for r in hits}), "error": err}
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True)
@@ -324,6 +375,7 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--entry-shims", action="store_true", help="also install py/entry_shims.py wrappers")
+    ap.add_argument("--sandbox", action="store_true", help="macOS: second pass under a Seatbelt report profile")
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
     fx = build_fixtures(a.work)
@@ -338,12 +390,19 @@ def main():
         res = run_case(a.python, child, fx[key], code, mods, a.shim, a.work, a.entry_shims)
         raw[name] = res
         rows.append(summarize(name, res))
+    if a.sandbox:
+        sbx = sandbox_pass(a, child, fx)
+        for r in rows:
+            if r["case"] in sbx:
+                r["sandbox_seen"] = sbx[r["case"]]["seen"]
+                r["sandbox_procs"] = sbx[r["case"]]["procs"]
     meta = {
         "python": a.python,
         "version": subprocess.run([a.python, "-c", "import sys;print(sys.version)"], capture_output=True, text=True).stdout.strip(),
         "platform": sys.platform,
         "shim": bool(a.shim),
         "entry_shims": a.entry_shims,
+        "sandbox": a.sandbox,
     }
     doc = {"meta": meta, "rows": rows, "raw": raw}
     text = json.dumps(doc, indent=1)
@@ -362,6 +421,8 @@ def main():
             s += f" other={','.join(r['audit_other_events'])}"
         if "shim_seen" in r:
             s += f"  shim={'Y' if r['shim_seen'] else '-'} pids={r['shim_pids']}"
+        if "sandbox_seen" in r:
+            s += f"  seatbelt={'Y' if r['sandbox_seen'] else '-'}({','.join(r['sandbox_procs'])})"
         if r["error"]:
             s += f"  ERROR={r['error'][:80]}"
         print(s)
