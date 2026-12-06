@@ -292,18 +292,6 @@ pub fn latest_entry(rows: &[Item]) -> Option<usize> {
     rows.iter().rposition(|row| row.role == "user")
 }
 
-/// The longest question set as a title, in characters (a Chinese one
-/// counts as one).
-pub const TITLE_QUESTION: usize = 120;
-
-/// Whether a question is set in the serif Title role: only a short one, of
-/// one paragraph and at most `TITLE_QUESTION` characters. Anything longer
-/// reads as body text, so a long prompt is not a wall of serif.
-pub fn title_question(text: &str) -> bool {
-    let text = text.trim();
-    !text.contains('\n') && text.chars().count() <= TITLE_QUESTION
-}
-
 /// What a built-in tool call works on, in the words it was given, when its
 /// input names it: the command line of a shell, the path of a file read,
 /// written or edited, the pattern or query of a search. None when the input
@@ -332,8 +320,7 @@ pub fn tool_summary(item: &Item) -> Option<String> {
 
 /// Whether a question runs past three lines of the reading column, and is
 /// folded to three until it is opened. Counted, not measured: a line of
-/// body text holds about 96 Latin characters, or half as many Chinese. A
-/// question set as a title is short enough never to fold.
+/// its bubble holds about 96 Latin characters, or half as many Chinese.
 pub fn long_question(text: &str) -> bool {
     const LINE: usize = 96;
     let lines: usize = text
@@ -469,14 +456,16 @@ pub fn pinned_first(rows: Vec<SessionSearchInfo>, pinned: &[String]) -> Vec<Sess
 const SIDEBAR_FIXED: f32 = 16. + 36. + 44. + 34. + 32. + 5. * 4.;
 const SIDEBAR_NAV_ROWS: f32 = 7. * (32. + 4.);
 /// The share of the sidebar the conversation list must get before the
-/// navigation may stand as a column.
-const SIDEBAR_LIST_SHARE: f32 = 0.6;
+/// navigation may stand as a column. Low enough that a laptop's window
+/// keeps the named places: a row of bare icons is the last resort for a
+/// short window, not the usual look.
+const SIDEBAR_LIST_SHARE: f32 = 0.35;
 
 /// Whether the sidebar's navigation folds into one row of icons: when, as
 /// a column, it would leave the conversation list less than half of the
 /// sidebar's height. Reckoned from fixed heights, not from what is drawn,
 /// so folding does not change the answer and nothing flickers at the
-/// threshold (about 1085 px of sidebar).
+/// threshold (about 670 px of sidebar).
 pub fn nav_folds(sidebar_height: f32) -> bool {
     let list = sidebar_height - SIDEBAR_FIXED - SIDEBAR_NAV_ROWS;
     list < sidebar_height * SIDEBAR_LIST_SHARE
@@ -894,22 +883,8 @@ mod tests {
         assert!(!long_question(&"word ".repeat(50)));
         assert!(long_question(&"字".repeat(150)));
         assert!(!long_question(&"字".repeat(120)));
-        // A title is never long enough to fold.
-        assert!(!long_question(&"a".repeat(TITLE_QUESTION)));
-    }
-
-    #[test]
-    fn only_a_short_question_of_one_paragraph_is_a_title() {
-        assert!(title_question("What does the coverage look like?"));
-        assert!(title_question(&"a".repeat(TITLE_QUESTION)));
-        assert!(!title_question(&"a".repeat(TITLE_QUESTION + 1)));
-        // Chinese counts one a character.
-        assert!(title_question(&"字".repeat(TITLE_QUESTION)));
-        assert!(!title_question(&"字".repeat(TITLE_QUESTION + 1)));
-        assert!(!title_question("First this.\n\nThen that."));
-        assert!(!title_question("Line one\nline two"));
-        // Spaces round it do not count.
-        assert!(title_question("  Short.  \n"));
+        // A short one-line question never folds.
+        assert!(!long_question(&"a".repeat(90)));
     }
 
     #[test]
@@ -947,12 +922,12 @@ mod tests {
 
     #[test]
     fn the_sidebars_navigation_folds_when_the_conversations_would_get_too_little() {
-        // The threshold is twice what the column and the fixed rows take.
+        // The column and the fixed rows may take up to 65% of the sidebar.
         let threshold = (SIDEBAR_FIXED + SIDEBAR_NAV_ROWS) / (1. - SIDEBAR_LIST_SHARE);
-        assert!((1050. ..1120.).contains(&threshold), "{threshold}");
-        // The smallest window and the usual one fold; a tall one does not.
+        assert!((640. ..700.).contains(&threshold), "{threshold}");
+        // The smallest window folds; the usual one and a tall one do not.
         assert!(nav_folds(540. - 40.));
-        assert!(nav_folds(780. - 40.));
+        assert!(!nav_folds(780. - 40.));
         assert!(nav_folds(threshold - 1.));
         assert!(!nav_folds(threshold));
         assert!(!nav_folds(1200.));

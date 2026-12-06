@@ -14,17 +14,27 @@ listed under [Where it stands](#where-it-stands); the rules below are the
 ones in force. Its figures and the questions it left open are at the end
 of this page.
 
+On 2026-12-05 the conversation was reworked as *direction A, a mended
+paper* (修好纸本): the answer is the thing read, so it is set a step larger
+than the interface and the user's question moves into a quiet bubble at
+the column's right; entries are told apart by room, not hairlines; tool
+calls are faded lines; the composer floats; the sidebar keeps its named
+places on a laptop's window and shows each conversation's state and time
+under its title. The rules below include it.
+
 This page is the rule book. [GPUI desktop](gpui-desktop.md) describes how the
 build works and [GPUI parity ledger](gpui-parity.md) what is ported.
 
 ## Principles
 
 1. **Reading first.** A conversation is a record to read, so its text keeps a
-   reading width and its titles are set in a serif face.
+   reading width, its answers are the largest text in it, and its titles
+   are set in a serif face.
 2. **Paper, ink and one colour.** Surfaces are paper and white, text is ink,
    and teal marks only the main action, links and focus.
 3. **Lines, not shadows.** A hairline separates things that sit on the page.
-   Only layers that float above it (dialogs, menus) cast a shadow.
+   Only layers that float above it (dialogs, menus, and the composer over
+   the end of the record) cast a shadow.
 4. **Tools at the margin.** Files, runs and evidence sit beside the text like
    notes in a margin; they never push the conversation out of its column.
    A document opened in the centre is not a margin note: it is read on the
@@ -33,15 +43,16 @@ build works and [GPUI parity ledger](gpui-parity.md) what is ported.
 
 ## Text
 
-Four roles. The rem is set so that the component library's helpers come out
+Five roles. The rem is set so that the component library's helpers come out
 at these sizes when the body is 14 px (`theme::rem_for`); the General setting
-for text size moves all four together.
+for text size moves all five together.
 
 | Role | Code | Size | Face | Use for |
 | --- | --- | --- | --- | --- |
 | Caption | `text_xs()` | 12 | UI | Hints and notes not yet moved to Fact |
 | Fact | `surfaces::fact` | 12 | Mono | What a machine measured: times, durations, sizes, counts, paths, ids, model names, shortcuts, the stamp's word |
 | Body | none, or `text_sm()` | 14 | UI | Everything else; the window's default |
+| Reading | `surfaces::reading_text` | 15 | UI | A conversation's answers (line height 1.75) and questions (1.6) |
 | Title | `surfaces::title` | 18 | Serif | A page, a section, a dialog, a conversation, a project |
 | Display | `surfaces::display` | 30 | Serif | At most one per page: the home greeting, the empty conversation |
 
@@ -122,8 +133,9 @@ names and never a colour of their own.
   shadow. Hover darkens the line; it does not lift the card. Third-party
   palettes in Settings › General keep `popover` and `tab_active` distinct from
   the page background so this separation holds across every palette.
-- **Shadows**: dialogs and menus only (with the palette and the cards
-  for other projects' conversations, which also float over the page). A test in `surfaces.rs` names
+- **Shadows**: dialogs and menus only (with the palette, the cards
+  for other projects' conversations, which also float over the page, and
+  the composer's small shadow over the end of the record). A test in `surfaces.rs` names
   every function that may draw one and rejects a shadow anywhere else.
 - **Motion**: subtle and purposeful — the live turn's teal dot gently breathes,
   running `loader` marks slowly rotate (`surfaces::spinning_icon`), and dialogs
@@ -149,10 +161,12 @@ names and never a colour of their own.
   from the icon to the text. Expandable rows (`.expandable(open)`) carry a
   quiet chevron and hover ground, and open into a muted inset well with a
   left guide rule so tool input/output and logs stay distinct from prose.
-- **Stamps** (`stamp`, `stamp_with`): a status is a stamp, not a coloured
-  word or a pill: square corners (2 px), a hairline in the status colour,
-  no fill, and a word as a Fact at the regular weight in that colour; no
-  icon. Success,
+- **Stamps** (`stamp`, `stamp_with`): a status is a stamp, not a pill: a
+  word as a Fact at the regular weight in the status colour, no fill, no
+  icon. A failure or something waiting for the user also has square
+  corners (2 px) and a hairline in that colour (`stamp_boxed`); what went
+  well or is under way is the coloured word alone, so a list of finished
+  calls stays calm. Success,
   waiting, failed and running are the theme's `success`, `warning`,
   `danger` and `info`; on the light page the word wears the colour's
   `active` shade so it reaches 4.5:1, on the dark page the colour itself
@@ -239,10 +253,11 @@ names and never a colour of their own.
   `folder`, Memos `note-plus`, Capabilities `sparkles`, Journey
   `research-trail`, Papers `book`, Favorites `star`, Settings `gear`. The
   search field is white with the fields' line.
-- When the window is too short for the conversation list to keep six tenths of
+- When the window is too short for the conversation list to keep 35% of
   the sidebar as the navigation column stands (`present::nav_folds`,
   reckoned from fixed row heights so it does not flicker: a sidebar under
-  about 870 px), the seven places fold into one row of icon buttons in the
+  about 670 px, so a laptop's window keeps the named places), the seven
+  places fold into one row of icon buttons in the
   same order, each named by its tooltip (New conversation with its key),
   the open one in ink on white; it wraps only when the sidebar is too
   narrow for seven. The search stays under it, the project's row and
@@ -254,11 +269,13 @@ names and never a colour of their own.
   `chat` (or the archive's `inbox`) and the count, then three icon buttons
   (new group, sort and group, select) and More (import, the archived
   conversations; `Layer::ListMenu`).
-- A conversation's row is its title; its state is an icon alone at the
-  right end in the state's colour, the word as tooltip
-  (`present::session_mark`: running `loader`, waiting `circle-ellipsis`,
-  archived `inbox`, pinned `pin`). The open conversation is a white row
-  with a hairline, `radius`; branches keep their indent and `branch`. A
+- A conversation's row is two lines, 44 px or more: its title, and under
+  it a caption line of its state (`present::session_mark`: running
+  `loader`, waiting `circle-ellipsis`, archived `inbox`, pinned `pin`, the
+  icon and its word in the state's colour) and when it was last active
+  (`home::clock`). The open conversation and the one under the pointer
+  are a soft ink ground (ink at 6% and 3.5%), `radius_lg`, with no box,
+  bar or line; branches keep their indent and `branch`. A
   group is its chevron, its name and its count as a fact; its own More
   stays.
 - The conversation keeps a reading column (`surfaces::READING_WIDTH`),
@@ -299,27 +316,28 @@ names and never a colour of their own.
   review, bring back (on a branch), research archive, save as skill;
   archive and delete. Group and Move open beside it, and the outline opens
   in its place. Nothing is listed across the page.
-- **The transcript is a record of entries**, with no gutter
-  and no vertical line: everything shares the reading column's text edges
-  (`surfaces::ENTRY_TEXT`, 24 px in from each side). Each of the user's
-  messages opens an entry with one head line (`surfaces::entry_head`):
-  `№ n` and the time in faded fact text on the text edge; the entry whose
-  turn runs has a solid 7 px teal dot before the number that gently breathes.
-  A hairline across the text column (`entry_rule`, theme `border`) with 18 px
-  above and below (`ENTRY_SPACE`) separates an entry from the one before;
-  none before the first. The question row draws both, so the list measures
-  them. `n` counts the user's messages from 1 (`present::entry_number`, the
-  one place it is counted).
-- **The question** is the user's message, left-aligned on the paper with no
-  bubble or fill (`surfaces::question`): a Title (regular) when it is short, one
-  paragraph of at most 120 characters (a Chinese character counts as one,
-  `present::title_question`); anything longer is body text in ink. Past
-  three lines it is folded, with Show all / Show less tight under it. What
-  it carried (files, conversations and skills) stays under it; its actions
-  lie over its top right corner and take no line.
-- **Rhythm in an entry**: 8 px from the question to what follows, 8 px
-  between a paragraph and a group of record rows either way, and between
-  entries 14 px, the hairline, 14 px, then the next entry's head.
+- **The transcript is a record of entries**, with no gutter, no vertical
+  line and no hairline between entries: everything shares the reading
+  column's text edges (`surfaces::ENTRY_TEXT`, 24 px in from each side;
+  the column is `READING_WIDTH`, 760 px). Each of the user's messages opens
+  an entry; 28 px of room above it (`ENTRY_SPACE`, 8 px before the first)
+  is what sets one entry apart from the one before.
+- **The question** is the user's message, in a quiet bubble at the
+  column's right (`surfaces::question`): reading text at line height 1.6
+  on the margin colour (`accent`), 14 px corners with the one by the
+  column's edge squared off to 4 px, at most four fifths of the column.
+  It is not a title: the answer under it is the thing read. Past three
+  lines it is folded, with Show all / Show less under it. What it carried
+  (files, conversations and skills) stays under it, at the same edge.
+- **The entry's head** (`surfaces::entry_head`) and the message's actions
+  sit beside the bubble at its foot, in the room it leaves, and take no
+  height: `№ n` and the time in faded fact text, shown while the pointer is
+  over the entry. The entry whose turn runs keeps them, with a solid 7 px
+  teal dot before the number that gently breathes. `n` counts the user's
+  messages from 1 (`present::entry_number`, the one place it is counted).
+- **Rhythm in an entry**: 4 px from the question to what it carried, 8 px
+  to the answer or a run of tool lines, 8 px between a paragraph and a run
+  of tool lines either way.
 - **Tool calls are record rows** (`record_row`), consecutive ones one group:
   the icon of what they work on (`present::tool_icon`: run `flask`, file
   `doc`, command `terminal`, approval `hand`, search `search`, another agent
@@ -328,9 +346,11 @@ names and never a colour of their own.
   query; `present::tool_summary`) with the name as a faded lead (an ACP
   agent's call shows its title), a stamp for the outcome
   (`present::tool_outcome`; none when the row does not say) and the
-  duration as the value. The rows sit on the answers' text edge. A click
-  opens a row: its input and output, as code in a well, under it, indented
-  to its text, on the paper, with the hairline after them.
+  duration as the value. In the transcript they are quiet rows
+  (`RecordRow::quiet`): faded text, 28 px or more, no hairline under or
+  over them, so a call reads as a note between the answers. The rows sit
+  on the answers' text edge. A click opens a row: its input and output, as
+  code in a well, under it, indented to its text, on the paper.
 - **A call that runs something is the run's row**: `flask`, the run's
   title with where it ran after it, the run's own state as a stamp (live
   while it goes on), how long it has run as the value, then icon buttons to
@@ -352,9 +372,11 @@ names and never a colour of their own.
 - Whether a model is there is one answer (`settings::has_model`: a usable
   saved or `WISP_*` model, or Magpie), for the start-up jump to Settings,
   the home page's bar, the composer's line and the guide's model step.
-- Wisp's answers are body text on the paper, in the UI face at Regular
-  with its Chinese face named outright (`surfaces::body_face`; left to the
-  system the Chinese came out a step heavier). The answer a turn delivers
+- Wisp's answers are reading text on the paper (15 px, line height 1.75,
+  `surfaces::reading_text`), in the UI face at Regular with its Chinese
+  face named outright (`surfaces::body_face`; left to the system the
+  Chinese came out a step heavier). The files an answer made are a row of
+  outlined buttons at their own width. The answer a turn delivers
   through `attempt_completion` is Wisp's answer like any other
   (`present::is_answer`, `present::as_answer`): drawn as body text with the
   entry's actions and what the turn cost, and taken as the answer by copy,
@@ -374,11 +396,15 @@ names and never a colour of their own.
   exploration. Quote and Quote / reuse are `square-pen`, End quote here
   `check`. What the turn cost is a Fact at the right end. They show
   while the pointer is over the message, and stay under the latest one and
-  one whose menu is open. A question, and an answer the entry goes on after
-  (a tool call, a thought), lay them over their top right corner, so no
-  line of them stands between the text and what follows.
-- **The composer** is one white box (`radius_lg`, the `input.border` line,
-  the teal ring on focus): the text on top, one line of controls under it.
+  one whose menu is open. A question has them beside its bubble; an answer
+  the entry goes on after (a tool call, a thought) lays them over its top
+  right corner, so no line of them stands between the text and what
+  follows.
+- **The composer** is one white card that floats a little over the end of
+  the record (`COMPOSER_RADIUS`, 10 px; a small shadow; the `input.border`
+  line at rest and a firmer ink line, ink at 22%, while it has the caret
+  or the pointer, never a teal ring that stays lit while it is in use):
+  the text on top, one line of controls under it.
   Its text, chips and the `+` icon are on the answers' text edge, and
   the box is wider than the text by its own padding (`BOX_PAD`, 12 px)
   and its border on each side; the `+` button reaches
@@ -823,6 +849,14 @@ least 26 px with a required tooltip, the stamp's word at 4.5:1 on the page
 in both themes, a record row's fixed columns, the window's bar in the
 margin colour framing every page, and the home page's recent conversations
 as record rows.
+
+For direction A they check that a question is a bubble of reading text at
+the column's right and not a serif title, with its head beside it and no
+hairline between entries; that answers are reading text; that tool calls in
+the transcript are quiet rows with no hairline; that only a failure or a
+wait keeps a stamp's box; that the composer shows no teal ring; that a
+conversation's sidebar row carries its state and time under its title on a
+soft ground; and that a laptop's window keeps the sidebar's named places.
 
 ## Figures and open questions
 

@@ -1100,28 +1100,24 @@ impl Workspace {
         )
     }
 
-    /// A record row in the transcript, inset as the answers are; the first
-    /// of a run of them carries the group's hairline above it.
+    /// A record row in the transcript, inset as the answers are and set
+    /// quiet: a faded line between the answers, with no hairlines.
     fn transcript_record(
         &self,
         index: usize,
         record: surfaces::RecordRow,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
         let first = index == 0 || !self.is_record_row(index - 1);
-        let row = if first {
-            surfaces::record_group([record], cx).into_any_element()
-        } else {
-            record.into_any_element()
-        };
         // The row's own inset (4 px) puts its icon on the answers' text
-        // edge; a group stands 8 px below what comes before it.
+        // edge; a run of them stands 8 px below what comes before it. They
+        // are quiet lines between the answers, with no hairlines.
         div()
             .w_full()
             .pl(px(20.))
             .pr_6()
             .when(first, |row| row.pt_2())
-            .child(row)
+            .child(record.quiet())
             .into_any_element()
     }
 
@@ -1141,9 +1137,12 @@ impl Workspace {
         match item.role.as_str() {
             "user" => {
                 let text = compose::user_text(item);
-                // An entry opens with a hairline (none before the first),
-                // then its head: `№ n`, its time, the live dot. The row
-                // draws both, so the list measures them with it.
+                // An entry opens with its question in a bubble at the
+                // column's right, with room above it (less before the
+                // first). Beside the bubble, at its foot, the message's
+                // actions and its quiet head (`№ n`, its time, the live
+                // dot), in the room the bubble leaves, so they take no
+                // height of their own.
                 let first = index == 0;
                 let number = present::entry_number(&self.rows, index, self.earlier_users);
                 let time = item
@@ -1153,36 +1152,50 @@ impl Workspace {
                     .map(SharedString::from);
                 let running = self.state.snapshot.as_ref().is_some_and(|s| s.running);
                 let live = running && present::latest_entry(&self.rows) == Some(index);
-                let space = px(surfaces::ENTRY_SPACE);
-                // Where the head stands from the row's top: its actions lie
-                // over its right end, so they take no height.
-                let head_top = if first {
-                    px(8.)
-                } else {
-                    space + px(1.) + space
-                };
                 let mut message = div()
                     .group(MESSAGE)
                     .relative()
                     .w_full()
                     .v_flex()
-                    .items_start()
+                    .items_end()
                     .gap_1()
                     .px(px(surfaces::ENTRY_TEXT))
-                    .pt(if first { px(8.) } else { space })
-                    .when(!first, |message| {
-                        message.child(surfaces::entry_rule(cx).mb(space - px(4.)))
-                    })
-                    .child(surfaces::entry_head(number, time, live, cx));
-                if !text.is_empty() {
+                    .pt(if first {
+                        px(8.)
+                    } else {
+                        px(surfaces::ENTRY_SPACE)
+                    });
+                let has_text = !text.is_empty();
+                if has_text {
                     // A question past three lines is folded until opened.
                     let key = format!("question-{}", present::tool_key(item, index));
                     let long = present::long_question(&text);
                     let open = self.open_tools.contains(&key);
+                    let head =
+                        surfaces::entry_head(number, time.clone(), live, cx).when(!live, |head| {
+                            head.invisible()
+                                .group_hover(MESSAGE, |style| style.visible())
+                        });
                     message = message.child(
-                        surfaces::question(present::title_question(&text), long && !open, cx)
+                        div()
                             .w_full()
-                            .child(self.transcript_text(id, text, item, window, cx)),
+                            .h_flex()
+                            .items_end()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.message_actions(index, true, cx))
+                                    .child(head),
+                            )
+                            .child(
+                                surfaces::question(long && !open, cx)
+                                    .child(self.transcript_text(id, text, item, window, cx)),
+                            ),
                     );
                     if long {
                         message = message.child(
@@ -1207,7 +1220,7 @@ impl Workspace {
                 if !item.attachments.is_empty() {
                     // The files the message carried, by name; the full path
                     // is in the copied text.
-                    let mut files = div().h_flex().flex_wrap().gap_1();
+                    let mut files = div().h_flex().flex_wrap().justify_end().gap_1();
                     for path in &item.attachments {
                         files = files.child(
                             Self::chip_box(cx)
@@ -1225,7 +1238,7 @@ impl Workspace {
                     .and_then(|session| self.sent_references.get(session))
                     .map_or(&[][..], |sent| compose::sent_with(sent, &self.rows, index));
                 if !referenced.is_empty() {
-                    let mut chips = div().h_flex().flex_wrap().gap_1();
+                    let mut chips = div().h_flex().flex_wrap().justify_end().gap_1();
                     for chip in referenced {
                         chips = chips.child(
                             Self::chip_box(cx)
@@ -1235,14 +1248,20 @@ impl Workspace {
                     }
                     message = message.child(chips);
                 }
-                message
-                    .child(
-                        self.message_actions(index, true, cx)
-                            .absolute()
-                            .top(head_top - px(5.))
-                            .right(px(surfaces::ENTRY_TEXT)),
-                    )
-                    .into_any_element()
+                // A message with no text (files alone) keeps its actions
+                // and head on a line of their own.
+                if !has_text {
+                    message = message.child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(self.message_actions(index, true, cx))
+                            .child(surfaces::entry_head(number, time, live, cx)),
+                    );
+                }
+                message.into_any_element()
             }
             "tool" => {
                 if let Some(question) = controls::question(item) {
@@ -1452,19 +1471,26 @@ impl Workspace {
                     .gap_1()
                     .px_6()
                     .pt_2()
-                    .child(
-                        div()
-                            .font(surfaces::body_face(cx))
-                            .line_height(relative(1.6))
-                            .child(self.transcript_text(
-                                id,
-                                present::answer_markdown(&item.text).into_owned(),
-                                item,
-                                window,
-                                cx,
-                            )),
-                    )
-                    .children(self.resource_buttons(item, cx))
+                    .child(surfaces::reading_text(surfaces::ANSWER_LEADING, cx).child(
+                        self.transcript_text(
+                            id,
+                            present::answer_markdown(&item.text).into_owned(),
+                            item,
+                            window,
+                            cx,
+                        ),
+                    ))
+                    // The files it made, as a row of buttons at their own
+                    // width, not bars across the column.
+                    .when(!item.resources.is_empty(), |answer| {
+                        answer.child(
+                            div()
+                                .h_flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(self.resource_buttons(item, cx)),
+                        )
+                    })
                     .children(self.inline_pictures(item, cx))
                     .children(self.written_pictures(index, cx))
                     .children(self.generated_section(index, cx))
@@ -2909,23 +2935,23 @@ impl Workspace {
         // text does: the box is wider than the text by its own padding
         // (`BOX_PAD`) on each side; the send button keeps that inset on
         // the right.
+        // A white card that floats a little over the page: the fields'
+        // line at rest, a firmer ink line while it has the caret, never a
+        // teal ring that stays lit the whole time it is in use.
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let hover_ring = cx.theme().ring.opacity(0.45);
+        let firm = cx.theme().foreground.opacity(0.22);
         let mut editor = div()
             .v_flex()
             .gap_1()
             .py_2()
             .px(px(surfaces::BOX_PAD))
-            .rounded(cx.theme().radius_lg)
+            .rounded(px(surfaces::COMPOSER_RADIUS))
             .border_1()
-            .border_color(if focused {
-                cx.theme().ring
-            } else {
-                cx.theme().input
-            })
+            .border_color(if focused { firm } else { cx.theme().input })
             .bg(cx.theme().popover)
+            .shadow_sm()
             .when(!focused, |box_| {
-                box_.hover(move |style| style.border_color(hover_ring))
+                box_.hover(move |style| style.border_color(firm))
             });
         if !attached.is_empty() {
             let mut chips = div().h_flex().flex_wrap().gap_1();
