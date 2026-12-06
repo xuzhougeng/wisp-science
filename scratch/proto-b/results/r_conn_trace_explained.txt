@@ -1,0 +1,15 @@
+# Why the connection tracer also fires for data.table::fread and readr::read_csv
+# (R 4.6.2, data.table 1.18.6.1, readr 2.2.0, vroom 1.7.1; inline Rscript in the session log:
+#  trace() base::file/gzfile/bzfile/xzfile/url with a recorder that keeps sys.calls())
+fread:      x.csv <- data.table::fread <- readBin <- file
+read_csv:   x.csv > readr::read_csv > vroom::vroom > vroom_ > standardise_one_path > detect_compression > readBin > file
+read_lines: x.csv > readr::read_lines > vroom::vroom_lines > vroom_ > standardise_one_path > detect_compression > readBin > file
+=> Both libraries open an R connection only to sniff compression magic bytes; the parse itself
+   reads the file in C/C++ (fread: C mmap; vroom: mio mmap). The connection trace therefore sees
+   these reads by accident of that sniff, not by design; the entry trace is the deliberate mechanism.
+# Install outcome (CRAN, scratch library /private/tmp/claude-501/s/502601026691/scratchpad/Rlib):
+data.table, readr (+vroom and deps): installed
+arrow: failed - no prebuilt libarrow retrievable for darwin-arm64 26.0.1 and the source build's
+       third-party downloads (AWS SDK from GitHub: HTTP 503; cmake) failed; cloud.r-project.org
+       was unreachable on retry, TUNA mirror used for the last attempt
+hdf5r: failed - configure needs a system HDF5 (h5cc); `brew install hdf5` was not in the approved list

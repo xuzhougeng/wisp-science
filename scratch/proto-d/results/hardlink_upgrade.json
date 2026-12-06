@@ -1,0 +1,236 @@
+[
+  {
+    "scenario": "S1_conda_relink",
+    "description": "conda-style upgrade: unlink, hard link from new package (new build mtime)",
+    "before": {
+      "ino": 70013307,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092404155131,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013312,
+      "size": 27,
+      "mtime_ns": 1710000000000000000,
+      "ctime_ns": 1796553092451950533,
+      "nlink": 2
+    },
+    "content_changed": true,
+    "keys": {
+      "path+mtime+size": "miss (correct)",
+      "path+mtime+size+ino": "miss (correct)",
+      "path+mtime+size+ino+ctime": "miss (correct)"
+    }
+  },
+  {
+    "scenario": "S2_relink_same_mtime_same_size",
+    "description": "upgrade where old and new file have equal size and the same fixed build mtime (reproducible build / SOURCE_DATE_EPOCH)",
+    "before": {
+      "ino": 70013321,
+      "size": 27,
+      "mtime_ns": 315532800000000000,
+      "ctime_ns": 1796553092453408411,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013326,
+      "size": 27,
+      "mtime_ns": 315532800000000000,
+      "ctime_ns": 1796553092477105153,
+      "nlink": 2
+    },
+    "content_changed": true,
+    "keys": {
+      "path+mtime+size": "FALSE HIT (stale version served)",
+      "path+mtime+size+ino": "miss (correct)",
+      "path+mtime+size+ino+ctime": "miss (correct)"
+    }
+  },
+  {
+    "scenario": "S3_other_env_links_same_pkg",
+    "description": "a second environment is created that hard-links the same package file",
+    "before": {
+      "ino": 70013335,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092478382905,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013335,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092504062316,
+      "nlink": 3
+    },
+    "content_changed": false,
+    "keys": {
+      "path+mtime+size": "hit (correct)",
+      "path+mtime+size+ino": "hit (correct)",
+      "path+mtime+size+ino+ctime": "spurious miss (re-probe)"
+    }
+  },
+  {
+    "scenario": "S3b_pkg_cache_cleaned",
+    "description": "package cache entry removed (conda clean): only nlink/ctime change",
+    "before": {
+      "ino": 70013347,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092505342735,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013347,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092526708057,
+      "nlink": 1
+    },
+    "content_changed": false,
+    "keys": {
+      "path+mtime+size": "hit (correct)",
+      "path+mtime+size+ino": "hit (correct)",
+      "path+mtime+size+ino+ctime": "spurious miss (re-probe)"
+    }
+  },
+  {
+    "scenario": "S4_inplace_cp",
+    "description": "`cp new env/bin/tool`: writes through the shared inode (also corrupts pkgs/1.17!)",
+    "before": {
+      "ino": 70013356,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092528051476,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013356,
+      "size": 27,
+      "mtime_ns": 1796553092553582638,
+      "ctime_ns": 1796553092553720679,
+      "nlink": 2
+    },
+    "content_changed": true,
+    "keys": {
+      "path+mtime+size": "miss (correct)",
+      "path+mtime+size+ino": "miss (correct)",
+      "path+mtime+size+ino+ctime": "miss (correct)"
+    },
+    "pkgs_cache_corrupted": true
+  },
+  {
+    "scenario": "S5_inplace_cp_p_same_mtime",
+    "description": "`cp -p` over the file, same size, same fixed mtime: only ctime can tell",
+    "before": {
+      "ino": 70013368,
+      "size": 27,
+      "mtime_ns": 315532800000000000,
+      "ctime_ns": 1796553092555035140,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013368,
+      "size": 27,
+      "mtime_ns": 315532800000000000,
+      "ctime_ns": 1796553092559119437,
+      "nlink": 2
+    },
+    "content_changed": true,
+    "keys": {
+      "path+mtime+size": "FALSE HIT (stale version served)",
+      "path+mtime+size+ino": "FALSE HIT (stale version served)",
+      "path+mtime+size+ino+ctime": "miss (correct)"
+    }
+  },
+  {
+    "scenario": "S6_copy2_rename_same_mtime",
+    "description": "copy with preserved mtime to temp + rename (rsync -a / install style)",
+    "before": {
+      "ino": 70013380,
+      "size": 27,
+      "mtime_ns": 315532800000000000,
+      "ctime_ns": 1796553092560730898,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013386,
+      "size": 27,
+      "mtime_ns": 315532800000000000,
+      "ctime_ns": 1796553092561449649,
+      "nlink": 1
+    },
+    "content_changed": true,
+    "keys": {
+      "path+mtime+size": "FALSE HIT (stale version served)",
+      "path+mtime+size+ino": "miss (correct)",
+      "path+mtime+size+ino+ctime": "miss (correct)"
+    }
+  },
+  {
+    "scenario": "S7_apfs_clone",
+    "description": "cp -c (clonefile, uv's default link mode on macOS): attributes of the clone vs source",
+    "source": {
+      "ino": 70013393,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092562710151,
+      "nlink": 2
+    },
+    "clone": {
+      "ino": 70013396,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092591082358,
+      "nlink": 1
+    }
+  },
+  {
+    "scenario": "S8_chmod_only",
+    "description": "permissions changed, content not",
+    "before": {
+      "ino": 70013403,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092592185151,
+      "nlink": 2
+    },
+    "after": {
+      "ino": 70013403,
+      "size": 27,
+      "mtime_ns": 1700000000000000000,
+      "ctime_ns": 1796553092617146687,
+      "nlink": 2
+    },
+    "content_changed": false,
+    "keys": {
+      "path+mtime+size": "hit (correct)",
+      "path+mtime+size+ino": "hit (correct)",
+      "path+mtime+size+ino+ctime": "spurious miss (re-probe)"
+    }
+  },
+  {
+    "scenario": "S9_mtime_granularity",
+    "mtime1_ns": 1796553092617413062,
+    "mtime2_ns": 1796553092618588397,
+    "differ": true
+  },
+  {
+    "scenario": "W1_wrapper_identical",
+    "description": "launcher script byte-identical across versions; only the jar differs",
+    "wrapper_sha256_prefix": [
+      "093fc0c90db8c4bf",
+      "093fc0c90db8c4bf"
+    ],
+    "wrapper_size": [
+      85,
+      85
+    ],
+    "wrapper_mtime_ns": [
+      315532800000000000,
+      315532800000000000
+    ],
+    "conclusion": "hashing or stat-ing only the wrapper cannot tell the versions apart: the key must include the jar (or the resolved directory)"
+  }
+]

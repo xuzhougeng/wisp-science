@@ -1,0 +1,299 @@
+{
+  "host": {
+    "os": [
+      "Linux 4.18.0-338.el8.x86_64 x86_64",
+      "ID=\"centos\"",
+      "VERSION_ID=\"8\""
+    ],
+    "modules": [
+      "LOADEDMODULES=",
+      "MODULEPATH set: "
+    ]
+  },
+  "resolve": [
+    {
+      "name": "bwa",
+      "status": "missing"
+    },
+    {
+      "name": "samtools",
+      "status": "missing"
+    },
+    {
+      "name": "bcftools",
+      "status": "missing"
+    },
+    {
+      "name": "bedtools",
+      "status": "missing"
+    },
+    {
+      "name": "STAR",
+      "status": "missing"
+    },
+    {
+      "name": "minimap2",
+      "status": "file",
+      "invoked": "/usr/local/bin/minimap2",
+      "real": "/opt/<site>/minimap2/minimap2",
+      "symlinked": true,
+      "ino": 17118613,
+      "size": 1532904,
+      "mtime": "1659081235.325801857",
+      "ctime": "1659081235.325801857",
+      "mtime_equals_ctime": true,
+      "nlink": 1,
+      "fstype": "xfs",
+      "magic": "7f45"
+    },
+    {
+      "name": "fastqc",
+      "status": "missing"
+    },
+    {
+      "name": "gatk",
+      "status": "missing"
+    },
+    {
+      "name": "picard",
+      "status": "missing"
+    },
+    {
+      "name": "snakemake",
+      "status": "missing"
+    },
+    {
+      "name": "nextflow",
+      "status": "missing"
+    },
+    {
+      "name": "Rscript",
+      "status": "file",
+      "invoked": "/usr/local/bin/Rscript",
+      "real": "/opt/<site>/R-4.2.0/bin/Rscript",
+      "symlinked": true,
+      "ino": 1470489,
+      "size": 34984,
+      "mtime": "1655269274.924385508",
+      "ctime": "1655269274.924385508",
+      "mtime_equals_ctime": true,
+      "nlink": 1,
+      "fstype": "xfs",
+      "magic": "7f45"
+    },
+    {
+      "name": "python3",
+      "status": "file",
+      "invoked": "/usr/bin/python3",
+      "real": "/usr/libexec/platform-python3.6",
+      "symlinked": true,
+      "ino": 325268,
+      "size": 11848,
+      "mtime": "1629848522.000000000",
+      "ctime": "1630671905.857036431",
+      "mtime_equals_ctime": false,
+      "nlink": 2,
+      "fstype": "xfs",
+      "magic": "7f45"
+    },
+    {
+      "name": "java",
+      "status": "file",
+      "invoked": "/usr/bin/java",
+      "real": "/usr/lib/jvm/java-1.8.0-openjdk-1.8.0.302.b08-0.el8_4.x86_64/jre/bin/java",
+      "symlinked": true,
+      "ino": 437136747,
+      "size": 11520,
+      "mtime": "1626888147.000000000",
+      "ctime": "1630675928.601159829",
+      "mtime_equals_ctime": false,
+      "nlink": 1,
+      "fstype": "xfs",
+      "magic": "7f45"
+    },
+    {
+      "name": "conda",
+      "status": "missing"
+    },
+    {
+      "name": "mamba",
+      "status": "missing"
+    },
+    {
+      "name": "micromamba",
+      "status": "missing"
+    },
+    {
+      "name": "pixi",
+      "status": "missing"
+    },
+    {
+      "name": "module",
+      "status": "missing"
+    },
+    {
+      "name": "singularity",
+      "status": "file",
+      "invoked": "/usr/bin/singularity",
+      "real": "/usr/bin/singularity",
+      "symlinked": false,
+      "ino": 17644676,
+      "size": 37467496,
+      "mtime": "1644435299.000000000",
+      "ctime": "1648362840.511099747",
+      "mtime_equals_ctime": false,
+      "nlink": 1,
+      "fstype": "xfs",
+      "magic": "7f45"
+    },
+    {
+      "name": "apptainer",
+      "status": "missing"
+    },
+    {
+      "name": "sha256sum",
+      "status": "file",
+      "invoked": "/usr/bin/sha256sum",
+      "real": "/usr/bin/sha256sum",
+      "symlinked": false,
+      "ino": 570956,
+      "size": 46656,
+      "mtime": "1626239299.000000000",
+      "ctime": "1630671907.609036491",
+      "mtime_equals_ctime": false,
+      "nlink": 1,
+      "fstype": "xfs",
+      "magic": "7f45"
+    }
+  ],
+  "mounts": [
+    {
+      "mountpoint": "/data5",
+      "fstype": "nfs",
+      "options": [
+        "rw",
+        "relatime",
+        "vers=3",
+        "rsize=1048576",
+        "wsize=1048576",
+        "namlen=255",
+        "hard",
+        "proto=tcp",
+        "timeo=600",
+        "retrans=2",
+        "sec=sys",
+        "mountvers=3",
+        "mountproto=udp",
+        "local_lock=none"
+      ]
+    },
+    {
+      "mountpoint": "/data6",
+      "fstype": "nfs",
+      "options": [
+        "rw",
+        "relatime",
+        "vers=3",
+        "rsize=1048576",
+        "wsize=1048576",
+        "namlen=255",
+        "hard",
+        "proto=tcp",
+        "timeo=600",
+        "retrans=2",
+        "sec=sys",
+        "mountvers=3",
+        "mountproto=udp",
+        "local_lock=none"
+      ]
+    },
+    {
+      "mountpoint": "/data4",
+      "fstype": "nfs",
+      "options": [
+        "rw",
+        "relatime",
+        "vers=3",
+        "rsize=1048576",
+        "wsize=1048576",
+        "namlen=255",
+        "hard",
+        "proto=tcp",
+        "timeo=600",
+        "retrans=2",
+        "sec=sys",
+        "mountvers=3",
+        "mountproto=udp",
+        "local_lock=none"
+      ]
+    }
+  ],
+  "probes": {
+    "minimap2": {
+      "runs_ms": [
+        7.97,
+        3.66
+      ],
+      "output": "2.24-r1122",
+      "rule": "minimap2",
+      "raw": "2.24-r1122",
+      "normalized": "2.24"
+    },
+    "python3": {
+      "runs_ms": [
+        4.92,
+        4.81
+      ],
+      "output": "Python 3.6.8",
+      "rule": "python",
+      "raw": "3.6.8",
+      "normalized": "3.6.8"
+    },
+    "Rscript": {
+      "runs_ms": [
+        3.52,
+        3.47
+      ],
+      "output": "Rscript (R) version 4.2.0 (2022-04-22)",
+      "rule": "r",
+      "raw": "4.2.0",
+      "normalized": "4.2.0"
+    },
+    "java": {
+      "runs_ms": [
+        134.82,
+        69.6
+      ],
+      "output": "openjdk version \"1.8.0_302\" OpenJDK Runtime Environment (build 1.8.0_302-b08) OpenJDK 64-Bit Server VM (build 25.302-b08, mixed mode)",
+      "rule": "java",
+      "raw": "1.8.0_302",
+      "normalized": "8.0.302"
+    }
+  },
+  "hash": {
+    "tool": "sha256sum (coreutils)",
+    "size": 37467496,
+    "ms": 111.8,
+    "MBps": 335
+  },
+  "fork": {
+    "n": 200,
+    "total_ms": 119.2,
+    "per_spawn_ms": 0.596
+  },
+  "client": {
+    "fresh_connection_ms": {
+      "n": 5,
+      "median": 153.6,
+      "min": 146.5,
+      "max": 155.8
+    },
+    "controlmaster_reuse_ms": {
+      "n": 20,
+      "median": 21.4,
+      "min": 18.2,
+      "max": 26.7
+    },
+    "note": "client = this Mac; reuse = new ssh client process + new session channel over an existing ControlMaster socket, running `true`"
+  }
+}

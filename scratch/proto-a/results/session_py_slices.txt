@@ -1,0 +1,29 @@
+
+T1_key_number: target cell 38, 37 cells before, LOO-necessary 21: [1, 2, 5, 8, 9, 10, 11, 13, 14, 16, 17, 18, 20, 21, 28, 29, 30, 31, 35, 36, 37]
+  M1_session                 size 37  replay=same                   missing=[] extra=[3, 4, 6, 7, 12, 15, 19, 22, 23, 24, 25, 26, 27, 32, 33, 34] unresolved=[]
+  M2a_static_precise         size 22  replay=silently different     missing=[9, 10] extra=[7, 32, 33] unresolved=['LFC_CUT?star', 'log2p?star']
+  M2b_static_conservative    size 32  replay=same                   missing=[] extra=[4, 6, 7, 12, 15, 22, 23, 26, 32, 33, 34] unresolved=['LFC_CUT?star', 'log2p?star', 'zscore?star']
+  M2c_static_skip_failed     size 21  replay=silently different     missing=[9, 10, 36] extra=[7, 32, 33] unresolved=['log2p?star', 'thr?star']
+  M3a_observed_L1            size 24  replay=same                   missing=[] extra=[7, 32, 33] unresolved=[]
+  M3b_observed_L1L2          size 24  replay=same                   missing=[] extra=[7, 32, 33] unresolved=[]
+  M3c_observed_lite          size 24  replay=same                   missing=[] extra=[7, 32, 33] unresolved=[]
+
+T2_volcano_svg: target cell 48, 47 cells before, LOO-necessary 25: [1, 2, 5, 8, 9, 10, 11, 13, 14, 16, 17, 18, 20, 21, 28, 29, 30, 31, 35, 36, 37, 38, 44, 45, 47]
+  M1_session                 size 47  replay=same                   missing=[] extra=[3, 4, 6, 7, 12, 15, 19, 22, 23, 24, 25, 26, 27, 32, 33, 34, 39, 40, 41, 42, 43, 46] unresolved=[]
+  M2a_static_precise         size 26  replay=silently different     missing=[9, 10] extra=[7, 32, 33] unresolved=['LFC_CUT?star', 'log2p?star']
+  M2b_static_conservative    size 40  replay=same                   missing=[] extra=[4, 6, 7, 12, 15, 22, 23, 25, 26, 32, 33, 34, 40, 41, 42] unresolved=['LFC_CUT?star', 'log2p?star', 'zscore?star']
+  M2c_static_skip_failed     size 25  replay=silently different     missing=[9, 10, 36] extra=[7, 32, 33] unresolved=['log2p?star', 'thr?star']
+  M3a_observed_L1            size 28  replay=same                   missing=[] extra=[7, 32, 33] unresolved=[]
+  M3b_observed_L1L2          size 28  replay=same                   missing=[] extra=[7, 32, 33] unresolved=[]
+  M3c_observed_lite          size 28  replay=same                   missing=[] extra=[7, 32, 33] unresolved=[]
+
+T3_pca_svg: target cell 25, 24 cells before, LOO-necessary 12: [1, 2, 8, 9, 10, 11, 13, 14, 16, 17, 22, 23]
+  M1_session                 size 24  replay=same                   missing=[] extra=[3, 4, 5, 6, 7, 12, 15, 18, 19, 20, 21, 24] unresolved=[]
+  M2a_static_precise         size 15  replay=silently different     missing=[9, 10] extra=[5, 7, 18, 20, 21] unresolved=['log2p?star']
+  M2b_static_conservative    size 21  replay=same                   missing=[] extra=[4, 5, 6, 7, 12, 15, 18, 20, 21] unresolved=['log2p?star']
+  M2c_static_skip_failed     size 15  replay=silently different     missing=[9, 10] extra=[5, 7, 18, 20, 21] unresolved=['log2p?star']
+  M3a_observed_L1            size 17  replay=same                   missing=[] extra=[5, 7, 18, 20, 21] unresolved=[]
+  M3b_observed_L1L2          size 17  replay=same                   missing=[] extra=[5, 7, 18, 20, 21] unresolved=[]
+  M3c_observed_lite          size 17  replay=same                   missing=[] extra=[5, 7, 18, 20, 21] unresolved=[]
+
+wrote /Users/xuzhougeng/Code/wisp-science/.claude/worktrees/silly-burnell-d769b7/scratch/proto-a/results/session_py_slices.json

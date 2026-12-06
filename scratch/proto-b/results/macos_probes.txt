@@ -1,0 +1,32 @@
+# macOS 27.0 arm64; SIP: enabled.
+
+## DYLD_INSERT_LIBRARIES interposer: is the read of g.txt logged?
+homebrew python3.12 open():            1
+Xcode python3 (Apple-signed, not SIP): 1
+/usr/bin/python3 (SIP shim):           0
+/bin/cat (SIP):                        0
+sh -c -> python3.12 grandchild:        0
+python3.12 -> execv python3.12:        1
+own C binary, unsigned-adhoc:          1
+own C binary, hardened runtime:        0
+own C binary, hardened + allow-dyld:   0
+  ... + disable-library-validation:    1
+DYLD var visible inside /bin/sh:       []
+
+## Privileged tracers without sudo
+fs_usage: 'fs_usage' must be run as root...
+dtrace:   dtrace: failed to initialize dtrace: DTrace requires additional privileges
+log stream (unified log, as this admin user): Filtering the log data using "sender == "Sandbox""
+user in admin group: yes
+
+## atime on the APFS Data volume (mount flags: apfs, local, journaled, nobrowse, protect, root data))
+first read after write updates atime:     yes
+second read (atime already > mtime):       no
+read after a new write updates atime again: yes
+
+## FSEvents (kFSEventStreamCreateFlagFileEvents): events for pure reads?
+events mentioning read_me.txt:  0
+events mentioning write_me.txt: 1
+
+## sandbox-exec presence
+sandbox-exec - execute within a sandbox (DEPRECATED)

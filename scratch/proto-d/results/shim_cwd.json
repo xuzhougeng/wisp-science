@@ -1,0 +1,32 @@
+[
+  {
+    "case": "plain scratch cwd",
+    "invoked": "~/.cargo/bin/rustc",
+    "resolved": "~/.cargo/bin/rustup",
+    "resolved_ino": 19100804,
+    "resolved_size": 11408656,
+    "resolved_mtime_ns": 1794381374024073505,
+    "stdout": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "exit": 0
+  },
+  {
+    "case": "cwd with rust-toolchain.toml channel=1.99.1",
+    "invoked": "~/.cargo/bin/rustc",
+    "resolved": "~/.cargo/bin/rustup",
+    "resolved_ino": 19100804,
+    "resolved_size": 11408656,
+    "resolved_mtime_ns": 1794381374024073505,
+    "stdout": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "exit": 0
+  },
+  {
+    "case": "plain cwd + RUSTUP_TOOLCHAIN=1.99.1",
+    "invoked": "~/.cargo/bin/rustc",
+    "resolved": "~/.cargo/bin/rustup",
+    "resolved_ino": 19100804,
+    "resolved_size": 11408656,
+    "resolved_mtime_ns": 1794381374024073505,
+    "stdout": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "exit": 0
+  }
+]

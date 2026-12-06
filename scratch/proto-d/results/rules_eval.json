@@ -1,0 +1,671 @@
+{
+  "baseline": {
+    "true_plain_ms": [
+      3.18,
+      2.07,
+      1.67,
+      1.73,
+      1.78,
+      1.67,
+      2.02,
+      1.66,
+      1.73,
+      1.7,
+      2.07
+    ],
+    "true_seatbelt_ms": [
+      6.58,
+      6.2,
+      5.79,
+      6.21,
+      5.83,
+      5.95,
+      5.8,
+      6.06,
+      5.43,
+      5.95,
+      5.76
+    ]
+  },
+  "rows": [
+    {
+      "id": "bwa",
+      "status": "regex-only",
+      "raw": "0.7.17-r1188",
+      "normalized": "0.7.17",
+      "components": {}
+    },
+    {
+      "id": "bwa-mem2",
+      "status": "untested",
+      "raw": null,
+      "note": "no sample: untested"
+    },
+    {
+      "id": "samtools",
+      "status": "regex-only",
+      "raw": "1.17",
+      "normalized": "1.17",
+      "components": {
+        "htslib": "1.17"
+      }
+    },
+    {
+      "id": "bcftools",
+      "status": "regex-only",
+      "raw": "1.17",
+      "normalized": "1.17",
+      "components": {
+        "htslib": "1.17"
+      }
+    },
+    {
+      "id": "htslib",
+      "status": "regex-only",
+      "raw": "1.17",
+      "normalized": "1.17",
+      "components": {}
+    },
+    {
+      "id": "bedtools",
+      "status": "regex-only",
+      "raw": "2.31.0",
+      "normalized": "2.31.0",
+      "components": {}
+    },
+    {
+      "id": "star",
+      "status": "regex-only",
+      "raw": "2.7.11b",
+      "normalized": "2.7.11b",
+      "components": {}
+    },
+    {
+      "id": "minimap2",
+      "status": "regex-only",
+      "raw": "2.26-r1175",
+      "normalized": "2.26",
+      "components": {}
+    },
+    {
+      "id": "fastqc",
+      "status": "regex-only",
+      "raw": "0.12.1",
+      "normalized": "0.12.1",
+      "components": {}
+    },
+    {
+      "id": "gatk",
+      "status": "regex-only",
+      "raw": "4.5.0.0",
+      "normalized": "4.5.0.0",
+      "components": {
+        "htsjdk": "4.1.0",
+        "picard": "3.1.1"
+      }
+    },
+    {
+      "id": "picard",
+      "status": "untested",
+      "raw": null,
+      "note": "no sample: untested"
+    },
+    {
+      "id": "snakemake",
+      "status": "regex-only",
+      "raw": "8.20.3",
+      "normalized": "8.20.3",
+      "components": {}
+    },
+    {
+      "id": "nextflow",
+      "status": "regex-only",
+      "raw": "23.10.1",
+      "normalized": "23.10.1",
+      "components": {}
+    },
+    {
+      "id": "salmon",
+      "status": "regex-only",
+      "raw": "1.10.1",
+      "normalized": "1.10.1",
+      "components": {}
+    },
+    {
+      "id": "hisat2",
+      "status": "regex-only",
+      "raw": "2.2.1",
+      "normalized": "2.2.1",
+      "components": {}
+    },
+    {
+      "id": "bowtie2",
+      "status": "regex-only",
+      "raw": "2.5.1",
+      "normalized": "2.5.1",
+      "components": {}
+    },
+    {
+      "id": "fastp",
+      "status": "regex-only",
+      "raw": "0.23.4",
+      "normalized": "0.23.4",
+      "components": {}
+    },
+    {
+      "id": "multiqc",
+      "status": "regex-only",
+      "raw": "1.21",
+      "normalized": "1.21",
+      "components": {}
+    },
+    {
+      "id": "seqkit",
+      "status": "regex-only",
+      "raw": "2.8.0",
+      "normalized": "2.8.0",
+      "components": {}
+    },
+    {
+      "id": "cutadapt",
+      "status": "regex-only",
+      "raw": "4.8",
+      "normalized": "4.8",
+      "components": {}
+    },
+    {
+      "id": "blast",
+      "status": "regex-only",
+      "raw": "2.15.0",
+      "normalized": "2.15.0",
+      "components": {}
+    },
+    {
+      "id": "trimmomatic",
+      "status": "untested",
+      "raw": null,
+      "note": "no sample: untested"
+    },
+    {
+      "id": "conda",
+      "status": "regex-only",
+      "raw": "24.7.1",
+      "normalized": "24.7.1",
+      "components": {}
+    },
+    {
+      "id": "mamba",
+      "name": "mamba",
+      "path": "/opt/homebrew/bin/mamba",
+      "resolved": "/opt/homebrew/Cellar/micromamba/2.10.0_3/bin/mamba",
+      "symlink": true,
+      "argv": [
+        "--version"
+      ],
+      "exit": -6,
+      "ok_exit": false,
+      "raw": null,
+      "normalized": null,
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "micromamba",
+        "version": "2.10.0_3"
+      },
+      "first_run_ms": 6.01,
+      "warm_median_ms": 3.03,
+      "warm_seatbelt_median_ms": 9.08,
+      "status": "measured-macos"
+    },
+    {
+      "id": "mamba",
+      "name": "micromamba",
+      "path": "/opt/homebrew/bin/micromamba",
+      "resolved": "/opt/homebrew/Cellar/micromamba/2.10.0_3/bin/mamba",
+      "symlink": true,
+      "argv": [
+        "--version"
+      ],
+      "exit": -6,
+      "ok_exit": false,
+      "raw": null,
+      "normalized": null,
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "micromamba",
+        "version": "2.10.0_3"
+      },
+      "first_run_ms": 3.29,
+      "warm_median_ms": 3.68,
+      "warm_seatbelt_median_ms": 8.32,
+      "status": "measured-macos"
+    },
+    {
+      "id": "pixi",
+      "status": "regex-only",
+      "raw": "0.40.0",
+      "normalized": "0.40.0",
+      "components": {}
+    },
+    {
+      "id": "singularity",
+      "status": "regex-only",
+      "raw": "1.3.4",
+      "normalized": "1.3.4",
+      "components": {}
+    },
+    {
+      "id": "r",
+      "name": "Rscript",
+      "path": "/opt/homebrew/bin/Rscript",
+      "resolved": "/opt/homebrew/Cellar/r/4.6.2/bin/Rscript",
+      "symlink": true,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "4.6.2",
+      "normalized": "4.6.2",
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "r",
+        "version": "4.6.2"
+      },
+      "first_run_ms": 3.14,
+      "warm_median_ms": 2.49,
+      "warm_seatbelt_median_ms": 6.94,
+      "status": "measured-macos"
+    },
+    {
+      "id": "r",
+      "name": "R",
+      "path": "/opt/homebrew/bin/R",
+      "resolved": "/opt/homebrew/Cellar/r/4.6.2/bin/R",
+      "symlink": true,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "4.6.2",
+      "normalized": "4.6.2",
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "r",
+        "version": "4.6.2"
+      },
+      "first_run_ms": 20.05,
+      "warm_median_ms": 11.0,
+      "warm_seatbelt_median_ms": 15.4,
+      "status": "measured-macos"
+    },
+    {
+      "id": "python",
+      "name": "python3",
+      "path": "/usr/bin/python3",
+      "resolved": "/usr/bin/python3",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "3.9.6",
+      "normalized": "3.9.6",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 10.44,
+      "warm_median_ms": 9.29,
+      "warm_seatbelt_median_ms": 13.93,
+      "status": "measured-macos"
+    },
+    {
+      "id": "python",
+      "name": "python3.12",
+      "path": "/opt/homebrew/bin/python3.12",
+      "resolved": "/opt/homebrew/Cellar/python@3.12/3.12.15_1/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+      "symlink": true,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "3.12.15",
+      "normalized": "3.12.15",
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "python@3.12",
+        "version": "3.12.15_1"
+      },
+      "first_run_ms": 7.14,
+      "warm_median_ms": 6.59,
+      "warm_seatbelt_median_ms": 11.21,
+      "status": "measured-macos"
+    },
+    {
+      "id": "java",
+      "name": "java",
+      "path": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+      "resolved": "~/Library/Java/JavaVirtualMachines/jdk-21.0.12.1+1/Contents/Home/bin/java",
+      "symlink": false,
+      "argv": [
+        "-version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "21.0.12.1",
+      "normalized": "21.0.12.1",
+      "components": {},
+      "metadata": {
+        "source": "jdk-dir-path",
+        "version": "21.0.12.1"
+      },
+      "first_run_ms": 51.0,
+      "warm_median_ms": 17.9,
+      "warm_seatbelt_median_ms": 22.67,
+      "status": "measured-macos"
+    },
+    {
+      "id": "perl",
+      "name": "perl",
+      "path": "/usr/bin/perl",
+      "resolved": "/usr/bin/perl",
+      "symlink": false,
+      "argv": [
+        "-e",
+        "print $^V"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "5.34.1",
+      "normalized": "5.34.1",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 3.26,
+      "warm_median_ms": 2.65,
+      "warm_seatbelt_median_ms": 6.98,
+      "status": "measured-macos"
+    },
+    {
+      "id": "go",
+      "name": "go",
+      "path": "/opt/homebrew/bin/go",
+      "resolved": "/opt/homebrew/Cellar/go/1.27.4/libexec/bin/go",
+      "symlink": true,
+      "argv": [
+        "version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "1.27.4",
+      "normalized": "1.27.4",
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "go",
+        "version": "1.27.4"
+      },
+      "first_run_ms": 24.51,
+      "warm_median_ms": 5.46,
+      "warm_seatbelt_median_ms": 10.14,
+      "status": "measured-macos"
+    },
+    {
+      "id": "ssh",
+      "name": "ssh",
+      "path": "/usr/bin/ssh",
+      "resolved": "/usr/bin/ssh",
+      "symlink": false,
+      "argv": [
+        "-V"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "10.3p1",
+      "normalized": "10.3",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 3.97,
+      "warm_median_ms": 3.66,
+      "warm_seatbelt_median_ms": 8.31,
+      "status": "measured-macos"
+    },
+    {
+      "id": "awk",
+      "name": "awk",
+      "path": "/usr/bin/awk",
+      "resolved": "/usr/bin/awk",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "20200816",
+      "normalized": "20200816",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 1.89,
+      "warm_median_ms": 1.77,
+      "warm_seatbelt_median_ms": 5.95,
+      "status": "measured-macos"
+    },
+    {
+      "id": "git",
+      "name": "git",
+      "path": "/usr/bin/git",
+      "resolved": "/usr/bin/git",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "2.54.0",
+      "normalized": "2.54.0",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 7.98,
+      "warm_median_ms": 7.13,
+      "warm_seatbelt_median_ms": 11.53,
+      "status": "measured-macos"
+    },
+    {
+      "id": "curl",
+      "name": "curl",
+      "path": "/usr/bin/curl",
+      "resolved": "/usr/bin/curl",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "8.7.1",
+      "normalized": "8.7.1",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 5.72,
+      "warm_median_ms": 4.96,
+      "warm_seatbelt_median_ms": 9.46,
+      "status": "measured-macos"
+    },
+    {
+      "id": "bzip2",
+      "name": "bzip2",
+      "path": "/usr/bin/bzip2",
+      "resolved": "/usr/bin/bzip2",
+      "symlink": false,
+      "argv": [
+        "--help"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "1.0.8",
+      "normalized": "1.0.8",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 1.72,
+      "warm_median_ms": 1.65,
+      "warm_seatbelt_median_ms": 5.89,
+      "status": "measured-macos"
+    },
+    {
+      "id": "uv",
+      "name": "uv",
+      "path": "/opt/homebrew/bin/uv",
+      "resolved": "/opt/homebrew/Cellar/uv/0.13.7/bin/uv",
+      "symlink": true,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "0.13.7",
+      "normalized": "0.13.7",
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "uv",
+        "version": "0.13.7"
+      },
+      "first_run_ms": 16.26,
+      "warm_median_ms": 5.47,
+      "warm_seatbelt_median_ms": 10.01,
+      "status": "measured-macos"
+    },
+    {
+      "id": "sqlite3",
+      "name": "sqlite3",
+      "path": "~/Library/Android/sdk/platform-tools/sqlite3",
+      "resolved": "~/Library/Android/sdk/platform-tools/sqlite3",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "3.50.6",
+      "normalized": "3.50.6",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 10.6,
+      "warm_median_ms": 6.3,
+      "warm_seatbelt_median_ms": 10.86,
+      "status": "measured-macos"
+    },
+    {
+      "id": "node",
+      "name": "node",
+      "path": "/opt/homebrew/bin/node",
+      "resolved": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "symlink": true,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "26.14.0",
+      "normalized": "26.14.0",
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "node",
+        "version": "26.14.0_1"
+      },
+      "first_run_ms": 94.36,
+      "warm_median_ms": 54.53,
+      "warm_seatbelt_median_ms": 59.03,
+      "status": "measured-macos"
+    },
+    {
+      "id": "clang",
+      "name": "clang",
+      "path": "/usr/bin/clang",
+      "resolved": "/usr/bin/clang",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "21.0.0",
+      "normalized": "21.0.0",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 10.56,
+      "warm_median_ms": 8.16,
+      "warm_seatbelt_median_ms": 13.11,
+      "status": "measured-macos"
+    },
+    {
+      "id": "clang",
+      "name": "gcc",
+      "path": "/usr/bin/gcc",
+      "resolved": "/usr/bin/gcc",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "21.0.0",
+      "normalized": "21.0.0",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 11.91,
+      "warm_median_ms": 11.46,
+      "warm_seatbelt_median_ms": 16.7,
+      "status": "measured-macos"
+    },
+    {
+      "id": "clang",
+      "name": "cc",
+      "path": "/usr/bin/cc",
+      "resolved": "/usr/bin/cc",
+      "symlink": false,
+      "argv": [
+        "--version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "21.0.0",
+      "normalized": "21.0.0",
+      "components": {},
+      "metadata": null,
+      "first_run_ms": 8.28,
+      "warm_median_ms": 8.02,
+      "warm_seatbelt_median_ms": 12.8,
+      "status": "measured-macos"
+    },
+    {
+      "id": "openssl",
+      "name": "openssl",
+      "path": "/opt/homebrew/bin/openssl",
+      "resolved": "/opt/homebrew/Cellar/openssl@4/4.1.1/bin/openssl",
+      "symlink": true,
+      "argv": [
+        "version"
+      ],
+      "exit": 0,
+      "ok_exit": true,
+      "raw": "4.1.1",
+      "normalized": "4.1.1",
+      "components": {},
+      "metadata": {
+        "source": "brew-cellar-path",
+        "package": "openssl@4",
+        "version": "4.1.1"
+      },
+      "first_run_ms": 10.33,
+      "warm_median_ms": 4.01,
+      "warm_seatbelt_median_ms": 8.55,
+      "status": "measured-macos"
+    }
+  ]
+}

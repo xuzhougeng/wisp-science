@@ -1,0 +1,739 @@
+# Prototype D rule table (throwaway). One [[tool]] per tool identity.
+#
+# Fields
+#   id            stable tool id (tools.name)
+#   names         executable basenames that map to this id (after symlink resolution
+#                 the *invoked* basename is matched first, then the resolved one)
+#   category      executable | python-package | r-package | jar
+#   probe.args    argv after the executable; [] means "run with no arguments"
+#   probe.stream  stdout | stderr | any   (where the version line is printed)
+#   probe.ok_exit exit codes that count as a successful probe (bwa exits 1 on usage)
+#   probe.timeout_ms  wall-clock budget; JVM / wrapper tools get more
+#   parse.regex   Python `re` with a named group `version`; matched against the stream
+#   parse.normalize   dotted | java | raw   (see rules_eval.py: normalize())
+#   parse.components  optional extra versions reported by the same probe (htslib, ...)
+#   metadata      sources consulted BEFORE executing, in order. Grammar:
+#                   conda                 conda-meta/*.json of the prefix owning the file
+#                   pydist:<dist>         <site-packages>/<dist>-*.dist-info/METADATA
+#                   rdesc:<pkg>           <lib>/<pkg>/DESCRIPTION
+#                   brew                  Cellar/<formula>/<version>/ in the resolved path
+#                   dpkg:<pkg> / rpm:<pkg>   system package owning the file
+#                   jar-manifest:<glob>   Implementation-Version in META-INF/MANIFEST.MF
+#                   script-var:<regex>    a version assignment inside a launcher script
+#                   path:<regex>          version encoded in a versioned install dir (inferred)
+#   cost_class    native (<50 ms) | interpreter (50-500 ms) | jvm (0.3-5 s)
+#   side_effects  known hazards of running the probe
+#   status        measured-macos   : run on this machine, regex checked against real output
+#                 measured-linux   : run on a real Linux SSH host (results/remote_linux.json)
+#                 regex-only       : regex checked against the documented sample below,
+#                                    tool not installed here
+#                 untested         : written from documentation only
+#   source        where the entry comes from
+#   sample        documented output (for regex-only entries) — from upstream docs/source,
+#                 NOT captured on this machine
+
+# --------------------------------------------------------------------------
+# Bioinformatics tools (not installed here: regex-only / untested)
+# --------------------------------------------------------------------------
+
+[[tool]]
+id = "bwa"
+names = ["bwa"]
+category = "executable"
+probe.args = []
+probe.stream = "stderr"
+probe.ok_exit = [1]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^Version:\s*(?P<version>\S+)'
+parse.normalize = "dotted"
+metadata = ["conda", "dpkg:bwa", "rpm:bwa", "brew", "path:/bwa/(?P<version>\\d[\\w.-]*)/"]
+cost_class = "native"
+side_effects = ["no --version flag: usage text on stderr, exit 1"]
+status = "regex-only"
+source = "doc: bwa main.c prints usage with 'Version: ' and returns 1 when argc < 2"
+sample = """
+Program: bwa (alignment via Burrows-Wheeler transformation)
+Version: 0.7.17-r1188
+Contact: Heng Li <lh3@sanger.ac.uk>
+
+Usage:   bwa <command> [options]
+"""
+
+[[tool]]
+id = "bwa-mem2"
+names = ["bwa-mem2"]
+category = "executable"
+probe.args = ["version"]
+probe.stream = "any"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^(?P<version>\d+\.\d+(?:\.\d+)?)\s*$'
+parse.normalize = "dotted"
+metadata = ["conda", "path:/bwa-mem2/(?P<version>\\d[\\w.-]*)/"]
+cost_class = "native"
+side_effects = ["bwa-mem2 is a dispatcher that execs bwa-mem2.avx512bw/.avx2/.sse41 by CPU: the binary that runs differs per node"]
+status = "untested"
+source = "doc: bwa-mem2 README (version subcommand); dispatcher behaviour from README"
+
+[[tool]]
+id = "samtools"
+names = ["samtools"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^samtools (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+parse.components = { htslib = '(?m)^Using htslib (?P<version>\S+)' }
+metadata = ["conda", "dpkg:samtools", "rpm:samtools", "brew", "path:/samtools/(?P<version>\\d[\\w.-]*)/"]
+cost_class = "native"
+side_effects = []
+status = "regex-only"
+source = "doc: samtools(1) --version"
+sample = """samtools 1.17
+Using htslib 1.17
+Copyright (C) 2023 Genome Research Ltd.
+"""
+
+[[tool]]
+id = "bcftools"
+names = ["bcftools"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^bcftools (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+parse.components = { htslib = '(?m)^Using htslib (?P<version>\S+)' }
+metadata = ["conda", "dpkg:bcftools", "rpm:bcftools", "brew", "path:/bcftools/(?P<version>\\d[\\w.-]*)/"]
+cost_class = "native"
+side_effects = []
+status = "regex-only"
+source = "doc: bcftools(1) --version"
+sample = """bcftools 1.17
+Using htslib 1.17
+Copyright (C) 2023 Genome Research Ltd.
+"""
+
+[[tool]]
+id = "htslib"
+names = ["tabix", "bgzip", "htsfile"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^\w+ \(htslib\) (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda", "dpkg:tabix", "rpm:htslib-tools", "brew"]
+cost_class = "native"
+side_effects = ["bgzip with no args / unknown arg compresses stdin: never use the generic fallback on it"]
+status = "regex-only"
+source = "doc: tabix(1), bgzip(1)"
+sample = """bgzip (htslib) 1.17
+Copyright (C) 2023 Genome Research Ltd.
+"""
+
+[[tool]]
+id = "bedtools"
+names = ["bedtools"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^bedtools v(?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda", "dpkg:bedtools", "rpm:BEDTools", "brew"]
+cost_class = "native"
+side_effects = []
+status = "regex-only"
+source = "doc: bedtools --version"
+sample = "bedtools v2.31.0\n"
+
+[[tool]]
+id = "star"
+names = ["STAR", "STARlong"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^(?:STAR_)?(?P<version>\d+\.\d+\.\d+[a-z]?)\s*$'
+parse.normalize = "raw"
+metadata = ["conda", "path:/STAR[-_](?P<version>\\d[\\w.]*)/"]
+cost_class = "native"
+side_effects = ["STAR with no args prints usage; unknown args start a run with defaults and write Log.out into cwd"]
+status = "regex-only"
+source = "doc: STAR manual; 2.7.x prints the bare version, 2.5 prints STAR_2.5.x"
+sample = "2.7.11b\n"
+
+[[tool]]
+id = "minimap2"
+names = ["minimap2"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^(?P<version>\d+\.\d+(?:-r\d+)?)\s*$'
+parse.normalize = "dotted"
+metadata = ["conda", "dpkg:minimap2", "brew"]
+cost_class = "native"
+side_effects = []
+status = "measured-linux"
+source = "measured on a CentOS 8 x86_64 host: `2.24-r1122` (stream not checked: stderr was merged); doc: minimap2(1)"
+sample = "2.26-r1175\n"
+
+[[tool]]
+id = "fastqc"
+names = ["fastqc"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 8000
+parse.regex = '(?m)^FastQC v(?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda", "script-var:\\$VERSION\\s*=\\s*['\"](?P<version>[\\d.]+)", "path:/fastqc[-_/](?P<version>\\d[\\d.]*)"]
+cost_class = "jvm"
+side_effects = ["Perl wrapper that starts a JVM; the version lives in the wrapper script and is readable without running it"]
+status = "regex-only"
+source = "doc: FastQC --version; wrapper is a Perl script"
+sample = "FastQC v0.12.1\n"
+
+[[tool]]
+id = "gatk"
+names = ["gatk"]
+category = "jar"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 15000
+parse.regex = '\(GATK\) v(?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+parse.components = { htsjdk = 'HTSJDK Version: (?P<version>\S+)', picard = 'Picard Version: (?P<version>\S+)' }
+metadata = ["conda", "jar-manifest:gatk-package-*-local.jar", "path:gatk-package-(?P<version>[\\d.]+)-local\\.jar"]
+cost_class = "jvm"
+side_effects = ["python launcher + JVM: 2-5 s; respects GATK_LOCAL_JAR, so the jar that runs can differ from the one next to the launcher"]
+status = "regex-only"
+source = "doc: gatk launcher --version"
+sample = """The Genome Analysis Toolkit (GATK) v4.5.0.0
+HTSJDK Version: 4.1.0
+Picard Version: 3.1.1
+"""
+
+[[tool]]
+id = "picard"
+names = ["picard"]
+category = "jar"
+probe.args = ["SortSam", "--version"]
+probe.stream = "any"
+probe.ok_exit = [0, 1]
+probe.timeout_ms = 15000
+parse.regex = '(?:Version:\s*)?(?P<version>\d+\.\d+(?:\.\d+)?)(?:-\S+)?\s*$'
+parse.normalize = "dotted"
+metadata = ["conda", "jar-manifest:picard*.jar", "path:/picard-(?P<version>[\\d.]+)"]
+cost_class = "jvm"
+side_effects = ["needs a tool name before --version; exit code differs across releases. Prefer the jar manifest"]
+status = "untested"
+source = "doc: Picard command-line syntax; exit code and stream not verified"
+
+[[tool]]
+id = "snakemake"
+names = ["snakemake"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 8000
+parse.regex = '(?m)^(?P<version>\d+\.\d+\.\d+)\s*$'
+parse.normalize = "dotted"
+metadata = ["conda", "pydist:snakemake"]
+cost_class = "interpreter"
+side_effects = ["python entry point: importing snakemake takes ~0.5-2 s; dist-info metadata is cheaper and identical"]
+status = "regex-only"
+source = "doc: snakemake --version"
+sample = "8.20.3\n"
+
+[[tool]]
+id = "nextflow"
+names = ["nextflow"]
+category = "jar"
+probe.args = ["-v"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 20000
+parse.regex = 'nextflow version (?P<version>\d+\.\d+\.\d+)(?:\.(?P<build>\d+))?'
+parse.normalize = "dotted"
+metadata = ["conda", "script-var:NXF_VER=\\$\\{NXF_VER:-['\"]?(?P<version>[\\d.]+)"]
+cost_class = "jvm"
+side_effects = ["first run downloads the runtime into $NXF_HOME (network + writes to home)", "NXF_VER in the environment overrides the launcher's version"]
+status = "regex-only"
+source = "doc: nextflow -v; launcher script sets NXF_VER"
+sample = "nextflow version 23.10.1.5891\n"
+
+[[tool]]
+id = "salmon"
+names = ["salmon"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "any"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = 'salmon (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda", "path:/salmon-(?P<version>[\\d.]+)"]
+cost_class = "native"
+side_effects = ["older releases print to stderr; may print an upgrade notice after a network check unless SALMON_NO_VERSION_CHECK=1"]
+status = "regex-only"
+source = "doc: salmon --version; version-check env var from salmon docs"
+sample = "salmon 1.10.1\n"
+
+[[tool]]
+id = "hisat2"
+names = ["hisat2"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = 'version (?P<version>\d+(?:\.\d+)+(?:-\w+)?)'
+parse.normalize = "dotted"
+metadata = ["conda", "path:/hisat2-(?P<version>[\\d.]+)"]
+cost_class = "interpreter"
+side_effects = ["wrapper script (Python/Perl) that execs hisat2-align-s; key on the align binary too"]
+status = "regex-only"
+source = "doc: hisat2 --version"
+sample = "/opt/hisat2/hisat2-align-s version 2.2.1\n64-bit\n"
+
+[[tool]]
+id = "bowtie2"
+names = ["bowtie2"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = 'version (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda", "dpkg:bowtie2", "path:/bowtie2-(?P<version>[\\d.]+)"]
+cost_class = "interpreter"
+side_effects = ["Perl wrapper around bowtie2-align-s/-l"]
+status = "regex-only"
+source = "doc: bowtie2 --version"
+sample = "/usr/bin/bowtie2-align-s version 2.5.1\n64-bit\n"
+
+[[tool]]
+id = "fastp"
+names = ["fastp"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stderr"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^fastp (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda"]
+cost_class = "native"
+side_effects = []
+status = "regex-only"
+source = "doc: fastp --version prints to stderr"
+sample = "fastp 0.23.4\n"
+
+[[tool]]
+id = "multiqc"
+names = ["multiqc"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 10000
+parse.regex = 'version (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda", "pydist:multiqc"]
+cost_class = "interpreter"
+side_effects = ["slow import; may check PyPI for updates unless MULTIQC_NO_VERSION_CHECK / config disables it"]
+status = "regex-only"
+source = "doc: multiqc --version (click)"
+sample = "multiqc, version 1.21\n"
+
+[[tool]]
+id = "seqkit"
+names = ["seqkit"]
+category = "executable"
+probe.args = ["version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = 'seqkit v(?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda"]
+cost_class = "native"
+side_effects = ["Go static binary: invisible to LD_PRELOAD exec observers"]
+status = "regex-only"
+source = "doc: seqkit version subcommand"
+sample = "seqkit v2.8.0\n"
+
+[[tool]]
+id = "cutadapt"
+names = ["cutadapt"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 5000
+parse.regex = '(?m)^(?P<version>\d+\.\d+(?:\.\d+)?)\s*$'
+parse.normalize = "dotted"
+metadata = ["conda", "pydist:cutadapt"]
+cost_class = "interpreter"
+side_effects = []
+status = "regex-only"
+source = "doc: cutadapt --version"
+sample = "4.8\n"
+
+[[tool]]
+id = "blast"
+names = ["blastn", "blastp", "makeblastdb"]
+category = "executable"
+probe.args = ["-version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = ': (?P<version>\d+\.\d+\.\d+)\+?'
+parse.normalize = "dotted"
+metadata = ["conda", "dpkg:ncbi-blast+", "path:/ncbi-blast-(?P<version>[\\d.]+)\\+"]
+cost_class = "native"
+side_effects = ["single-dash -version; --version is an error"]
+status = "regex-only"
+source = "doc: BLAST+ -version"
+sample = "blastn: 2.15.0+\n Package: blast 2.15.0, build Oct 19 2023 13:35:57\n"
+
+[[tool]]
+id = "trimmomatic"
+names = ["trimmomatic"]
+category = "jar"
+probe.args = ["-version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 10000
+parse.regex = '(?m)^(?P<version>\d+\.\d+)\s*$'
+parse.normalize = "dotted"
+metadata = ["conda", "path:trimmomatic-(?P<version>[\\d.]+)"]
+cost_class = "jvm"
+side_effects = ["wrapper script around java -jar"]
+status = "untested"
+source = "doc: Trimmomatic -version"
+
+[[tool]]
+id = "conda"
+names = ["conda"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 5000
+parse.regex = '(?m)^conda (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["conda", "pydist:conda"]
+cost_class = "interpreter"
+side_effects = ["in interactive shells `conda` is a shell function, not a file: `command -v conda` returns the word conda; resolve $CONDA_EXE instead"]
+status = "regex-only"
+source = "doc: conda --version"
+sample = "conda 24.7.1\n"
+
+[[tool]]
+id = "mamba"
+names = ["mamba", "micromamba"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = '(?m)^(?:mamba |micromamba )?(?P<version>\d+\.\d+\.\d+)\s*$'
+parse.normalize = "dotted"
+metadata = ["conda", "brew"]
+cost_class = "native"
+side_effects = ["mamba 1.x prints 'mamba X' and 'conda Y' lines; 2.x prints the bare version"]
+status = "measured-macos"
+source = "measured: Homebrew micromamba here is broken (dyld abort, exit -6); the probe must NOT parse the version that appears in the dyld error path"
+
+[[tool]]
+id = "pixi"
+names = ["pixi"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^pixi (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["brew"]
+cost_class = "native"
+side_effects = []
+status = "regex-only"
+source = "doc: pixi --version"
+sample = "pixi 0.40.0\n"
+
+[[tool]]
+id = "singularity"
+names = ["singularity", "apptainer"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = '(?:version )?(?P<version>\d+\.\d+\.\d+)'
+parse.normalize = "dotted"
+metadata = ["rpm:apptainer", "dpkg:apptainer", "module"]
+cost_class = "native"
+side_effects = []
+status = "regex-only"
+source = "doc: apptainer --version"
+sample = "apptainer version 1.3.4\n"
+
+# --------------------------------------------------------------------------
+# Data-analysis runtimes and common tools (installed here: measured-macos)
+# --------------------------------------------------------------------------
+
+[[tool]]
+id = "r"
+names = ["Rscript", "R"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "any"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = '(?:R\) version|R scripting front-end version|R version) (?P<version>\d+\.\d+\.\d+)'
+parse.normalize = "dotted"
+metadata = ["conda", "brew", "dpkg:r-base-core", "rpm:R-core", "path:/R/(?P<version>\\d+\\.\\d+\\.\\d+)/"]
+cost_class = "native"
+side_effects = ["`R -V` / `R version` start an R session (closed stdin makes it exit with 'you must specify --save')", "R < 4.? printed the Rscript banner on stderr"]
+status = "measured-macos"
+source = "measured: Rscript (R) version 4.6.2 on stdout"
+
+[[tool]]
+id = "python"
+names = ["python", "python3", "python3.12", "python3.11", "python3.10", "python3.9"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "any"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = '(?m)^Python (?P<version>\d+\.\d+\.\d+\S*)'
+parse.normalize = "dotted"
+metadata = ["conda", "brew", "path:/python@?(?P<version>\\d+\\.\\d+(?:\\.\\d+)?)"]
+cost_class = "native"
+side_effects = ["Python 2 prints to stderr", "on macOS /usr/bin/python3 is an Xcode CLT shim (3.9.6 here), not the Homebrew 3.12 that `python3.12` names"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "java"
+names = ["java"]
+category = "executable"
+probe.args = ["-version"]
+probe.stream = "stderr"
+probe.ok_exit = [0]
+probe.timeout_ms = 5000
+parse.regex = '(?:openjdk|java) version "(?P<version>[^"]+)"'
+parse.normalize = "java"
+metadata = ["conda", "path:/jdk-?(?P<version>[\\d.]+)"]
+cost_class = "native"
+side_effects = ["`java version` tries to load a class named version (JVM start)", "JAVA_TOOL_OPTIONS prints 'Picked up ...' on stderr first"]
+status = "measured-macos"
+source = "measured: -version on stderr; --version (JDK 9+) on stdout"
+
+[[tool]]
+id = "perl"
+names = ["perl"]
+category = "executable"
+probe.args = ["-e", "print $^V"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '^v(?P<version>\d+\.\d+\.\d+)'
+parse.normalize = "dotted"
+metadata = ["conda", "dpkg:perl", "brew"]
+cost_class = "native"
+side_effects = ["`perl -V` exits 0 and prints the build config; the first number in it is the OS version (26.0 here)"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "go"
+names = ["go"]
+category = "executable"
+probe.args = ["version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = 'go version go(?P<version>\d+\.\d+(?:\.\d+)?)'
+parse.normalize = "dotted"
+metadata = ["brew", "path:/go(?P<version>\\d+\\.\\d+(?:\\.\\d+)?)/"]
+cost_class = "native"
+side_effects = ["generic regex misses 'go1.27.4' (no word boundary)"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "ssh"
+names = ["ssh"]
+category = "executable"
+probe.args = ["-V"]
+probe.stream = "stderr"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = 'OpenSSH_(?:for_Windows_)?(?P<version>\d+\.\d+(?:p\d+)?)'
+parse.normalize = "dotted"
+metadata = ["dpkg:openssh-client", "rpm:openssh-clients", "brew"]
+cost_class = "native"
+side_effects = ["`ssh version` tries to resolve and connect to a host named version", "generic regex picks the LibreSSL version"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "awk"
+names = ["awk"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?:awk version (?P<version>\d{8})|GNU Awk (?P<gnu>\d+\.\d+\.\d+))'
+parse.normalize = "raw"
+metadata = ["dpkg:gawk", "rpm:gawk"]
+cost_class = "native"
+side_effects = ["`awk version` treats the word as a program and reads stdin: hangs with an open stdin"]
+status = "measured-macos"
+source = "measured (BSD one-true-awk date version); GNU form from documentation"
+
+[[tool]]
+id = "git"
+names = ["git"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = 'git version (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["dpkg:git", "rpm:git", "brew", "conda"]
+cost_class = "native"
+side_effects = []
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "curl"
+names = ["curl"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '(?m)^curl (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["dpkg:curl", "rpm:curl", "brew", "conda"]
+cost_class = "native"
+side_effects = ["`curl version` makes a network request for the URL 'version'"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "bzip2"
+names = ["bzip2"]
+category = "executable"
+probe.args = ["--help"]
+probe.stream = "stderr"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = 'Version (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["dpkg:bzip2", "rpm:bzip2", "conda"]
+cost_class = "native"
+side_effects = ["`bzip2 --version` / `-V` print the version AND then compress stdin to stdout (exit 0 with binary output); with an open stdin they hang"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "uv"
+names = ["uv"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '^uv (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["brew", "pydist:uv"]
+cost_class = "native"
+side_effects = ["`uv version` is the PROJECT version command: it reads pyproject.toml in cwd or any parent and can bump it"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "sqlite3"
+names = ["sqlite3"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '^(?P<version>\d+\.\d+\.\d+)'
+parse.normalize = "dotted"
+metadata = ["dpkg:sqlite3", "rpm:sqlite", "brew", "conda"]
+cost_class = "native"
+side_effects = ["`sqlite3 version` opens a database file named version and waits on stdin"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "node"
+names = ["node"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = '^v(?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["brew", "conda"]
+cost_class = "native"
+side_effects = ["`node version` tries to run ./version as a script"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "clang"
+names = ["clang", "gcc", "cc"]
+category = "executable"
+probe.args = ["--version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 3000
+parse.regex = '(?:clang version|gcc \(.*\)) (?P<version>\d+(?:\.\d+)+)'
+parse.normalize = "dotted"
+metadata = ["dpkg:gcc", "rpm:gcc", "conda"]
+cost_class = "native"
+side_effects = ["on macOS `gcc` is the Apple clang shim: identity must come from the output, not from the name"]
+status = "measured-macos"
+source = "measured"
+
+[[tool]]
+id = "openssl"
+names = ["openssl"]
+category = "executable"
+probe.args = ["version"]
+probe.stream = "stdout"
+probe.ok_exit = [0]
+probe.timeout_ms = 2000
+parse.regex = '^(?:OpenSSL|LibreSSL) (?P<version>\d+\.\d+\.\d+\w*)'
+parse.normalize = "dotted"
+metadata = ["brew", "dpkg:openssl", "rpm:openssl", "conda"]
+cost_class = "native"
+side_effects = []
+status = "measured-macos"
+source = "measured"

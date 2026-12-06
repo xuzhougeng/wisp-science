@@ -1,0 +1,992 @@
+{
+ "source": "AUCell.Rmd",
+ "chunks_total": 43,
+ "chunks_evaluated": 34,
+ "targets": {
+  "31": {
+   "chunks_before": 23,
+   "slice": [
+    1,
+    9,
+    10,
+    12,
+    13,
+    14,
+    15,
+    16,
+    19,
+    22,
+    23,
+    24,
+    30
+   ],
+   "size": 13,
+   "not_in_slice": [
+    3,
+    11,
+    17,
+    18,
+    20,
+    25,
+    26,
+    27,
+    28,
+    29
+   ],
+   "unresolved_data_names": [],
+   "unresolved_function_names": 20
+  },
+  "36": {
+   "chunks_before": 26,
+   "slice": [
+    1,
+    9,
+    10,
+    12,
+    13,
+    14,
+    15,
+    16,
+    19,
+    22,
+    23,
+    24,
+    30,
+    31,
+    32,
+    34
+   ],
+   "size": 16,
+   "not_in_slice": [
+    3,
+    11,
+    17,
+    18,
+    20,
+    25,
+    26,
+    27,
+    28,
+    29
+   ],
+   "unresolved_data_names": [
+    "cellsTsne?star"
+   ],
+   "unresolved_function_names": 23
+  },
+  "39": {
+   "chunks_before": 29,
+   "slice": [
+    1,
+    9,
+    10,
+    12,
+    13,
+    14,
+    15,
+    16,
+    19,
+    22,
+    23,
+    24,
+    30,
+    31,
+    32,
+    34,
+    36,
+    37,
+    38
+   ],
+   "size": 19,
+   "not_in_slice": [
+    3,
+    11,
+    17,
+    18,
+    20,
+    25,
+    26,
+    27,
+    28,
+    29
+   ],
+   "unresolved_data_names": [
+    "cellsTsne?star"
+   ],
+   "unresolved_function_names": 24
+  },
+  "42": {
+   "chunks_before": 32,
+   "slice": [
+    1,
+    9,
+    10,
+    12,
+    13,
+    14,
+    15,
+    16,
+    19,
+    22,
+    23,
+    24,
+    30,
+    31,
+    32,
+    34,
+    41
+   ],
+   "size": 17,
+   "not_in_slice": [
+    3,
+    11,
+    17,
+    18,
+    20,
+    25,
+    26,
+    27,
+    28,
+    29,
+    36,
+    37,
+    38,
+    39,
+    40
+   ],
+   "unresolved_data_names": [
+    "cellsTsne?star"
+   ],
+   "unresolved_function_names": 21
+  }
+ },
+ "records": [
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [],
+   "mutates": [],
+   "dynamic": [],
+   "star": [
+    "library:AUCell",
+    "library:GSEABase",
+    "library:data.table",
+    "library:DT",
+    "library:NMF",
+    "library:plotly",
+    "library:GEOquery",
+    "library:Matrix"
+   ],
+   "calls": [
+    "dir.create",
+    "library",
+    "set",
+    "suppressPackageStartupMessages"
+   ],
+   "chunk": 1
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "citation"
+   ],
+   "binds": [],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "citation",
+    "print"
+   ],
+   "chunk": 3
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "fread"
+   ],
+   "binds": [
+    "exprMatrix",
+    "geneNames",
+    "geoFile",
+    "mouseBrainExprMatrix"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [
+    "library:GEOquery",
+    "library:data.table",
+    "library:Matrix"
+   ],
+   "calls": [
+    "as",
+    "as.matrix",
+    "dim",
+    "download.file",
+    "file.remove",
+    "fread",
+    "if",
+    "install",
+    "library",
+    "requireNamespace",
+    "rownames",
+    "save",
+    "unique",
+    "unlist",
+    "unname"
+   ],
+   "chunk": 9
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "mouseBrainExprMatrix",
+    "sample",
+    "set.seed"
+   ],
+   "binds": [
+    "<rng>",
+    "exprMatrix"
+   ],
+   "mutates": [
+    "<rng>"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "rownames",
+    "sample",
+    "set.seed"
+   ],
+   "chunk": 10
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "exprMatrix"
+   ],
+   "binds": [],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "dim"
+   ],
+   "chunk": 11
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "GeneSet"
+   ],
+   "binds": [
+    "geneSets",
+    "genes"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [
+    "library:GSEABase"
+   ],
+   "calls": [
+    "GeneSet",
+    "c",
+    "library"
+   ],
+   "chunk": 12
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "getGmt"
+   ],
+   "binds": [
+    "geneSets",
+    "gmtFile"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [
+    "library:AUCell",
+    "library:GSEABase"
+   ],
+   "calls": [
+    "file.path",
+    "getGmt",
+    "library",
+    "paste",
+    "system.file"
+   ],
+   "chunk": 13
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "exprMatrix",
+    "geneSets",
+    "nGenes",
+    "subsetGeneSets"
+   ],
+   "binds": [
+    "geneSets"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "cbind",
+    "nGenes",
+    "rownames",
+    "subsetGeneSets"
+   ],
+   "chunk": 14
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "geneSets",
+    "nGenes",
+    "setGeneSetNames"
+   ],
+   "binds": [
+    "geneSets"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "nGenes",
+    "names",
+    "paste",
+    "setGeneSetNames"
+   ],
+   "chunk": 15
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "GeneSet",
+    "GeneSetCollection",
+    "exprMatrix",
+    "geneSets",
+    "sample",
+    "set.seed"
+   ],
+   "binds": [
+    "<rng>",
+    "countsPerGene",
+    "extraGeneSets",
+    "geneSets"
+   ],
+   "mutates": [
+    "<rng>"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "GeneSet",
+    "GeneSetCollection",
+    "apply",
+    "c",
+    "function",
+    "names",
+    "quantile",
+    "rownames",
+    "sample",
+    "set.seed",
+    "sum",
+    "which"
+   ],
+   "chunk": 16
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "AUCell_run",
+    "exprMatrix",
+    "geneSets"
+   ],
+   "binds": [
+    "cells_AUC"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_run",
+    "save"
+   ],
+   "chunk": 17
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "AUCell_buildRankings",
+    "AUCell_calcAUC",
+    "exprMatrix",
+    "geneSets"
+   ],
+   "binds": [
+    "cells_AUC",
+    "cells_rankings"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_buildRankings",
+    "AUCell_calcAUC"
+   ],
+   "chunk": 18
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "AUCell_buildRankings",
+    "exprMatrix"
+   ],
+   "binds": [
+    "cells_rankings"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_buildRankings"
+   ],
+   "chunk": 19
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "cells_rankings"
+   ],
+   "binds": [],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [],
+   "chunk": 20
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "abline",
+    "cells_rankings",
+    "geneIds",
+    "geneSets",
+    "getRanking",
+    "nGenes",
+    "par",
+    "plot",
+    "polygon",
+    "set.seed",
+    "setName",
+    "text"
+   ],
+   "binds": [
+    "<dev>",
+    "<rng>",
+    "aucMaxRank",
+    "gSetRanks",
+    "geneSet",
+    "na"
+   ],
+   "mutates": [
+    "<dev>",
+    "<par>"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "abline",
+    "c",
+    "cbind",
+    "colnames",
+    "function",
+    "geneIds",
+    "getRanking",
+    "length",
+    "max",
+    "nGenes",
+    "nrow",
+    "par",
+    "paste",
+    "plot",
+    "polygon",
+    "rbind",
+    "sapply",
+    "set.seed",
+    "setName",
+    "sort",
+    "text",
+    "which"
+   ],
+   "chunk": 22
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "AUCell_calcAUC",
+    "cells_rankings",
+    "geneSets"
+   ],
+   "binds": [
+    "cells_AUC"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_calcAUC",
+    "save"
+   ],
+   "chunk": 23
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "AUCell_exploreThresholds",
+    "cells_AUC",
+    "par",
+    "set.seed"
+   ],
+   "binds": [
+    "<dev>",
+    "<rng>",
+    "cells_assignment",
+    "warningMsg"
+   ],
+   "mutates": [
+    "<par>"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_exploreThresholds",
+    "c",
+    "function",
+    "par",
+    "sapply",
+    "set.seed",
+    "which"
+   ],
+   "chunk": 24
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "cells_assignment"
+   ],
+   "binds": [],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [],
+   "chunk": 25
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "cells_assignment"
+   ],
+   "binds": [],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [],
+   "chunk": 26
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "cells_assignment"
+   ],
+   "binds": [
+    "oligodencrocytesAssigned"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "head",
+    "length"
+   ],
+   "chunk": 27
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "AUCell_plotHist",
+    "abline",
+    "cells_AUC"
+   ],
+   "binds": [
+    "<dev>",
+    "geneSetName"
+   ],
+   "mutates": [
+    "<dev>"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_plotHist",
+    "abline",
+    "grep",
+    "rownames"
+   ],
+   "chunk": 28
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "cells_AUC",
+    "geneSetName",
+    "getAUC"
+   ],
+   "binds": [
+    "newSelectedCells"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "getAUC",
+    "head",
+    "length",
+    "names",
+    "which"
+   ],
+   "chunk": 29
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "cells_assignment"
+   ],
+   "binds": [
+    "assignmentTable",
+    "cellsAssigned"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "colnames",
+    "function",
+    "head",
+    "lapply",
+    "melt"
+   ],
+   "chunk": 30
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "assignmentTable"
+   ],
+   "binds": [
+    "assignmentMat"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "table"
+   ],
+   "chunk": 31
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "aheatmap",
+    "assignmentMat",
+    "sample",
+    "set.seed"
+   ],
+   "binds": [
+    "<dev>",
+    "<rng>",
+    "miniAssigMat"
+   ],
+   "mutates": [
+    "<rng>"
+   ],
+   "dynamic": [],
+   "star": [
+    "library:NMF"
+   ],
+   "calls": [
+    "aheatmap",
+    "library",
+    "ncol",
+    "sample",
+    "set.seed"
+   ],
+   "chunk": 32
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "cellsTsne",
+    "plot"
+   ],
+   "binds": [
+    "<dev>",
+    "cellsTsne"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [
+    "load:paste"
+   ],
+   "calls": [
+    "file.path",
+    "load",
+    "paste",
+    "plot",
+    "system.file"
+   ],
+   "chunk": 34
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "cellsTsne",
+    "cells_AUC",
+    "cells_assignment",
+    "getAUC",
+    "getThresholdSelected",
+    "par",
+    "plot"
+   ],
+   "binds": [
+    "<dev>",
+    "aucSplit",
+    "cellColor",
+    "colorPal_Neg",
+    "colorPal_Pos",
+    "geneSetName",
+    "nBreaks",
+    "passThreshold",
+    "selectedThresholds"
+   ],
+   "mutates": [
+    "<par>"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "c",
+    "colorRampPalette",
+    "cut",
+    "for",
+    "getAUC",
+    "getThresholdSelected",
+    "if",
+    "names",
+    "par",
+    "plot",
+    "rownames",
+    "setNames",
+    "split",
+    "sum"
+   ],
+   "chunk": 36
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "AUCell_plotTSNE",
+    "cellsTsne",
+    "cells_AUC",
+    "exprMatrix",
+    "par",
+    "selectedThresholds"
+   ],
+   "binds": [
+    "<dev>"
+   ],
+   "mutates": [
+    "<par>",
+    "selectedThresholds"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_plotTSNE",
+    "c",
+    "par"
+   ],
+   "chunk": 37
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "exprMatrix",
+    "geneIds",
+    "geneSets"
+   ],
+   "binds": [
+    "logMat",
+    "meanByGs"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "colMeans",
+    "function",
+    "geneIds",
+    "log2",
+    "names",
+    "rownames",
+    "sapply",
+    "t"
+   ],
+   "chunk": 38
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "AUCell_plotTSNE",
+    "cellsTsne",
+    "cells_AUC",
+    "exprMatrix",
+    "geneSets",
+    "meanByGs",
+    "nBreaks",
+    "par",
+    "plot",
+    "selectedThresholds"
+   ],
+   "binds": [
+    "<dev>",
+    "cellColor",
+    "colorPal",
+    "geneSetName"
+   ],
+   "mutates": [
+    "<par>"
+   ],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "AUCell_plotTSNE",
+    "c",
+    "colorRampPalette",
+    "cut",
+    "for",
+    "names",
+    "par",
+    "plot",
+    "rownames",
+    "setNames"
+   ],
+   "chunk": 39
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<par>",
+    "cellsTsne",
+    "exprMatrix",
+    "plot"
+   ],
+   "binds": [
+    "<dev>",
+    "cellColorNgenes",
+    "colorPal",
+    "nGenesPerCell"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "adjustcolor",
+    "apply",
+    "as.numeric",
+    "c",
+    "colorPal",
+    "colorRampPalette",
+    "cut",
+    "function",
+    "names",
+    "plot",
+    "rownames",
+    "setNames",
+    "sum"
+   ],
+   "chunk": 40
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "cellLabels"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "file.path",
+    "paste",
+    "read.table",
+    "system.file"
+   ],
+   "chunk": 41
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "cellLabels",
+    "cells_assignment"
+   ],
+   "binds": [
+    "cellTypeNames",
+    "confMatrix"
+   ],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "c",
+    "colnames",
+    "function",
+    "is.na",
+    "sapply",
+    "t",
+    "table",
+    "unique",
+    "which"
+   ],
+   "chunk": 42
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "sessionInfo"
+   ],
+   "binds": [],
+   "mutates": [],
+   "dynamic": [],
+   "star": [],
+   "calls": [
+    "date",
+    "sessionInfo"
+   ],
+   "chunk": 43
+  }
+ ]
+}

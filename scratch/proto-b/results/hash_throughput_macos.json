@@ -1,0 +1,38 @@
+[
+ {
+  "mib": 32,
+  "pass": "first",
+  "s": 0.012,
+  "mib_per_s": 2705
+ },
+ {
+  "mib": 32,
+  "pass": "warm",
+  "s": 0.012,
+  "mib_per_s": 2758
+ },
+ {
+  "mib": 256,
+  "pass": "first",
+  "s": 0.093,
+  "mib_per_s": 2766
+ },
+ {
+  "mib": 256,
+  "pass": "warm",
+  "s": 0.094,
+  "mib_per_s": 2731
+ },
+ {
+  "mib": 1024,
+  "pass": "first",
+  "s": 0.371,
+  "mib_per_s": 2758
+ },
+ {
+  "mib": 1024,
+  "pass": "warm",
+  "s": 0.373,
+  "mib_per_s": 2744
+ }
+]
