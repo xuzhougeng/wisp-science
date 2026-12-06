@@ -1,8 +1,7 @@
 //! Regions marked on a picture in its preview, and the numbered notes
-//! ("pins") written on them. Shared by the WebView's image preview (`ui/`)
-//! and the GPUI desktop's, so both measure a region the same way, cut the
-//! same pixels out of the picture for it, and put the same words in front of
-//! the model.
+//! ("pins") written on them, used by the WebView's image preview (`ui/`):
+//! how a region is measured, which pixels are cut out of the picture for it,
+//! and the words put in front of the model.
 //!
 //! A region is held in fractions of the picture (every value in 0..=1,
 //! measured from its top-left corner). That keeps it on the same part of the

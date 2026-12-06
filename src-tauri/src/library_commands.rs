@@ -234,7 +234,7 @@ pub(super) async fn append_code_version(
     language: Option<String>,
     code: String,
 ) -> Result<LibraryItemVersion, String> {
-    // The checks are the store's, shared with the GPUI desktop's host.
+    // The checks are the store's, shared with the embedded host.
     library
         .edit_code(id, language, code)
         .await

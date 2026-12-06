@@ -12,7 +12,7 @@ use serde_wasm_bindgen::to_value;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 
-// The evidence source and the outline order are shared with the GPUI desktop.
+// The evidence source and the outline order live in `wisp-dto`.
 use wisp_dto::publication_sources::manuscript_rows;
 pub(super) use wisp_dto::publication_sources::PublicationEvidenceSource;
 

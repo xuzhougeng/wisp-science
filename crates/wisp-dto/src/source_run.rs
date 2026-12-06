@@ -2,11 +2,10 @@
 //! RStudio does: the selection when there is one, otherwise the complete
 //! statement under the caret (a call spread over lines, a pipe, an
 //! `if`/`else`, a `def` body), after which the caret moves on to the next
-//! statement. Shared by the WebView's source editor (`ui/`) and the GPUI
-//! desktop's, so both send an interpreter the same code for the same caret.
+//! statement. Used by the WebView's source editor (`ui/`).
 //!
-//! Offsets are UTF-16 code units, which is what both a browser textarea
-//! (`selectionStart`) and the GPUI input (`selected_text_range`) report;
+//! Offsets are UTF-16 code units, which is what a browser textarea
+//! (`selectionStart`) reports;
 //! Rust strings index by byte, so every conversion is explicit here.
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -573,13 +573,13 @@ fn message_with_quotes_inner(
     let mut out = String::new();
     for quote in quotes {
         if let Some(source) = quote.source.as_deref() {
-            // Reused turns are worded in `wisp-dto`, which the GPUI desktop shares.
+            // Reused turns are worded in `wisp-dto`, shared with the embedded host.
             if let Some(label) = source.strip_prefix(EXCERPT_SOURCE_PREFIX) {
                 out.push_str(&crate::dto::quoted_turns_heading(label));
             } else if let Some(label) = source.strip_prefix(EXPERIENCE_SOURCE_PREFIX) {
                 out.push_str(&crate::dto::distilled_experience_heading(label));
             } else {
-                // Worded in `wisp-dto` too, which the GPUI desktop's aside shares.
+                // Worded in `wisp-dto` too, shared with the embedded host's aside.
                 out.push_str(&crate::dto::selected_excerpt_heading(
                     source,
                     quote.workspace_source().is_some(),

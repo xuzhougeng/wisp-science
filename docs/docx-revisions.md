@@ -120,7 +120,7 @@ workspaces support preview only; open the current local file in a writable
 project to resolve its revisions.
 
 Shared Rust native-file DTOs remain for other clients; the retired SwiftUI
-preview is no longer shipped. GPUI document review is pending migration.
+preview is no longer shipped.
 
 ## Example: review three changes
 

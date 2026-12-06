@@ -4,7 +4,7 @@
 //! and the report written under `.wisp/research-archives/<id>/`, and the
 //! permanent deletion of the files chosen for it, with a receipt per file.
 //!
-//! Moved unchanged from the WebView desktop's `src-tauri` so the GPUI host
+//! Moved unchanged from the WebView desktop's `src-tauri` so every host
 //! freezes an archive by the same rules. Errors are the messages the
 //! WebView shows.
 use crate::Store;
