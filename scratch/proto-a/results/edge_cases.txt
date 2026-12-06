@@ -1,0 +1,27 @@
+case                                                 static          static-cons               obs-L1             obs-L1L2             obs-lite
+inplace_dropna                                           ok                   ok                   ok                   ok                   ok
+setitem_column                                           ok                   ok                   ok                   ok                   ok
+list_append                                              ok                   ok                   ok                   ok                   ok
+alias_then_mutate                          WRONG miss[2, 3]     WRONG miss[2, 3]                   ok                   ok                   ok
+ndarray_element_write                                    ok                   ok        WRONG miss[3]                   ok                   ok
+frame_element_write                                      ok                   ok        WRONG miss[3]                   ok                   ok
+list_element_replace                                     ok                   ok        WRONG miss[2]                   ok                   ok
+attribute_assignment                                     ok                   ok          ERR miss[3]                   ok                   ok
+nested_container_alias                     WRONG miss[3, 4]     WRONG miss[3, 4]                   ok                   ok                   ok
+function_mutates_global                    WRONG miss[2, 3]     WRONG miss[2, 3]                   ok                   ok                   ok
+function_arg_mutation                        ERR miss[3, 4]                   ok                   ok                   ok                   ok
+function_reads_global_defined_later                      ok                   ok                   ok                   ok                   ok
+class_method_reads_global                             ok ?A                ok ?A                   ok                   ok                   ok
+global_statement                          ERR miss[1, 2] ?K       ERR miss[2] ?K                   ok                   ok                   ok
+exec_constant                                            ok                   ok                   ok                   ok                   ok
+exec_nonconstant                          ERR miss[1, 2] ?z                ok ?z                   ok                   ok                   ok
+globals_dynamic_key                       ERR miss[1, 2] ?w                ok ?w                   ok                   ok                   ok
+star_import                                 ok ?PSEUDO?star      ok ?PSEUDO?star                   ok                   ok                   ok
+del_and_rebind                                           ok                   ok                   ok                   ok                   ok
+failed_partway                           ok ?undefined_name   ok ?undefined_name                   ok                   ok                   ok
+module_state_mutation                         WRONG miss[2]        WRONG miss[2]        WRONG miss[2]        WRONG miss[2]        WRONG miss[2]
+rng_global_state                                         ok                   ok                   ok                   ok                   ok
+chdir                                                    ok                   ok                   ok                   ok                   ok
+callback_in_container                        ERR miss[2] ?K       ERR miss[2] ?K                   ok                   ok          ERR miss[2]
+partial_of_kernel_function                   ERR miss[3] ?K       ERR miss[3] ?K                   ok                   ok          ERR miss[3]
+lambda_default_capture                                   ok                   ok                   ok                   ok                   ok
