@@ -1547,6 +1547,41 @@ impl Server {
         imported.map_err(anyhow::Error::msg)
     }
 
+    /// What recovering the conversations kept in `folder`'s `.wisp/history`
+    /// would bring back, and which archives it would leave behind and why.
+    /// Nothing is written. A folder that is a project already, or keeps its
+    /// own project database, is refused.
+    pub async fn preview_workspace_recovery(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<wisp_dto::WorkspaceRecoveryScan> {
+        crate::workspace_recovery::preview(&self.0.store, &self.0.config.data, folder).await
+    }
+
+    /// Registers `folder` as a new project named `name` and saves the
+    /// conversations its `.wisp/history` holds into it, in one go: a
+    /// failure adds nothing. The archives are only read.
+    pub async fn recover_workspace(
+        &self,
+        folder: &std::path::Path,
+        name: &str,
+    ) -> Result<wisp_dto::WorkspaceSessionRecoveryResult> {
+        // Exclusive, as registering a folder is.
+        let _admission = self.0.admission.write().await;
+        ensure!(
+            !self.0.shutting_down.load(Ordering::Relaxed),
+            "Host is shutting down"
+        );
+        crate::workspace_recovery::recover(
+            &self.0.store,
+            &self.0.config.data,
+            folder,
+            name,
+            &self.model_id(""),
+        )
+        .await
+    }
+
     /// Makes a sample project in a new folder under `parent`: made-up
     /// data, a script and a note on what to ask. Returns the project. It
     /// is an ordinary project afterwards, the user's to change or remove.

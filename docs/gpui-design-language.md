@@ -225,8 +225,8 @@ names and never a colour of their own.
   Import outlined, with icons), on one line that does not wrap. At its right
   end "More ways to start" (a chevron: the rest of these, not more actions)
   opens a menu (`Layer::StartMenu`, closed by Escape) of the rarer ways, each
-  an icon and a word: Example conversations, Bring over from WebView, Join
-  from another device, Sample project.
+  an icon and a word: Example conversations, Bring over from WebView, Recover
+  conversations, Join from another device, Sample project.
 - Without a model, a bar to act on (`surfaces::bar`: white, a hairline,
   the waiting colour's `circle-alert`, the sentence, Open Settings as an
   outlined `gear` and word) stands under the ways to start.

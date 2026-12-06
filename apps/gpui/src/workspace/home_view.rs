@@ -491,7 +491,7 @@ impl Workspace {
             &'static str,
             bool,
             Start,
-        ); 4] = [
+        ); 5] = [
             (
                 "home-examples",
                 "lightbulb",
@@ -507,6 +507,14 @@ impl Workspace {
                 tr("Bring over projects from the WebView desktop"),
                 true,
                 |this, window, cx| this.open_webview_import(window, cx),
+            ),
+            (
+                "home-recover",
+                "history",
+                tr("Recover conversations"),
+                tr("Recover conversations from a workspace folder's saved history"),
+                true,
+                |this, window, cx| this.open_workspace_recovery(window, cx),
             ),
             (
                 "home-join",

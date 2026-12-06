@@ -84,6 +84,7 @@ mod usage;
 mod webview_import;
 mod workflows;
 mod workspace;
+mod workspace_recovery;
 
 use gpui::{prelude::*, *};
 use gpui_component::Root;
