@@ -33,7 +33,7 @@ Do not implement broad product vision in one change. Prefer small PRs that add o
 - `ui/`: legacy Leptos/WebView frontend, retained during the GPUI migration.
 - `ui-tests/`: Playwright tests with mocked Tauri bridge.
 - `skills/`: bundled scientific workflows.
-- `docs/superpowers/specs/` and `docs/superpowers/plans/`: architecture notes and implementation plans.
+- `docs/`: user and developer documentation, one page per feature or area. Durable architecture and design rules belong in the relevant page; do not keep dated design specs or step-by-step implementation plans in the repository (`docs/superpowers/` was removed for that reason) — put working plans in the PR description or an issue.
 
 ## Engineering Rules
 

@@ -141,7 +141,7 @@ drag/Snap, tray hide/restore, the transparent always-on-top pet, and extended
 interactive/idle use. The native test cannot substitute for these checks or
 prove that every long-running freeze is fixed. The macOS sheet/redraw issue
 [#1250](https://github.com/xuzhougeng/wisp-science/issues/1250) remains separate;
-see the [macOS handoff](macos-modal-redraw-handoff.md).
+see the [macOS reproduction](macos-redraw-reentrancy-reproduction.md).
 
 Local evidence is retained in `test-results/hang-20260916-2033/`: original
 `wisp-48648.dmp`, the symbolized reproduction in `repro-keydown-hung.dmp` and
