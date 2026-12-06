@@ -1,0 +1,2366 @@
+{
+ "inplace_dropna": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "setitem_column": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "list_append": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "alias_then_mutate": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2,
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2,
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2,
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "ndarray_element_write": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "frame_element_write": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "list_element_replace": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "attribute_assignment": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "target error: AttributeError: 'C' object has no attribute 'v'",
+   "missing_vs_loo": [
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "nested_container_alias": {
+  "n_before": 4,
+  "loo": [
+   1,
+   2,
+   3,
+   4
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    3,
+    4
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    3,
+    4
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    3,
+    4
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "function_mutates_global": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2,
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2,
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2,
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "function_arg_mutation": {
+  "n_before": 4,
+  "loo": [
+   1,
+   2,
+   3,
+   4
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "target error: KeyError: 'z'",
+   "missing_vs_loo": [
+    3,
+    4
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "target error: KeyError: 'z'",
+   "missing_vs_loo": [
+    3,
+    4
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "function_reads_global_defined_later": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "class_method_reads_global": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "A"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "A"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "A"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "global_statement": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    1,
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    1,
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "exec_constant": {
+  "n_before": 1,
+  "loo": [
+   1
+  ],
+  "M1_session": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "exec_nonconstant": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [],
+   "replay": "target error: NameError: name 'z' is not defined",
+   "missing_vs_loo": [
+    1,
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "z"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "z"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [],
+   "replay": "target error: NameError: name 'z' is not defined",
+   "missing_vs_loo": [
+    1,
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "z"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "globals_dynamic_key": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [],
+   "replay": "target error: NameError: name 'w' is not defined",
+   "missing_vs_loo": [
+    1,
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "w"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "w"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [],
+   "replay": "target error: NameError: name 'w' is not defined",
+   "missing_vs_loo": [
+    1,
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "w"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "star_import": {
+  "n_before": 1,
+  "loo": [
+   1
+  ],
+  "M1_session": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "PSEUDO?star"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "PSEUDO?star"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "PSEUDO?star"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "del_and_rebind": {
+  "n_before": 4,
+  "loo": [
+   4
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [
+    1,
+    2,
+    3
+   ],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    4
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "failed_partway": {
+  "n_before": 1,
+  "loo": [
+   1
+  ],
+  "M1_session": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": [
+    1
+   ]
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "undefined_name"
+   ],
+   "replay_errored_cells": [
+    1
+   ]
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "undefined_name"
+   ],
+   "replay_errored_cells": [
+    1
+   ]
+  },
+  "M2c_static_skip_failed": {
+   "slice": [],
+   "replay": "target error: NameError: name 'y' is not defined",
+   "missing_vs_loo": [
+    1
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "y"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": [
+    1
+   ]
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": [
+    1
+   ]
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": [
+    1
+   ]
+  }
+ },
+ "module_state_mutation": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1
+   ],
+   "replay": "silently different",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "rng_global_state": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "chdir": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "callback_in_container": {
+  "n_before": 2,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    2
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "partial_of_kernel_function": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2,
+   3
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [
+    "K"
+   ],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "target error: NameError: name 'K' is not defined",
+   "missing_vs_loo": [
+    3
+   ],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ },
+ "lambda_default_capture": {
+  "n_before": 3,
+  "loo": [
+   1,
+   2
+  ],
+  "M1_session": {
+   "slice": [
+    1,
+    2,
+    3
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [
+    3
+   ],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2a_static_precise": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2b_static_conservative": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M2c_static_skip_failed": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3a_observed_L1": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3b_observed_L1L2": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  },
+  "M3c_observed_lite": {
+   "slice": [
+    1,
+    2
+   ],
+   "replay": "same",
+   "missing_vs_loo": [],
+   "extra_vs_loo": [],
+   "unresolved": [],
+   "replay_errored_cells": []
+  }
+ }
+}

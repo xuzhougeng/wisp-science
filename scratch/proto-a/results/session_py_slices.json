@@ -1,0 +1,3398 @@
+{
+ "n_cells": 52,
+ "targets": {
+  "T1_key_number": {
+   "target_cell": 38,
+   "cells_before_target": 37,
+   "full_replay_signature": {
+    "error": null,
+    "stdout": "significant genes: 19\n",
+    "files": {},
+    "values": {
+     "n_sig": "21c9676dfff9bd232db5acfa31f0ce37"
+    }
+   },
+   "loo_necessary": [
+    1,
+    2,
+    5,
+    8,
+    9,
+    10,
+    11,
+    13,
+    14,
+    16,
+    17,
+    18,
+    20,
+    21,
+    28,
+    29,
+    30,
+    31,
+    35,
+    36,
+    37
+   ],
+   "methods": {
+    "M1_session": {
+     "slice": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37
+     ],
+     "size": 37,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      3,
+      4,
+      6,
+      7,
+      12,
+      15,
+      19,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      32,
+      33,
+      34
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      4,
+      36
+     ]
+    },
+    "M2a_static_precise": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37
+     ],
+     "size": 22,
+     "unresolved": [
+      "LFC_CUT?star",
+      "log2p?star"
+     ],
+     "missing_vs_loo": [
+      9,
+      10
+     ],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "silently different",
+     "replay_errored_cells": [
+      11,
+      36
+     ]
+    },
+    "M2b_static_conservative": {
+     "slice": [
+      1,
+      2,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23,
+      26,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37
+     ],
+     "size": 32,
+     "unresolved": [
+      "LFC_CUT?star",
+      "log2p?star",
+      "zscore?star"
+     ],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      4,
+      6,
+      7,
+      12,
+      15,
+      22,
+      23,
+      26,
+      32,
+      33,
+      34
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      4,
+      36
+     ]
+    },
+    "M2c_static_skip_failed": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      37
+     ],
+     "size": 21,
+     "unresolved": [
+      "log2p?star",
+      "thr?star"
+     ],
+     "missing_vs_loo": [
+      9,
+      10,
+      36
+     ],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "silently different",
+     "replay_errored_cells": [
+      11,
+      37
+     ]
+    },
+    "M3a_observed_L1": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37
+     ],
+     "size": 24,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      36
+     ]
+    },
+    "M3b_observed_L1L2": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37
+     ],
+     "size": 24,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      36
+     ]
+    },
+    "M3c_observed_lite": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37
+     ],
+     "size": 24,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      36
+     ]
+    }
+   }
+  },
+  "T2_volcano_svg": {
+   "target_cell": 48,
+   "cells_before_target": 47,
+   "full_replay_signature": {
+    "error": null,
+    "stdout": "",
+    "files": {
+     "volcano.svg": "3b8fba562e857c28"
+    },
+    "values": {}
+   },
+   "loo_necessary": [
+    1,
+    2,
+    5,
+    8,
+    9,
+    10,
+    11,
+    13,
+    14,
+    16,
+    17,
+    18,
+    20,
+    21,
+    28,
+    29,
+    30,
+    31,
+    35,
+    36,
+    37,
+    38,
+    44,
+    45,
+    47
+   ],
+   "methods": {
+    "M1_session": {
+     "slice": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47
+     ],
+     "size": 47,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      3,
+      4,
+      6,
+      7,
+      12,
+      15,
+      19,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      32,
+      33,
+      34,
+      39,
+      40,
+      41,
+      42,
+      43,
+      46
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      4,
+      36
+     ]
+    },
+    "M2a_static_precise": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37,
+      38,
+      44,
+      45,
+      47
+     ],
+     "size": 26,
+     "unresolved": [
+      "LFC_CUT?star",
+      "log2p?star"
+     ],
+     "missing_vs_loo": [
+      9,
+      10
+     ],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "silently different",
+     "replay_errored_cells": [
+      11,
+      36
+     ]
+    },
+    "M2b_static_conservative": {
+     "slice": [
+      1,
+      2,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23,
+      25,
+      26,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      40,
+      41,
+      42,
+      44,
+      45,
+      47
+     ],
+     "size": 40,
+     "unresolved": [
+      "LFC_CUT?star",
+      "log2p?star",
+      "zscore?star"
+     ],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      4,
+      6,
+      7,
+      12,
+      15,
+      22,
+      23,
+      25,
+      26,
+      32,
+      33,
+      34,
+      40,
+      41,
+      42
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      4,
+      36
+     ]
+    },
+    "M2c_static_skip_failed": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      37,
+      38,
+      44,
+      45,
+      47
+     ],
+     "size": 25,
+     "unresolved": [
+      "log2p?star",
+      "thr?star"
+     ],
+     "missing_vs_loo": [
+      9,
+      10,
+      36
+     ],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "silently different",
+     "replay_errored_cells": [
+      11,
+      37
+     ]
+    },
+    "M3a_observed_L1": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37,
+      38,
+      44,
+      45,
+      47
+     ],
+     "size": 28,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      36
+     ]
+    },
+    "M3b_observed_L1L2": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37,
+      38,
+      44,
+      45,
+      47
+     ],
+     "size": 28,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      36
+     ]
+    },
+    "M3c_observed_lite": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      35,
+      36,
+      37,
+      38,
+      44,
+      45,
+      47
+     ],
+     "size": 28,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      7,
+      32,
+      33
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      36
+     ]
+    }
+   }
+  },
+  "T3_pca_svg": {
+   "target_cell": 25,
+   "cells_before_target": 24,
+   "full_replay_signature": {
+    "error": null,
+    "stdout": "",
+    "files": {
+     "pca.svg": "338c15f19d1d378d"
+    },
+    "values": {}
+   },
+   "loo_necessary": [
+    1,
+    2,
+    8,
+    9,
+    10,
+    11,
+    13,
+    14,
+    16,
+    17,
+    22,
+    23
+   ],
+   "methods": {
+    "M1_session": {
+     "slice": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24
+     ],
+     "size": 24,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      12,
+      15,
+      18,
+      19,
+      20,
+      21,
+      24
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      4
+     ]
+    },
+    "M2a_static_precise": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23
+     ],
+     "size": 15,
+     "unresolved": [
+      "log2p?star"
+     ],
+     "missing_vs_loo": [
+      9,
+      10
+     ],
+     "extra_vs_loo": [
+      5,
+      7,
+      18,
+      20,
+      21
+     ],
+     "replay": "silently different",
+     "replay_errored_cells": [
+      11
+     ]
+    },
+    "M2b_static_conservative": {
+     "slice": [
+      1,
+      2,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23
+     ],
+     "size": 21,
+     "unresolved": [
+      "log2p?star"
+     ],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      4,
+      5,
+      6,
+      7,
+      12,
+      15,
+      18,
+      20,
+      21
+     ],
+     "replay": "same",
+     "replay_errored_cells": [
+      4
+     ]
+    },
+    "M2c_static_skip_failed": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23
+     ],
+     "size": 15,
+     "unresolved": [
+      "log2p?star"
+     ],
+     "missing_vs_loo": [
+      9,
+      10
+     ],
+     "extra_vs_loo": [
+      5,
+      7,
+      18,
+      20,
+      21
+     ],
+     "replay": "silently different",
+     "replay_errored_cells": [
+      11
+     ]
+    },
+    "M3a_observed_L1": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23
+     ],
+     "size": 17,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      5,
+      7,
+      18,
+      20,
+      21
+     ],
+     "replay": "same",
+     "replay_errored_cells": []
+    },
+    "M3b_observed_L1L2": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23
+     ],
+     "size": 17,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      5,
+      7,
+      18,
+      20,
+      21
+     ],
+     "replay": "same",
+     "replay_errored_cells": []
+    },
+    "M3c_observed_lite": {
+     "slice": [
+      1,
+      2,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23
+     ],
+     "size": 17,
+     "unresolved": [],
+     "missing_vs_loo": [],
+     "extra_vs_loo": [
+      5,
+      7,
+      18,
+      20,
+      21
+     ],
+     "replay": "same",
+     "replay_errored_cells": []
+    }
+   }
+  }
+ },
+ "static_records": [
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "np",
+    "pd",
+    "plt"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [
+    "counts"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "pd"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [
+    "meta"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "pd"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": "FileNotFoundError: [Errno 2] No such file or directory: 'data/sample.csv'"
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [
+    "meta"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "pd"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "meta"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "meta"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [
+    "counts"
+   ],
+   "mutates_conservative": [
+    "counts"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "sample_cols"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "c"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "raw"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "raw",
+    "sample_cols"
+   ],
+   "binds": [],
+   "mutates": [
+    "raw"
+   ],
+   "mutates_conservative": [
+    "raw",
+    "sample_cols"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "counts"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts",
+    "raw"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "counts",
+    "raw"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "cpm"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts",
+    "cpm",
+    "sample_cols"
+   ],
+   "binds": [
+    "norm"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "counts"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [
+    "mathutil"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "log2p",
+    "norm",
+    "sample_cols"
+   ],
+   "binds": [
+    "c"
+   ],
+   "mutates": [
+    "norm"
+   ],
+   "mutates_conservative": [
+    "norm"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "meta"
+   ],
+   "binds": [
+    "g",
+    "groups",
+    "s"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "meta"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "groups"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "groups"
+   ],
+   "binds": [
+    "ctrl",
+    "trt"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "ctrl",
+    "norm",
+    "trt"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "mutates_conservative": [
+    "ctrl",
+    "norm",
+    "trt"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "sample_cols"
+   ],
+   "binds": [
+    "X"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm",
+    "sample_cols"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "X",
+    "np"
+   ],
+   "binds": [
+    "S",
+    "U",
+    "Vt"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "X",
+    "np"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "S"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "S"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "Vt",
+    "plt"
+   ],
+   "binds": [
+    "<plt>"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "Vt",
+    "plt"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "X",
+    "np",
+    "zscore"
+   ],
+   "binds": [
+    "S2",
+    "U2",
+    "Vt2",
+    "Z"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "X",
+    "np",
+    "zscore"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "S2"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "S2"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "np"
+   ],
+   "binds": [
+    "<rng>"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "np"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<rng>",
+    "norm",
+    "np",
+    "sample_cols",
+    "trt"
+   ],
+   "binds": [
+    "_",
+    "a",
+    "b",
+    "null",
+    "perm"
+   ],
+   "mutates": [
+    "<rng>"
+   ],
+   "mutates_conservative": [
+    "<rng>",
+    "norm",
+    "np",
+    "sample_cols",
+    "trt"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "np",
+    "null"
+   ],
+   "binds": [
+    "pvals"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm",
+    "np",
+    "null"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "pvals"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "mutates_conservative": [
+    "norm"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "alpha"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "mutates_conservative": [
+    "norm",
+    "np"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "alpha"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [
+    "globals()"
+   ],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "LFC_CUT",
+    "alpha",
+    "norm",
+    "np"
+   ],
+   "binds": [
+    "thr"
+   ],
+   "mutates": [
+    "norm"
+   ],
+   "mutates_conservative": [
+    "norm",
+    "np"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": "NameError: name 'LFC_CUT' is not defined"
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np",
+    "thr"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "mutates_conservative": [
+    "norm",
+    "np"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [
+    "n_sig"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "raw"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "Summary"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "Summary",
+    "alpha",
+    "norm"
+   ],
+   "binds": [
+    "s"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [
+    "top"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [
+    "tmp"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "top"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "np",
+    "plt"
+   ],
+   "binds": [
+    "<plt>"
+   ],
+   "mutates": [],
+   "mutates_conservative": [
+    "norm",
+    "np",
+    "plt"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "alpha",
+    "np",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [
+    "<plt>"
+   ],
+   "mutates_conservative": [
+    "<plt>",
+    "alpha",
+    "np",
+    "plt"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "top"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "n_sig",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [
+    "<plt>"
+   ],
+   "mutates_conservative": [
+    "<plt>",
+    "plt"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [
+    "<plt>"
+   ],
+   "mutates_conservative": [
+    "<plt>",
+    "plt"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "top"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "x"
+   ],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "s"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [
+    "s"
+   ],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [],
+   "mutates_conservative": [],
+   "dynamic": [],
+   "star": [],
+   "error": null
+  }
+ ],
+ "observed_records": [
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "np",
+    "pd",
+    "plt"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [
+    "counts"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": "FileNotFoundError: [Errno 2] No such file or directory: 'data/sample.csv'"
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [
+    "meta"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "meta"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [
+    "counts"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "sample_cols"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "raw"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "raw",
+    "sample_cols"
+   ],
+   "binds": [],
+   "mutates": [
+    "counts",
+    "raw"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "counts"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts",
+    "raw"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "len"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "cpm"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts",
+    "cpm",
+    "sample_cols"
+   ],
+   "binds": [
+    "norm"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "PSEUDO",
+    "log2p",
+    "zscore"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "log2p",
+    "norm",
+    "sample_cols"
+   ],
+   "binds": [
+    "c"
+   ],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "meta"
+   ],
+   "binds": [
+    "g",
+    "groups",
+    "s"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "zip"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "groups"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "groups"
+   ],
+   "binds": [
+    "ctrl",
+    "trt"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "ctrl",
+    "norm",
+    "trt"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "sample_cols"
+   ],
+   "binds": [
+    "X"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "X",
+    "np"
+   ],
+   "binds": [
+    "S",
+    "U",
+    "Vt"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "S"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "Vt",
+    "plt"
+   ],
+   "binds": [
+    "<plt>"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "X",
+    "np",
+    "zscore"
+   ],
+   "binds": [
+    "S2",
+    "U2",
+    "Vt2",
+    "Z"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "S2"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<rng>",
+    "np"
+   ],
+   "binds": [],
+   "mutates": [
+    "<rng>"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<rng>",
+    "norm",
+    "np",
+    "sample_cols",
+    "trt"
+   ],
+   "binds": [
+    "_",
+    "a",
+    "b",
+    "null",
+    "perm"
+   ],
+   "mutates": [
+    "<rng>"
+   ],
+   "unknown": [],
+   "misses": [
+    "len",
+    "list",
+    "range"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "np",
+    "null"
+   ],
+   "binds": [
+    "pvals"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "pvals"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "alpha"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "exec"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "int"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "alpha"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "globals"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np"
+   ],
+   "binds": [
+    "thr"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "LFC_CUT"
+   ],
+   "error": "NameError: name 'LFC_CUT' is not defined"
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np",
+    "thr"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [
+    "n_sig"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "int",
+    "print"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "raw"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "Summary"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "Summary",
+    "alpha",
+    "norm"
+   ],
+   "binds": [
+    "s"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "len"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [
+    "top"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [
+    "tmp"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "np",
+    "plt"
+   ],
+   "binds": [
+    "<plt>"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "alpha",
+    "np",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [
+    "<plt>"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "len"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "n_sig",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [
+    "<plt>"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "x"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "s"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [
+    "print"
+   ],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  }
+ ],
+ "observed_lite_records": [
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "np",
+    "pd",
+    "plt"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [
+    "counts"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": "FileNotFoundError: [Errno 2] No such file or directory: 'data/sample.csv'"
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "pd"
+   ],
+   "binds": [
+    "meta"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "meta"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [
+    "counts"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "sample_cols"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "raw"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "raw",
+    "sample_cols"
+   ],
+   "binds": [],
+   "mutates": [
+    "counts",
+    "raw"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [
+    "counts"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts",
+    "raw"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "sample_cols"
+   ],
+   "binds": [
+    "cpm"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts",
+    "cpm",
+    "sample_cols"
+   ],
+   "binds": [
+    "norm"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "PSEUDO",
+    "log2p",
+    "zscore"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "log2p",
+    "norm",
+    "sample_cols"
+   ],
+   "binds": [
+    "c"
+   ],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "meta"
+   ],
+   "binds": [
+    "g",
+    "groups",
+    "s"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "groups"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "groups"
+   ],
+   "binds": [
+    "ctrl",
+    "trt"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "ctrl",
+    "norm",
+    "trt"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "sample_cols"
+   ],
+   "binds": [
+    "X"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "X",
+    "np"
+   ],
+   "binds": [
+    "S",
+    "U",
+    "Vt"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "S"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "Vt",
+    "plt"
+   ],
+   "binds": [
+    "<plt>"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "X",
+    "np",
+    "zscore"
+   ],
+   "binds": [
+    "S2",
+    "U2",
+    "Vt2",
+    "Z"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "S2"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<rng>",
+    "np"
+   ],
+   "binds": [],
+   "mutates": [
+    "<rng>"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<rng>",
+    "norm",
+    "np",
+    "sample_cols",
+    "trt"
+   ],
+   "binds": [
+    "_",
+    "a",
+    "b",
+    "null",
+    "perm"
+   ],
+   "mutates": [
+    "<rng>"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "np",
+    "null"
+   ],
+   "binds": [
+    "pvals"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "pvals"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "alpha"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "alpha"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np"
+   ],
+   "binds": [
+    "thr"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": "NameError: name 'LFC_CUT' is not defined"
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "norm",
+    "np",
+    "thr"
+   ],
+   "binds": [],
+   "mutates": [
+    "norm"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [
+    "n_sig"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "raw"
+   ],
+   "binds": [
+    "raw"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha"
+   ],
+   "binds": [
+    "Summary"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "Summary",
+    "alpha",
+    "norm",
+    "s"
+   ],
+   "binds": [
+    "s"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm"
+   ],
+   "binds": [
+    "top"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [
+    "tmp"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "norm",
+    "np",
+    "plt"
+   ],
+   "binds": [
+    "<plt>"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "alpha",
+    "np",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [
+    "<plt>"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "n_sig",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [
+    "<plt>"
+   ],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "<plt>",
+    "plt"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "top"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>"
+   ],
+   "binds": [
+    "x"
+   ],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "alpha",
+    "s"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  },
+  {
+   "reads": [
+    "<cwd>",
+    "counts"
+   ],
+   "binds": [],
+   "mutates": [],
+   "unknown": [],
+   "misses": [],
+   "error": null
+  }
+ ],
+ "module": "session_py"
+}

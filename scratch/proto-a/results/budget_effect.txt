@@ -1,0 +1,7 @@
+cells with an 'unknown' mutation mark: 20 of 52
+T1_key_number unknown_is_write=True  size 29 replay same
+T1_key_number unknown_is_write=False size 24 replay same
+T2_volcano_svg unknown_is_write=True  size 36 replay same
+T2_volcano_svg unknown_is_write=False size 28 replay same
+T3_pca_svg unknown_is_write=True  size 20 replay same
+T3_pca_svg unknown_is_write=False size 17 replay same
