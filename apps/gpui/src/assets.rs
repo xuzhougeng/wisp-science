@@ -1,6 +1,6 @@
-//! Embedded UI assets. The icons are Wisp's one shared set: the drawings in
-//! `compose_icon` (`ui/src/app_support/messages.rs`), one file per kind under
-//! `assets/icons`. A test keeps the files equal to that source while it exists.
+//! Embedded UI assets. The icons are Wisp's one shared set, one file per kind
+//! in `contracts/icons`; the ones GPUI draws are copied under `assets/icons`,
+//! and a test keeps each copy equal to its source.
 //!
 //! The two faces the design language bundles are here too, each with its
 //! SIL Open Font License beside it in `assets/fonts`:
@@ -313,30 +313,25 @@ mod tests {
         assert!(!close.contains("M18 6"));
     }
 
-    /// While the WebView sources exist, both frontends draw the same icons.
+    /// Every icon here is a file of the shared set in `contracts/icons`,
+    /// byte for byte, so GPUI and the mobile clients draw the same icons.
+    /// The set must be there: a missing source fails rather than passing
+    /// while checking nothing.
     #[test]
-    fn icons_match_the_shared_webview_set() {
-        let source =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/app_support/messages.rs");
-        let Ok(source) = std::fs::read_to_string(source) else {
-            return;
-        };
-        let squeezed: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
-        let squeezed = squeezed.replace("> <", "><");
-        // The WebView draws them with the same stroke.
-        assert!(squeezed.contains("stroke-width=\"1.5\" stroke-linecap=\"round\""));
-        assert!(!squeezed.contains(
-            "stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{body}"
-        ));
+    fn icons_match_the_shared_set() {
+        let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/icons");
+        assert!(
+            shared.is_dir(),
+            "the shared icon set is missing at {}",
+            shared.display()
+        );
         for (path, bytes) in ICONS {
-            let name = path.trim_start_matches("icons/").trim_end_matches(".svg");
-            assert!(
-                squeezed.contains(&format!("\"{name}\"")),
-                "{name} is not a shared icon"
-            );
-            let arm = format!("view! {{ {} }}.into_view()", drawing(bytes));
-            assert!(
-                squeezed.contains(&arm),
+            let name = path.trim_start_matches("icons/");
+            let source = std::fs::read(shared.join(name))
+                .unwrap_or_else(|error| panic!("{name} is not a shared icon: {error}"));
+            assert_eq!(
+                *bytes,
+                source.as_slice(),
                 "{name} differs from the shared set"
             );
         }

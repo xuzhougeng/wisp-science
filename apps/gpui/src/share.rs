@@ -83,8 +83,8 @@ impl Format {
     }
 }
 
-/// The WebView's `ui/src/styles/share-export.css`; a test keeps the copy
-/// equal to it while the WebView sources exist.
+/// The shared page's stylesheet. This file is its one source: the WebView's
+/// share export includes it from here too.
 const STYLE: &str = include_str!("../assets/share-export.css");
 /// What a page may carry, as the WebView limits it.
 const LIMIT: usize = 16 * 1024 * 1024;
@@ -580,14 +580,51 @@ mod tests {
         }
     }
 
-    /// While the WebView sources exist, both frontends share one look.
+    /// This stylesheet is the shared page's one source, so the test holds it
+    /// to the page itself: the page carries it whole and needs nothing from
+    /// the network, and every class the page is built from has a rule, so a
+    /// renamed class cannot leave a part of the page unstyled.
     #[test]
-    fn the_stylesheet_is_the_webviews() {
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../ui/src/styles/share-export.css");
-        let Ok(source) = std::fs::read_to_string(source) else {
-            return;
-        };
-        assert_eq!(STYLE, source);
+    fn the_page_carries_a_stylesheet_for_every_part() {
+        let rows = [
+            row("user", "Question"),
+            row("assistant", "Answer"),
+            row("reasoning", "Thinking"),
+        ];
+        let page = html("Title", &rows, false).unwrap();
+        assert!(page.contains(&format!("<style>{STYLE}")));
+        assert!(!STYLE.contains("@import") && !STYLE.contains("url("));
+        let mut classes: Vec<&str> = page
+            .split("class=\"")
+            .skip(1)
+            .flat_map(|rest| rest[..rest.find('"').unwrap()].split_whitespace())
+            .collect();
+        classes.sort_unstable();
+        classes.dedup();
+        assert_eq!(
+            classes,
+            [
+                "assistant",
+                "assistant-wrap",
+                "body",
+                "md",
+                "msg",
+                "reasoning",
+                "role",
+                "share-foot",
+                "share-head",
+                "share-page",
+                "thread",
+                "user",
+                "user-bubble",
+            ]
+        );
+        for class in classes {
+            let styled = STYLE.match_indices(&format!(".{class}")).any(|(at, _)| {
+                !STYLE[at + class.len() + 1..]
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            });
+            assert!(styled, "the stylesheet has no rule for .{class}");
+        }
     }
 }
