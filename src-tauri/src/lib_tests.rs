@@ -4169,11 +4169,11 @@ fn navigation_guard_allows_only_app_origins() {
 
 #[test]
 fn desktop_app_icon_preserves_the_three_wisp_design_across_platforms() {
-    let svg = include_str!("../icons/app-icon.svg");
-    let rounded = include_str!("../icons/app-icon-rounded.svg");
-    let macos = include_str!("../icons/app-icon-macos.svg");
-    let dark = include_str!("../icons/app-icon-dark.svg");
-    let script = include_str!("../gen-icons.ps1");
+    let svg = include_str!("../../assets/app-icon/icons/app-icon.svg");
+    let rounded = include_str!("../../assets/app-icon/icons/app-icon-rounded.svg");
+    let macos = include_str!("../../assets/app-icon/icons/app-icon-macos.svg");
+    let dark = include_str!("../../assets/app-icon/icons/app-icon-dark.svg");
+    let script = include_str!("../../assets/app-icon/gen-icons.ps1");
     let symbol = |source: &str| {
         source[source.find("<g ").unwrap()..source.find("</g>").unwrap()].to_string()
     };
@@ -4223,18 +4223,33 @@ fn desktop_app_icon_packaged_bitmaps_have_the_new_mark_and_platform_margins() {
         );
     };
     for (png, size) in [
-        (include_bytes!("../icons/32x32.png").as_slice(), 32),
-        (include_bytes!("../icons/64x64.png").as_slice(), 64),
-        (include_bytes!("../icons/128x128.png").as_slice(), 128),
-        (include_bytes!("../icons/128x128@2x.png").as_slice(), 256),
-        (include_bytes!("../icons/icon.png").as_slice(), 512),
+        (
+            include_bytes!("../../assets/app-icon/icons/32x32.png").as_slice(),
+            32,
+        ),
+        (
+            include_bytes!("../../assets/app-icon/icons/64x64.png").as_slice(),
+            64,
+        ),
+        (
+            include_bytes!("../../assets/app-icon/icons/128x128.png").as_slice(),
+            128,
+        ),
+        (
+            include_bytes!("../../assets/app-icon/icons/128x128@2x.png").as_slice(),
+            256,
+        ),
+        (
+            include_bytes!("../../assets/app-icon/icons/icon.png").as_slice(),
+            512,
+        ),
     ] {
         check_badge(png, size, false);
     }
 
     // The ICO's 256px entry is PNG encoded; inspect it without a new decoder
     // dependency. Smaller entries use the ICO bitmap format.
-    let ico = include_bytes!("../icons/icon.ico");
+    let ico = include_bytes!("../../assets/app-icon/icons/icon.ico");
     assert_eq!(&ico[..4], &[0, 0, 1, 0]);
     let count = u16::from_le_bytes(ico[4..6].try_into().unwrap()) as usize;
     let entry = ico[6..6 + 16 * count]
@@ -4247,7 +4262,7 @@ fn desktop_app_icon_packaged_bitmaps_have_the_new_mark_and_platform_margins() {
 
     // ICNS chunks include PNG layers; check the largest Retina layer to catch
     // accidentally packaging the full square or Windows variant on macOS.
-    let icns = include_bytes!("../icons/icon.icns");
+    let icns = include_bytes!("../../assets/app-icon/icons/icon.icns");
     assert_eq!(&icns[..4], b"icns");
     let mut offset = 8;
     let mut found_retina = false;
@@ -4269,8 +4284,10 @@ fn desktop_app_icon_native_catalog_matches_its_sources_and_bundle_config() {
 
     // This portable check needs neither Xcode nor a live macOS desktop. The
     // generation script verifies the compiled catalog with Apple's assetutil.
-    let provenance: serde_json::Value =
-        serde_json::from_str(include_str!("../icons/macos-icon-build.json")).unwrap();
+    let provenance: serde_json::Value = serde_json::from_str(include_str!(
+        "../../assets/app-icon/icons/macos-icon-build.json"
+    ))
+    .unwrap();
     for appearance in ["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] {
         assert!(provenance["appearances"]
             .as_array()
@@ -4279,26 +4296,71 @@ fn desktop_app_icon_native_catalog_matches_its_sources_and_bundle_config() {
             .any(|value| value == appearance));
     }
     for (path, expected) in provenance["sha256"].as_object().unwrap() {
-        let bytes = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+        // Provenance paths are relative to the generator's folder.
+        let bytes = std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../assets/app-icon")
+                .join(path),
+        )
+        .unwrap();
         assert_eq!(
             hex::encode(Sha256::digest(bytes)),
             expected.as_str().unwrap(),
-            "{path} changed; regenerate with python3 src-tauri/gen-icons-macos.py"
+            "{path} changed; regenerate with python3 assets/app-icon/gen-icons-macos.py"
         );
     }
     let macos: serde_json::Value =
         serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
     assert_eq!(
         macos["bundle"]["macOS"]["files"]["Resources/Assets.car"],
-        "icons/Assets.car"
+        "../assets/app-icon/icons/Assets.car"
     );
     assert!(include_str!("../Info.plist").contains("<string>Wisp</string>"));
-    let native: serde_json::Value =
-        serde_json::from_str(include_str!("../icons/Wisp.icon/icon.json")).unwrap();
+    let native: serde_json::Value = serde_json::from_str(include_str!(
+        "../../assets/app-icon/icons/Wisp.icon/icon.json"
+    ))
+    .unwrap();
     let images = &native["groups"][0]["layers"][0]["image-name-specializations"];
     assert_eq!(images[0]["value"], "wisp-light.svg");
     assert_eq!(images[1]["appearance"], "dark");
     assert_eq!(images[1]["value"], "wisp-dark.svg");
+}
+
+#[test]
+fn desktop_bundle_reads_the_shared_app_icon_set() {
+    // The artwork lives in assets/app-icon, shared with the GPUI packages and
+    // the remote web access page; the WebView bundle must not grow a copy.
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let icons = config["bundle"]["icon"].as_array().unwrap();
+    assert!(!icons.is_empty());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for icon in icons {
+        let icon = icon.as_str().unwrap();
+        assert!(icon.starts_with("../assets/app-icon/icons/"), "{icon}");
+        assert!(root.join(icon).is_file(), "{icon}");
+    }
+    assert!(
+        !root.join("icons/icon.png").exists(),
+        "no second icon set in src-tauri"
+    );
+}
+
+#[test]
+fn desktop_updater_key_matches_the_shared_release_key() {
+    use base64::Engine;
+
+    // contracts/gpui-updates/update.pub is the source of truth; this check
+    // lives here so it is removed together with the WebView config.
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(config["plugins"]["updater"]["pubkey"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(key).unwrap().trim(),
+        include_str!("../../contracts/gpui-updates/update.pub").trim()
+    );
 }
 
 async fn open_temp_store(prefix: &str) -> (wisp_store::Store, PathBuf) {

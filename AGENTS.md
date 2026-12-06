@@ -28,6 +28,7 @@ Do not implement broad product vision in one change. Prefer small PRs that add o
 - `crates/wisp-server/`: headless Wisp host with built-in encrypted mobile web access (`deploy/server/` holds its container setup).
 - `crates/wisp-dev/`: dependency-free repository build launcher; the workspace `default-members` entry.
 - `apps/`: the cross-platform GPUI desktop (`gpui`, independent Cargo workspace), plus mobile clients (`ios`, `android`). `contracts/` holds the JSON fixtures the Rust host and those clients both honour.
+- `assets/app-icon/`: the application icon set (SVG masters, generated PNG/ICO/ICNS, the macOS `Wisp.icon` catalog) and its generators. It is the only copy: the WebView bundle, the GPUI packaging scripts, and the `wisp-sync` remote web page all read it; never add icons under `src-tauri/` again.
 - `vendor/`: patched third-party crates (`tao`, `leptos_reactive`, and for the GPUI desktop `gpui`, `gpui-component`); provenance and removal criteria live beside each.
 - `src-tauri/`: desktop shell, Tauri commands, app state, SSH host registry. `src/app_state.rs` owns `AppState`/`SessionRuntime`/`ActiveProject`; `src/agent_turn.rs` owns the send_message turn pipeline, turn queue, and stop_agent; `src/turn_hooks.rs` owns what runs when a turn ends (Stop: automatic review/correction before `Done`; AfterTurn: memory proposal and follow-up questions after it) and the shared side-model call `side_complete`; `lib.rs` keeps command registration, setup, and shared helpers.
 - `ui/`: legacy Leptos/WebView frontend, retained during the GPUI migration.

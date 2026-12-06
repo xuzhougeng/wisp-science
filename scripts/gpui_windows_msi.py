@@ -10,7 +10,7 @@ import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 
-from package_gpui import PRODUCT, check, staged_path, workspace_version
+from package_gpui import PRODUCT, app_icon, check, staged_path, workspace_version
 
 
 APP_NAME = "Wisp Science GPUI"
@@ -91,7 +91,7 @@ def build_msi(repo, out, wix_bin=None):
         subprocess.run([tools / "candle.exe", "-nologo", "-arch", "x64",
                         f"-dVersion={version}", f"-dAppId={APP_ID}", f"-dAppName={APP_NAME}",
                         f"-dUpgradeCode={UPGRADE_CODE}", f"-dShortcutGuid={uuid.uuid5(UPGRADE_CODE, 'shortcut')}",
-                        f"-dIcon={repo / 'src-tauri' / 'icons' / 'icon.ico'}", f"-dLicense={license_rtf}",
+                        f"-dIcon={app_icon(repo, 'icon.ico')}", f"-dLicense={license_rtf}",
                         template, payload], cwd=work, stdout=sys.stderr, check=True)
         # ICE91 checks whether a per-machine install reaches *every* profile.
         # This package has only a per-user install context.

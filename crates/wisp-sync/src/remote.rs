@@ -272,11 +272,11 @@ pub(crate) async fn manifest() -> Response {
 
 /// The desktop app's own icons, so the two cannot drift apart.
 pub(crate) const ICON_192: &[u8] =
-    include_bytes!("../../../src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png");
-pub(crate) const ICON_512: &[u8] = include_bytes!("../../../src-tauri/icons/icon.png");
+    include_bytes!("../../../assets/app-icon/icons/android/mipmap-xxxhdpi/ic_launcher.png");
+pub(crate) const ICON_512: &[u8] = include_bytes!("../../../assets/app-icon/icons/icon.png");
 /// iOS draws its own rounded corners over a full square.
 pub(crate) const TOUCH_ICON: &[u8] =
-    include_bytes!("../../../src-tauri/icons/ios/AppIcon-60x60@3x.png");
+    include_bytes!("../../../assets/app-icon/icons/ios/AppIcon-60x60@3x.png");
 
 pub(crate) async fn icon(bytes: &'static [u8]) -> Response {
     static_asset("image/png", bytes)

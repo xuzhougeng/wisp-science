@@ -322,13 +322,33 @@ mod tests {
 
     #[test]
     fn native_feed_uses_the_release_key_with_a_separate_endpoint() {
-        let tauri: serde_json::Value =
-            serde_json::from_str(include_str!("../../../src-tauri/tauri.conf.json")).unwrap();
-        let key = STANDARD
-            .decode(tauri["plugins"]["updater"]["pubkey"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(String::from_utf8(key).unwrap().trim(), PUBLIC_KEY.trim());
+        // contracts/gpui-updates/update.pub is the source of truth for the
+        // release key. The WebView desktop's copy in its Tauri config is
+        // compared with this file by that crate's own tests, so the check
+        // goes away together with the config.
         assert!(PublicKey::decode(PUBLIC_KEY).is_ok());
+        let mut lines = PUBLIC_KEY.lines();
+        let comment = lines.next().unwrap();
+        let id = comment
+            .strip_prefix("untrusted comment: minisign public key: ")
+            .expect("minisign public key comment");
+        // Pin the release key's identity: replacing it (or swapping in the
+        // test fixture key) must be a deliberate change to this test too.
+        assert_eq!(id, "B478109317095172");
+        let raw = STANDARD.decode(lines.next().unwrap().trim()).unwrap();
+        assert_eq!(raw.len(), 2 + 8 + 32, "Ed25519 minisign public key");
+        assert_eq!(&raw[..2], b"Ed");
+        let embedded: String = raw[2..10]
+            .iter()
+            .rev()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        assert_eq!(embedded, id, "the comment names the embedded key id");
+        assert!(lines.all(|line| line.trim().is_empty()));
+        assert_ne!(
+            PUBLIC_KEY.trim(),
+            include_str!("../../../contracts/gpui-updates/test.pub").trim()
+        );
         assert!(FEED.ends_with("/gpui-latest.json"));
     }
 

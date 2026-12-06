@@ -52,6 +52,13 @@ SYSTEMS = ("macos", "windows", "linux")
 ARCHITECTURES = ("aarch64", "x64")
 # Linux packages name architectures the Debian way (`wisp-science_<v>_amd64.deb`).
 LINUX_ARCH = {"x64": "amd64", "aarch64": "arm64"}
+# The application icon set, relative to the checkout. One copy serves the GPUI
+# packages, the WebView bundle and the remote web access page.
+APP_ICONS = Path("assets") / "app-icon" / "icons"
+# Where tags before the move kept it. release-gpui.yml runs these scripts from
+# the workflow revision against the tagged tree, so a rebuild of an older tag
+# still finds its icons. Never read for a checkout that has APP_ICONS.
+LEGACY_APP_ICONS = Path("src-tauri") / "icons"
 
 README = """wisp-science-gpui {version} (preview)
 
@@ -133,6 +140,18 @@ def info_plist(version):
     }
 
 
+def app_icon(repo, name):
+    """The checkout's application icon `name`, from APP_ICONS (or an older tag's)."""
+    repo = Path(repo)
+    if (repo / APP_ICONS).is_dir():
+        path = repo / APP_ICONS / name
+    else:
+        path = repo / LEGACY_APP_ICONS / name
+    if not path.is_file():
+        raise SystemExit(f"Missing application icon: {path}")
+    return path
+
+
 def stage(repo, binary, system, out):
     """Lay out the executable and the folders it reads. Returns the staged path."""
     repo, binary = Path(repo), Path(binary)
@@ -162,7 +181,7 @@ def stage(repo, binary, system, out):
         shutil.copytree(notices, resources / "third-party", ignore=IGNORED)
 
     if system == "macos":
-        shutil.copy2(repo / "src-tauri" / "icons" / "icon.icns", resources / "icon.icns")
+        shutil.copy2(app_icon(repo, "icon.icns"), resources / "icon.icns")
         with open(staged / "Contents" / "Info.plist", "wb") as file:
             plistlib.dump(info_plist(version), file)
     else:

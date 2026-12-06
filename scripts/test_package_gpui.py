@@ -15,7 +15,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import package_gpui  # noqa: E402
-from package_gpui import RESOURCES, archive, archive_name, stage, workspace_version  # noqa: E402
+from package_gpui import APP_ICONS, LEGACY_APP_ICONS, RESOURCES, app_icon, archive, archive_name, stage, workspace_version  # noqa: E402
 
 
 def checkout(root, version="9.8.7"):
@@ -32,8 +32,8 @@ def checkout(root, version="9.8.7"):
     (root / "skills" / "example" / "SKILL.md").write_text("# Example\n", encoding="utf-8")
     (root / "python" / "__pycache__").mkdir()
     (root / "python" / "__pycache__" / "worker.pyc").write_bytes(b"\0")
-    (root / "src-tauri" / "icons").mkdir(parents=True)
-    (root / "src-tauri" / "icons" / "icon.icns").write_bytes(b"icns")
+    (root / APP_ICONS).mkdir(parents=True)
+    (root / APP_ICONS / "icon.icns").write_bytes(b"icns")
     (root / "LICENSE").write_text("license\n", encoding="utf-8")
     notices = root / "apps" / "gpui" / "third-party" / "ratex"
     notices.mkdir(parents=True)
@@ -94,7 +94,7 @@ class PackageGpuiTests(unittest.TestCase):
         contents = staged / "Contents"
         self.assertTrue((contents / "MacOS" / "wisp-gpui").is_file())
         self.assertTrue((contents / "Resources" / "skills" / "example" / "SKILL.md").is_file())
-        self.assertTrue((contents / "Resources" / "icon.icns").is_file())
+        self.assertEqual((contents / "Resources" / "icon.icns").read_bytes(), b"icns")
         with open(contents / "Info.plist", "rb") as file:
             plist = plistlib.load(file)
         self.assertEqual(plist["CFBundleExecutable"], "wisp-gpui")
@@ -102,6 +102,21 @@ class PackageGpuiTests(unittest.TestCase):
         self.assertEqual(plist["CFBundleShortVersionString"], "9.8.7")
         # Not the WebView desktop's `science.wisp-science`: both can be installed.
         self.assertEqual(plist["CFBundleIdentifier"], "science.wisp-science.gpui")
+
+    def test_icons_come_from_the_shared_set_and_older_tags_still_package(self):
+        self.assertEqual(app_icon(self.repo, "icon.icns"), self.repo / APP_ICONS / "icon.icns")
+        # A tag from before the move keeps them in the WebView crate.
+        legacy = self.repo / LEGACY_APP_ICONS
+        legacy.mkdir(parents=True)
+        (legacy / "icon.icns").write_bytes(b"legacy")
+        self.assertEqual(app_icon(self.repo, "icon.icns"), self.repo / APP_ICONS / "icon.icns")
+        (self.repo / APP_ICONS / "icon.icns").unlink()
+        (self.repo / APP_ICONS).rmdir()
+        staged = stage(self.repo, self.binary, "macos", self.out)
+        self.assertEqual((staged / "Contents" / "Resources" / "icon.icns").read_bytes(), b"legacy")
+        (legacy / "icon.icns").unlink()
+        with self.assertRaises(SystemExit):
+            app_icon(self.repo, "icon.icns")
 
     def test_native_font_notices_ship_on_every_platform(self):
         for system in ["windows", "macos", "linux"]:
