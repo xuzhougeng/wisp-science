@@ -45,6 +45,7 @@ on:
       - apps/gpui/Cargo.toml
       - apps/gpui/build.rs
       - apps/gpui/src/resources.rs
+      - apps/gpui/third-party/**
       - crates/wisp-paths/**
 
 permissions:
