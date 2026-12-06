@@ -26,11 +26,11 @@ Do not implement broad product vision in one change. Prefer small PRs that add o
 - `crates/wisp-service/`: local project-browser query and command service for the native clients.
 - `crates/wisp-server/`: headless Wisp host with built-in encrypted mobile web access (`deploy/server/` holds its container setup).
 - `crates/wisp-dev/`: dependency-free repository build launcher; the workspace `default-members` entry.
-- `apps/`: the cross-platform GPUI desktop (`gpui`, independent Cargo workspace), plus mobile clients (`ios`, `android`). `contracts/` holds the JSON fixtures the Rust host and those clients both honour.
+- `apps/`: mobile clients (`ios`, `android`). `contracts/` holds the JSON fixtures the Rust host and those clients both honour.
 - `vendor/`: patched third-party crates (`tao`, `leptos_reactive`); provenance and removal criteria live beside each.
 - `src-tauri/`: desktop shell, Tauri commands, app state, SSH host registry. `src/app_state.rs` owns `AppState`/`SessionRuntime`/`ActiveProject`; `src/agent_turn.rs` owns the send_message turn pipeline, turn queue, and stop_agent; `src/turn_hooks.rs` owns what runs when a turn ends (Stop: automatic review/correction before `Done`; AfterTurn: memory proposal and follow-up questions after it) and the shared side-model call `side_complete`; `lib.rs` keeps command registration, setup, and shared helpers.
 - `src-tauri/src/model_catalog_shared.rs`: distilled models.dev catalog types and exact-id lookup, compiled into both `build.rs` and the runtime. `build.rs` fetches `https://models.dev/api.json` at build time and falls back to the checked-in `src-tauri/model_catalog.snapshot.json` when offline (`WISP_CATALOG_OFFLINE=1` skips the fetch); run `scripts/refresh_model_catalog.sh` to refresh the snapshot before releases.
-- `ui/`: legacy Leptos/WebView frontend, retained during the GPUI migration.
+- `ui/`: Leptos/WebView frontend of the desktop app.
 - `ui-tests/`: Playwright tests with mocked Tauri bridge.
 - `skills/`: bundled scientific workflows.
 - `docs/superpowers/specs/` and `docs/superpowers/plans/`: architecture notes and implementation plans.
@@ -50,7 +50,7 @@ Do not implement broad product vision in one change. Prefer small PRs that add o
 - Do not run local tests without the user's explicit permission. This includes unit, integration, end-to-end, smoke, and evaluation tests, plus scripts or development servers started to execute them. A request to implement, fix, commit, or push changes is not permission to run tests. Once authorized, stay within the approved scope; do not automatically expand to the full suite.
 - Add or update test code with every behavior change. Writing tests does not authorize running them.
 - Playwright tests in `ui-tests/` run fully parallel and sharded in CI: each test boots its own page and must not depend on another test running first or on module-level state another test mutated. Do not add `retries`; a failing test is a bug to fix.
-- GPUI must reuse host-independent Rust services and `wisp-dto`; do not recreate SwiftUI/WinUI clients or introduce a hidden WebView host. Keep GPUI isolated from headless workspace dependencies. See `docs/gpui-desktop.md` for migration scope.
+- The Tauri WebView (`src-tauri/` + `ui/`) is the only desktop. The SwiftUI, WinUI and GPUI desktops were retired; do not reintroduce a second desktop frontend.
 - Update docs when user-visible behavior changes. Update release notes only when explicitly requested or when preparing a release (see Cutting a release).
 - If `cargo fmt --all -- --check` fails because of formatting drift, run `cargo fmt --all` and keep formatting-only changes in a separate commit.
 
@@ -91,7 +91,7 @@ cargo run -p wisp-mcp --example smoke
 
 When asked to release, follow this section. Create the GitHub Release with `gh` **before** CI uploads installers, so platform jobs never write the title or notes.
 
-1. Bump `workspace.package.version` in `Cargo.toml`, `ui/Cargo.toml`, and `src-tauri/tauri.conf.json`. The Android APK reads its version from `Cargo.toml`; do not bump it separately. Update workspace package versions in `Cargo.lock`, `ui/Cargo.lock`, and `apps/gpui/Cargo.lock` (only `name = "wisp-*"` entries — do not bump third-party crates that happen to share the same version). The GPUI workspace path-depends on the root crates and its CI runs `cargo check --locked`, so stale `wisp-*` versions there fail the GPUI desktop job; `wisp-gpui` keeps its own version. Afterwards no `wisp-*` entry in any of the three lockfiles should still carry the old version.
+1. Bump `workspace.package.version` in `Cargo.toml`, `ui/Cargo.toml`, and `src-tauri/tauri.conf.json`. The Android APK reads its version from `Cargo.toml`; do not bump it separately. Update workspace package versions in `Cargo.lock` and `ui/Cargo.lock` (only `name = "wisp-*"` entries — do not bump third-party crates that happen to share the same version). Afterwards no `wisp-*` entry in either lockfile should still carry the old version.
 2. Write bilingual notes at `.github/release-notes/vX.Y.Z.md`. Put the GitHub title in an HTML comment on the first line:
 
    ```markdown
@@ -116,14 +116,14 @@ When asked to release, follow this section. Create the GitHub Release with `gh` 
    gh release create vX.Y.Z --title $title --notes-file .github/release-notes/vX.Y.Z.md --target (git rev-parse HEAD)
    ```
 
-5. Confirm the release exists, then wait until CI has **started** (Create Release, Windows Release, macOS Release, Linux Release, GPUI Release, Android Release, Relay Image):
+5. Confirm the release exists, then wait until CI has **started** (Create Release, Windows Release, macOS Release, Linux Release, Android Release, Relay Image):
 
    ```bash
    gh release view vX.Y.Z
    gh run list --branch vX.Y.Z
    ```
 
-   Create Release is a no-op when the release already exists. Platform workflows attach installers only; they must not be given a release body. Android Release is skipped until the repository variable `ANDROID_RELEASE_ENABLED` is `true`; once enabled it attaches the signed APK and refuses any APK whose signer does not match `ANDROID_SIGNING_CERT_SHA256`. Windows Release signs with eSigner and fails when any `ESIGNER_*` secret is missing; `publish=false` is the signing dry-run. GPUI Release attaches the GPUI desktop preview as `wisp-science-gpui_X.Y.Z_<suffix>` archives (`aarch64.app.zip` and `x64.app.zip` for macOS, `x64.zip` for Windows, `amd64.tar.gz` for Linux), signed with the same Developer ID and eSigner credentials as the WebView installers; its `publish=false` is the same dry-run, and a failure there does not affect the WebView installers. Relay Image publishes `ghcr.io/xuzhougeng/wisp-relay:X.Y.Z` and `latest` and attaches nothing to the release. Only watch those runs to completion when the user asked to ship or verify the published assets.
+   Create Release is a no-op when the release already exists. Platform workflows attach installers only; they must not be given a release body. Android Release is skipped until the repository variable `ANDROID_RELEASE_ENABLED` is `true`; once enabled it attaches the signed APK and refuses any APK whose signer does not match `ANDROID_SIGNING_CERT_SHA256`. Windows Release signs with eSigner and fails when any `ESIGNER_*` secret is missing; `publish=false` is the signing dry-run. Relay Image publishes `ghcr.io/xuzhougeng/wisp-relay:X.Y.Z` and `latest` and attaches nothing to the release. Only watch those runs to completion when the user asked to ship or verify the published assets.
 
 Do not `git push origin vX.Y.Z` after `gh release create` — the tag already exists on GitHub. To fix notes on an existing release, edit the notes file and run the Create Release workflow with `overwrite_notes`, or `gh release edit`. Never use `tauri-action` / `action-gh-release` with a body on a published release.
 

@@ -2005,7 +2005,7 @@ pub(crate) fn runtime_language(path: &str) -> Option<&'static str> {
     }
 }
 
-// Which code a caret or selection runs is shared with the GPUI desktop.
+// Which code a caret or selection runs lives in `wisp-dto`.
 #[cfg(test)]
 use wisp_dto::source_run::SourceExecution;
 pub(crate) use wisp_dto::source_run::{source_execution, source_selection};

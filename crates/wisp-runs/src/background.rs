@@ -1,5 +1,5 @@
 //! Runs the user moved to the background from their card, shared by the
-//! WebView desktop and the GPUI host. Asking records the request on the Run;
+//! WebView desktop and the embedded host. Asking records the request on the Run;
 //! that alone ends any `monitor_run` / `wait_for_completion` wait on it (the
 //! wait reads the flag), so the agent gets `wait_backgrounded` and finishes
 //! its reply while the Run goes on. Once the Run ends, the host claims one

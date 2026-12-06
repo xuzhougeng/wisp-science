@@ -567,7 +567,7 @@ pub(crate) fn WorkspaceFilePreview(
 
 // A comment on a selected image region (`ImagePin`: the rect in fractions of
 // the image box plus the note), the region a drag marks and the revision
-// message the pins become are shared with the GPUI desktop.
+// message the pins become live in `wisp-dto`.
 pub(crate) use wisp_dto::image_pins::{pin_review_message, ImagePin, ImageRegion};
 
 thread_local! {

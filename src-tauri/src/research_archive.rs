@@ -3,7 +3,7 @@ use super::*;
 use std::time::Duration;
 use wisp_dto::{ArchiveFile, ArchiveScript, ConfirmResearchArchive, ResearchArchive};
 use wisp_llm::{Completion, Provider};
-// What freezing does to the project's files is shared with the GPUI host.
+// What freezing does to the project's files is shared with the embedded host.
 use wisp_store::research_archive_files::{
     candidates, cleanup_files, freeze_files, recommend_deletions, validate_content, DRAFT_WARNINGS,
 };
@@ -497,7 +497,7 @@ mod tests {
     use wisp_llm::LlmError;
 
     // Freezing and cleanup, and their tests, live in
-    // `wisp_store::research_archive_files`, shared with the GPUI host.
+    // `wisp_store::research_archive_files`, shared with the embedded host.
     async fn fixture() -> (Store, PathBuf) {
         let root = std::env::temp_dir().join(format!("wisp-research-archive-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
