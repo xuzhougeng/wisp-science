@@ -12,7 +12,7 @@ from unittest.mock import patch
 import uuid
 
 import gpui_windows_msi as msi
-from package_gpui import stage
+from package_gpui import APP_ICONS, app_icon, stage
 from test_package_gpui import checkout
 
 
@@ -38,7 +38,7 @@ class WindowsInstallerTests(unittest.TestCase):
             packages = []
             for build, version in (("first", "1.0.0"), ("second", "1.0.1"), ("rebuilt", "1.0.1")):
                 repo, binary = checkout(root / build, version)
-                shutil.copyfile(Path.cwd() / "src-tauri/icons/icon.ico", repo / "src-tauri/icons/icon.ico")
+                shutil.copyfile(app_icon(Path.cwd(), "icon.ico"), repo / APP_ICONS / "icon.ico")
                 binary.write_bytes(build.encode())
                 if version == "1.0.0":
                     (repo / "skills/example/retired.md").write_text("old bundled file")

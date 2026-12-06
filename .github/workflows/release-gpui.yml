@@ -40,7 +40,8 @@ on:
       - scripts/gpui-windows.wxs
       - scripts/gpui_windows_msi.py
       - scripts/test_gpui_windows_msi.py
-      - src-tauri/icons/icon.ico
+      - assets/app-icon/icons/icon.ico
+      - assets/app-icon/icons/icon.icns
       - apps/gpui/Cargo.toml
       - apps/gpui/build.rs
       - apps/gpui/src/resources.rs

@@ -2,7 +2,13 @@
 !Cargo.toml
 !Cargo.lock
 !crates
+# src-tauri stays a workspace member until the WebView desktop is deleted;
+# cargo cannot load the workspace without its manifest.
 !src-tauri
+# wisp-sync embeds these for the remote web access page.
+!assets/app-icon/icons/icon.png
+!assets/app-icon/icons/android/mipmap-xxxhdpi/ic_launcher.png
+!assets/app-icon/icons/ios/AppIcon-60x60@3x.png
 !vendor/tao
 !python
 !r

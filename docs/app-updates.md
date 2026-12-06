@@ -97,10 +97,12 @@ secrets:
 - `TAURI_SIGNING_PRIVATE_KEY`
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 
-The matching public key and the
-`releases/latest/download/latest.json` endpoint are committed in
-`src-tauri/tauri.conf.json`. The private key must never be committed or copied
-into the application.
+The matching public key is committed as
+`contracts/gpui-updates/update.pub`, the source of truth shared with the GPUI
+desktop. `src-tauri/tauri.conf.json` carries a copy together with the
+`releases/latest/download/latest.json` endpoint, and the WebView crate's tests
+check that copy against the shared file. The private key must never be
+committed or copied into the application.
 
 Each tagged macOS release uploads both `.app.tar.gz` archives, their `.sig`
 files, and one merged `latest.json`. A follow-up workflow job verifies that the

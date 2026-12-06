@@ -227,15 +227,23 @@ with a teal mark (`#0D9488`) on an off-white tile (`#FAF9F6`). The original
 arc paths and optical centering are preserved from the
 [editable SVG bundle](https://raw.githubusercontent.com/SpicyChicken6/wisp-science/a1b35d00f2031890d835eefa6196cbb25fce058b/logo-proposal/wisp-science-logo-and-icon-assets.zip).
 
-Regenerate the checked-in assets with `pwsh -File src-tauri/gen-icons.ps1`
-(or `powershell -ExecutionPolicy Bypass -File src-tauri/gen-icons.ps1` on Windows).
+The icon set and its generators live in `assets/app-icon/`, outside any one
+host. The WebView bundle (`src-tauri/tauri.conf.json` and
+`tauri.macos.conf.json`), the GPUI packages (`scripts/package_gpui.py` and
+`scripts/gpui_windows_msi.py`), and the remote web access page (`wisp-sync`
+and its Cloudflare worker) all read this one copy; do not add another.
+
+Regenerate the checked-in assets with
+`pwsh -File assets/app-icon/gen-icons.ps1` (or
+`powershell -ExecutionPolicy Bypass -File assets/app-icon/gen-icons.ps1` on
+Windows).
 This uses `cargo tauri icon` and three 1024px SVG masters:
 
-- `src-tauri/icons/app-icon.svg`: full square for store/mobile assets and
+- `assets/app-icon/icons/app-icon.svg`: full square for store/mobile assets and
   `source.png`.
-- `src-tauri/icons/app-icon-rounded.svg`: rounded tile for Windows ICO and
+- `assets/app-icon/icons/app-icon-rounded.svg`: rounded tile for Windows ICO and
   desktop PNGs, including Linux launchers and the tray.
-- `src-tauri/icons/app-icon-macos.svg`: rounded tile with a 10% transparent
+- `assets/app-icon/icons/app-icon-macos.svg`: rounded tile with a 10% transparent
   margin on each side for the bundled macOS ICNS. Legacy ICNS needs this
   geometry baked into the bitmap; it is not a layered Icon Composer asset.
 
@@ -250,8 +258,9 @@ To follow system appearance, choose **System Settings → Appearance → Icon &
 widget style → Dark → Auto**. **Default** keeps the light icon; **Dark →
 Always** keeps the dark icon. See [Apple's appearance settings guide](https://support.apple.com/guide/mac-help/change-appearance-settings-mchlp1225/mac).
 
-After editing either palette, run `python3 src-tauri/gen-icons-macos.py` on
-macOS with Xcode 26+ selected. It updates the transparent SVG layers, compiles
+After editing either palette, run
+`python3 assets/app-icon/gen-icons-macos.py` on macOS with Xcode 26+
+selected. It updates the transparent SVG layers, compiles
 `icons/Assets.car`, checks for both native appearances, and records source
 and output hashes in `icons/macos-icon-build.json`. Commit those outputs
 together. The compiled catalog is checked in so normal builds on other
