@@ -49,6 +49,7 @@ mod resources;
 mod run_code_retention;
 mod runs;
 mod schedules;
+mod schema_guard;
 pub mod secrets;
 mod server_turns;
 mod session_artifacts;
@@ -110,6 +111,7 @@ pub use run_code_retention::RUN_CODE_SNAPSHOT_RUNS_KEPT;
 pub use schedules::{
     next_slot_after, schedule_fired_by, ScheduleRecord, ScheduleRunRecord, EMBEDDED_SCHEDULE_HOST,
 };
+pub use schema_guard::{newer_schema_error, DatabaseKind, NewerSchemaError};
 pub use server_turns::ServerTurn;
 pub use session_artifacts::SessionFamilyArtifacts;
 pub use session_imports::{project_import_key, RecoveredWorkspaceSession, SessionArchiveHistory};
@@ -227,6 +229,86 @@ const PROJECT_DATABASE_RECOVERIES_MIGRATION: &str = "0070_project_database_recov
 const PROJECT_DATABASE_RECOVERIES_MIGRATION_SQL: &str =
     include_str!("../migrations/0070_project_database_recoveries.sql");
 
+/// Every migration name this build records, plus names earlier builds
+/// recorded and this one no longer does. A database that has applied a name
+/// outside this list was written by a newer schema and is refused
+/// (`schema_guard`). Add each new migration here, or the build that adds it
+/// refuses its own databases; `record_migration` asserts it in debug builds.
+pub(crate) const KNOWN_MIGRATIONS: &[&str] = &[
+    INITIAL_SCHEMA_MIGRATION,
+    CONTROL_PLANE_MIGRATION,
+    ARTIFACT_LINEAGE_MIGRATION,
+    SSH_RUN_CONTROL_MIGRATION,
+    RUN_LIFECYCLE_LEASE_MIGRATION,
+    PROPOSED_PLANS_MIGRATION,
+    CODEX_TURN_CONFIGS_MIGRATION,
+    ACP_SESSIONS_MIGRATION,
+    SESSION_REVIEWS_MIGRATION,
+    SESSION_UI_EVENTS_MIGRATION,
+    PROJECT_SYNC_STATE_MIGRATION,
+    SESSION_HISTORY_INDEX_MIGRATION,
+    MESSAGE_RESOURCE_LINKS_MIGRATION,
+    SESSION_EXECUTION_CONTEXTS_MIGRATION,
+    AGENT_WORKFLOWS_MIGRATION,
+    AGENT_WORKFLOW_CONTRACTS_MIGRATION,
+    AGENT_WORKFLOW_PLANS_MIGRATION,
+    AGENT_WORKFLOW_ATTEMPTS_MIGRATION,
+    RUN_PROGRESS_MIGRATION,
+    AGENT_WORKFLOW_DELIVERIES_MIGRATION,
+    AGENT_WORKFLOW_LINEAGE_MIGRATION,
+    AGENT_WORKFLOW_EXECUTION_ROUNDS_MIGRATION,
+    PLUGIN_INSTALLATIONS_MIGRATION,
+    FRAME_SEEN_MIGRATION,
+    SESSION_PINNED_MIGRATION,
+    CODEX_IMPORTS_MIGRATION,
+    EXTERNAL_SESSION_CACHE_MIGRATION,
+    TURN_FILE_UNDO_MIGRATION,
+    SESSION_BRANCH_LINEAGE_MIGRATION,
+    ASK_USER_REQUESTS_MIGRATION,
+    RUN_ARTIFACT_LINEAGE_MIGRATION,
+    PUBLICATION_DOMAIN_MIGRATION,
+    PUBLICATION_FREEZE_MIGRATION,
+    PUBLICATION_VERIFICATION_MIGRATION,
+    AGENT_WORKFLOW_RUN_ACTIVITIES_MIGRATION,
+    METHOD_SEARCH_MIGRATION,
+    METHOD_SEARCH_CONTROL_MIGRATION,
+    SESSION_IMPORTS_MIGRATION,
+    EXPLORATION_BRANCHES_MIGRATION,
+    PROJECT_STATE_REVISIONS_MIGRATION,
+    GLOBAL_MEMORIES_MIGRATION,
+    SESSION_REASONING_EFFORT_MIGRATION,
+    SESSION_BRANCH_MERGE_MIGRATION,
+    EXPLORATION_PROMOTION_RECOVERY_MIGRATION,
+    RUN_HARVEST_STATE_MIGRATION,
+    CONTEXT_STORAGE_PREFS_MIGRATION,
+    RUN_CLEANUP_STATE_MIGRATION,
+    REMOTE_STAGING_MIGRATION,
+    RUN_RETENTION_MIGRATION,
+    SCHEDULES_MIGRATION,
+    ARTIFACT_SOURCE_DISCARDED_MIGRATION,
+    RUN_LOG_PULL_MIGRATION,
+    ORPHAN_FILE_RETENTION_MIGRATION,
+    RUN_REVIEW_DISMISSED_MIGRATION,
+    SESSION_SERVICE_TIER_MIGRATION,
+    RESEARCH_JOURNAL_MIGRATION,
+    EXPLORATION_HISTORY_MIGRATION,
+    PROJECT_STARS_MIGRATION,
+    RESEARCH_ARCHIVES_MIGRATION,
+    CONTEXT_EPOCHS_MIGRATION,
+    CONTEXT_EPOCH_IDENTITY_MIGRATION,
+    SESSION_SHELVED_MIGRATION,
+    ACP_AGENT_SELECTION_MIGRATION,
+    SESSION_FILE_OPERATIONS_MIGRATION,
+    SESSION_TIMERS_MIGRATION,
+    SERVER_TURNS_MIGRATION,
+    SESSION_SUBAGENT_MODEL_MIGRATION,
+    SCHEDULE_HOST_MIGRATION,
+    PROJECT_DATABASE_RECOVERIES_MIGRATION,
+    // Recorded by development builds between fd51c0a7 and its renumbering to
+    // 0049 before v1.10.0; no release recorded it.
+    "0048_artifact_source_discarded",
+];
+
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
@@ -258,6 +340,8 @@ impl Store {
     /// Open an existing database for explicit native commands. Never creates,
     /// migrates, or changes journal mode; the desktop still owns schema upgrades.
     pub async fn open_existing_for_commands(path: &Path) -> Result<Self> {
+        schema_guard::refuse_newer_schema(path, DatabaseKind::Application, KNOWN_MIGRATIONS)
+            .await?;
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(false)
@@ -296,6 +380,9 @@ impl Store {
     }
 
     async fn open_with_journal(path: &Path, wal: bool) -> Result<Self> {
+        // Before anything is created, migrated, copied or written.
+        schema_guard::refuse_newer_schema(path, DatabaseKind::Application, KNOWN_MIGRATIONS)
+            .await?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -2008,6 +2095,10 @@ impl Store {
     }
 
     async fn record_migration(pool: &SqlitePool, version: &str) -> Result<()> {
+        debug_assert!(
+            KNOWN_MIGRATIONS.contains(&version),
+            "Add migration {version} to KNOWN_MIGRATIONS"
+        );
         sqlx::query("INSERT OR IGNORE INTO wisp_schema_migrations(version,applied_at) VALUES(?,?)")
             .bind(version)
             .bind(chrono::Utc::now().timestamp())

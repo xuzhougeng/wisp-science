@@ -101,7 +101,11 @@ impl Backend {
                 // as the WebView desktop does: while it names a connection,
                 // built-in turns and side calls run on it.
                 config.magpie = wisp_server::config::startup_magpie();
-                let server = Server::open(config).await.map_err(|e| format!("{e:#}"))?;
+                // A database a newer Wisp wrote is refused with a sentence
+                // in the interface's language, never a fresh database.
+                let server = Server::open(config)
+                    .await
+                    .map_err(|e| crate::newer_database::describe(&e))?;
                 // Scheduled tasks fire while the app is open.
                 server.start_scheduler();
                 // The bridge to the browser extension, when it was left on.
@@ -177,7 +181,9 @@ impl Backend {
         let host = self.host.clone();
         self.spawn(async move {
             let host = host.get().ok_or("Host is not ready")?.clone();
-            work(host).await.map_err(|e| format!("{e:#}"))
+            work(host)
+                .await
+                .map_err(|e| crate::newer_database::describe(&e))
         })
     }
 

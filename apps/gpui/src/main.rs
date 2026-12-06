@@ -40,6 +40,7 @@ mod memos;
 mod method_search;
 mod model_view;
 mod molecules;
+mod newer_database;
 mod notebook;
 mod notices;
 mod notify;

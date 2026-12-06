@@ -3675,4 +3675,10 @@ pub const ZH: &[(&str, &str)] = &[
     ("Reopens the latest conversation with a user message.", "恢复最近有用户消息的对话。"),
     ("Drafts research archives.", "撰写研究归档。"),
     ("Some abilities need a vision model or a runtime.", "部分能力需要视觉模型或运行环境。"),
+    // A database a newer Wisp wrote (newer_database.rs).
+    ("This project was last opened by a newer version of Wisp. Update Wisp to open it; the project was left unchanged.", "此项目上次由更新版本的 Wisp 打开。请更新 Wisp 后再打开；项目未被改动。"),
+    ("Your Wisp data was last opened by a newer version of Wisp, so this version cannot start with it. Update Wisp to continue; nothing was changed.", "你的 Wisp 数据上次由更新版本的 Wisp 打开，当前版本无法使用。请更新 Wisp 后继续；数据未被改动。"),
+    ("Your starred items were last opened by a newer version of Wisp. Update Wisp to use them; they were left unchanged.", "收藏内容上次由更新版本的 Wisp 打开。请更新 Wisp 后再使用；收藏内容未被改动。"),
+    ("Last opened by Wisp {}.", "上次打开它的是 Wisp {}。"),
+    ("Database · {}", "数据库 · {}"),
 ];
