@@ -295,6 +295,34 @@ jobs:
       - name: Test the Cloudflare relay rendezvous
         run: node --test crates/wisp-sync/cloudflare/relay.test.mjs
 
+  # The relay's remote web access page (crates/wisp-sync/src/remote.html and
+  # remote.js) against a fake sealed-frame host. Every crate change selects the
+  # headless scope, which covers crates/wisp-sync and this folder.
+  remote-web-e2e:
+    needs: changes
+    if: needs.changes.outputs.headless == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Browser tests
+        working-directory: crates/wisp-sync/web-tests
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - name: Upload Playwright results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-web-results
+          path: crates/wisp-sync/web-tests/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The suite (1,100 tests) is fully parallel (see ui-tests/playwright.config.ts)
   # and split across runners: one runner with two workers needed ~40 minutes,
   # four shards of four workers each finish in well under ten. A hang must fail

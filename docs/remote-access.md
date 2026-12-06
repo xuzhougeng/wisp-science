@@ -332,9 +332,11 @@ After deploying an updated relay, use a phone-sized browser and a wide window:
    no host upload occurs, the original photo remains, and a storage failure
    leaves the editor open. Inspect light/dark appearance and the phone safe area.
 
-Automated coverage is in `ui-tests/tests/remote-web.spec.ts`, using an encrypted
-fake host and the relay's actual CSP. Running it requires the repository's
-explicit test permission; no real host, API key or network is needed.
+Automated coverage is in `crates/wisp-sync/web-tests/remote-web.spec.ts`, using
+an encrypted fake host and the relay's actual CSP (`npm ci` and
+`npx playwright test` in that folder). Running it requires the repository's
+explicit test permission; no real host, API key, web server or network is
+needed.
 
 ## Security model
 
@@ -411,7 +413,7 @@ the desktop's outbound connection. The desktop host name comes from
 | Relay rendezvous, page routes, code derivation, frame sealing | `crates/wisp-sync/src/remote.rs` |
 | Cloudflare edition of the rendezvous (same envelopes, one Durable Object per code) | `crates/wisp-sync/cloudflare/relay.mjs`, tests in `relay.test.mjs` |
 | Web client (vanilla JS, `textContent` only, strict CSP) | `crates/wisp-sync/src/remote.{html,js}` |
-| Browser test of that page against a fake sealed-frame host | `ui-tests/tests/remote-web.spec.ts` |
+| Browser test of that page against a fake sealed-frame host | `crates/wisp-sync/web-tests/remote-web.spec.ts` |
 | Desktop tunnel, allowlist, settings commands | `src-tauri/src/channels/remote.rs` |
 | Remote actor stamp and IM-origin turns | `Broker::remote` in `native_settings.rs`, `remote_turn` in `native_conversations.rs` |
 

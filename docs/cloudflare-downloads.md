@@ -136,9 +136,9 @@ titles, notes, tags, or updater manifests.
 npm test --prefix docs
 python -m unittest discover -s docs -p 'test_build_*.py'
 npm run build --prefix docs
-cd ui-tests
+cd docs/website-tests
 npm ci
-npx playwright test --config playwright.website.config.ts
+npx playwright test
 ```
 
 Tests use fake releases and R2 objects, temporary files, and a mocked browser
@@ -146,8 +146,9 @@ manifest. They require no Cloudflare account or real upload. Browser tests use
 a local Python HTTP server on port 1433.
 
 CI runs the same four steps in `.github/workflows/website.yml`, only when
-`docs/`, `skills/`, a README or the website tests change. The browser tests
-live in `ui-tests/website-tests/` and do not need Trunk or the app UI.
+`docs/` (the website tests included), `skills/` or a README changes. The browser tests
+live in `docs/website-tests/`, with their own `package.json`, and do not need
+Trunk or the app UI.
 
 After deployment, open `https://wispscience.com/#download` and click the homepage
 download action to verify it stays on the homepage. Select

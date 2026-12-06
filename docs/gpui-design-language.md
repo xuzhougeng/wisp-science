@@ -868,7 +868,7 @@ GPUI build is the reference for how things look. Their source is
 `figures.html` in the same folder: each `<figure data-fig="name">` is one
 image, `?theme=dark` gives the dark variant, and the icons are inlined from
 `apps/gpui/assets/icons`. They were captured per `figure` element at 2×
-with the Playwright Chromium from `ui-tests`; after changing `figures.html`,
+with the Playwright Chromium from `docs/website-tests`; after changing `figures.html`,
 capture them again and commit them with it. The page loads Source Serif 4,
 IBM Plex Mono and Noto Serif SC from Google Fonts, so check the fonts have
 loaded before capturing.

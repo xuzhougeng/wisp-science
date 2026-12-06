@@ -1040,7 +1040,7 @@ async fn desktop_word_review_preserves_versions_and_refuses_stale_decisions() {
         action: None,
         selection: None,
     };
-    let source = include_bytes!("../../../ui-tests/fixtures/docx-review.docx");
+    let source = include_bytes!("../../../contracts/native-files/v1/docx-review.docx");
     std::fs::write(root.join("review.docx"), source).unwrap();
     let first = server.review_docx(PROJECT, read()).await.unwrap();
     assert!(first.writable);
