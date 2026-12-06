@@ -1,0 +1,5 @@
+# Same process, same file: 4 bursts of 10 back-to-back reads, 0.3 s sleep between bursts
+# (inline script in the session log; logic identical to sandbox_report_dedup_window.py)
+reports (timestamps): 00:47:08.766 00:47:08.767 00:47:09.071 00:47:09.291 00:47:09.376 00:47:09.771
+=> 40 reads -> 6 reports; every burst got >=1 report. Repeats are collapsed, first read in each burst survives.
+Also see sandbox_report_probe: "python reads 1 file x 500 times" -> 2 reports.

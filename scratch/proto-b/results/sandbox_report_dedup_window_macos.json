@@ -1,0 +1,34 @@
+[
+ {
+  "gap_s": 0.0,
+  "reports_for_two_reads": 2
+ },
+ {
+  "gap_s": 0.05,
+  "reports_for_two_reads": 2
+ },
+ {
+  "gap_s": 0.1,
+  "reports_for_two_reads": 2
+ },
+ {
+  "gap_s": 0.25,
+  "reports_for_two_reads": 2
+ },
+ {
+  "gap_s": 0.5,
+  "reports_for_two_reads": 2
+ },
+ {
+  "gap_s": 0.75,
+  "reports_for_two_reads": 2
+ },
+ {
+  "gap_s": 1.0,
+  "reports_for_two_reads": 2
+ },
+ {
+  "gap_s": 1.5,
+  "reports_for_two_reads": 2
+ }
+]
