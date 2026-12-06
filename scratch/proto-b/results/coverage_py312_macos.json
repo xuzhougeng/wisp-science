@@ -1,0 +1,1007 @@
+{
+ "meta": {
+  "python": "/opt/homebrew/opt/python@3.12/bin/python3.12",
+  "version": "3.12.15 (main, Sep 30 2026, 22:04:19) [Clang 21.0.0 (clang-2100.3.34.2)]",
+  "platform": "darwin",
+  "shim": true,
+  "entry_shims": true
+ },
+ "rows": [
+  {
+   "case": "builtin open",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "pathlib read_text",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "os.open",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "io.FileIO",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "csv module",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "json.load",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "gzip.open",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "pickle.load",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "shutil.copyfile (read side)",
+   "audit_open": true,
+   "audit_other_events": [
+    "shutil.copyfile"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "mmap module",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "sqlite3.connect",
+   "audit_open": false,
+   "audit_other_events": [
+    "sqlite3.connect"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "sqlite3 URI ro",
+   "audit_open": false,
+   "audit_other_events": [
+    "sqlite3.connect"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "import project module",
+   "audit_open": true,
+   "audit_other_events": [
+    "compile"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "runpy/exec source",
+   "audit_open": true,
+   "audit_other_events": [
+    "compile"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "ctypes libc open (C-library stand-in)",
+   "audit_open": false,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "ctypes libc fopen (C-library stand-in)",
+   "audit_open": false,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "fopen",
+    "open$NOCANCEL"
+   ]
+  },
+  {
+   "case": "subprocess cat (list argv)",
+   "audit_open": false,
+   "audit_other_events": [
+    "subprocess.Popen"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": false,
+   "shim_pids": 0,
+   "shim_funcs": []
+  },
+  {
+   "case": "subprocess shell=True",
+   "audit_open": false,
+   "audit_other_events": [
+    "subprocess.Popen"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": false,
+   "shim_pids": 0,
+   "shim_funcs": []
+  },
+  {
+   "case": "os.system",
+   "audit_open": false,
+   "audit_other_events": [
+    "os.system"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": false,
+   "shim_pids": 0,
+   "shim_funcs": []
+  },
+  {
+   "case": "subprocess non-SIP python child",
+   "audit_open": false,
+   "audit_other_events": [
+    "subprocess.Popen"
+   ],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "numpy.load .npy",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "numpy.load .npz",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "numpy.load mmap_mode",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "np.memmap",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "np.fromfile",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "np.loadtxt",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "np.genfromtxt",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "PIL Image.open",
+   "audit_open": true,
+   "audit_other_events": [],
+   "entry_shim": [],
+   "error": null,
+   "shim_seen": true,
+   "shim_pids": 1,
+   "shim_funcs": [
+    "open"
+   ]
+  },
+  {
+   "case": "pandas.read_csv (c engine)",
+   "skipped": "missing: pandas"
+  },
+  {
+   "case": "pandas.read_csv (python engine)",
+   "skipped": "missing: pandas"
+  },
+  {
+   "case": "pandas.read_csv (pyarrow engine)",
+   "skipped": "missing: pandas,pyarrow"
+  },
+  {
+   "case": "pandas.read_csv .gz",
+   "skipped": "missing: pandas"
+  },
+  {
+   "case": "pandas.read_parquet (pyarrow)",
+   "skipped": "missing: pandas,pyarrow"
+  },
+  {
+   "case": "pandas.read_feather",
+   "skipped": "missing: pandas,pyarrow"
+  },
+  {
+   "case": "pyarrow.parquet.read_table",
+   "skipped": "missing: pyarrow"
+  },
+  {
+   "case": "pyarrow.csv.read_csv",
+   "skipped": "missing: pyarrow"
+  },
+  {
+   "case": "pyarrow.dataset",
+   "skipped": "missing: pyarrow"
+  },
+  {
+   "case": "polars.read_csv",
+   "skipped": "missing: polars"
+  },
+  {
+   "case": "h5py.File",
+   "skipped": "missing: h5py"
+  },
+  {
+   "case": "anndata.read_h5ad",
+   "skipped": "missing: anndata"
+  },
+  {
+   "case": "anndata.read_h5ad backed",
+   "skipped": "missing: anndata"
+  },
+  {
+   "case": "scanpy.read (h5ad)",
+   "skipped": "missing: scanpy"
+  },
+  {
+   "case": "scanpy.read_csv",
+   "skipped": "missing: scanpy"
+  },
+  {
+   "case": "pysam.AlignmentFile",
+   "skipped": "missing: pysam"
+  },
+  {
+   "case": "pysam.FastaFile (faidx)",
+   "skipped": "missing: pysam"
+  }
+ ],
+ "raw": {
+  "builtin open": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84209,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "pathlib read_text": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84210,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "os.open": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt",
+     null,
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84211,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "io.FileIO": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84212,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "csv module": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84213,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv"
+    }
+   ]
+  },
+  "json.load": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/cfg.json",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84214,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/cfg.json"
+    }
+   ]
+  },
+  "gzip.open": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv.gz",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84215,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv.gz"
+    }
+   ]
+  },
+  "pickle.load": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/obj.pkl",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84216,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/obj.pkl"
+    }
+   ]
+  },
+  "shutil.copyfile (read side)": {
+   "events": [
+    [
+     "shutil.copyfile",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt.copy"
+    ],
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt",
+     "r",
+     16777216
+    ],
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt.copy",
+     "w",
+     16778753
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84217,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "mmap module": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84218,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "sqlite3.connect": {
+   "events": [
+    [
+     "sqlite3.connect",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/db.sqlite"
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84219,
+     "func": "open",
+     "flags": 16777986,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/db.sqlite"
+    }
+   ]
+  },
+  "sqlite3 URI ro": {
+   "events": [
+    [
+     "sqlite3.connect",
+     "file:/private/tmp/claude-501/s/502601026691/scratchpad/cov/db.sqlite?mode=ro"
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84220,
+     "func": "open",
+     "flags": 16777472,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/db.sqlite"
+    }
+   ]
+  },
+  "import project module": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py",
+     "r",
+     16777216
+    ],
+    [
+     "compile",
+     "VALUE = 42\n",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py"
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84221,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py"
+    }
+   ]
+  },
+  "runpy/exec source": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py",
+     "r",
+     16777216
+    ],
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py",
+     "r",
+     16777216
+    ],
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py",
+     "r",
+     16777216
+    ],
+    [
+     "compile",
+     "VALUE = 42\n",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py"
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84222,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py"
+    },
+    {
+     "pid": 84222,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py"
+    },
+    {
+     "pid": 84222,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/helper_mod.py"
+    }
+   ]
+  },
+  "ctypes libc open (C-library stand-in)": {
+   "events": [],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84223,
+     "func": "open",
+     "flags": 0,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "ctypes libc fopen (C-library stand-in)": {
+   "events": [],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84224,
+     "func": "fopen",
+     "flags": 0,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    },
+    {
+     "pid": 84224,
+     "func": "open$NOCANCEL",
+     "flags": 0,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "subprocess cat (list argv)": {
+   "events": [
+    [
+     "subprocess.Popen",
+     "cat",
+     [
+      "cat",
+      "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+     ],
+     null
+    ]
+   ],
+   "error": null,
+   "shim": []
+  },
+  "subprocess shell=True": {
+   "events": [
+    [
+     "subprocess.Popen",
+     "/bin/sh",
+     [
+      "/bin/sh",
+      "-c",
+      "wc -l /private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+     ],
+     null
+    ]
+   ],
+   "error": null,
+   "shim": []
+  },
+  "os.system": {
+   "events": [
+    [
+     "os.system",
+     "cat /private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt > /dev/null"
+    ]
+   ],
+   "error": null,
+   "shim": []
+  },
+  "subprocess non-SIP python child": {
+   "events": [
+    [
+     "subprocess.Popen",
+     "/opt/homebrew/opt/python@3.12/bin/python3.12",
+     [
+      "/opt/homebrew/opt/python@3.12/bin/python3.12",
+      "-c",
+      "open('/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt').read()"
+     ],
+     null
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84233,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/notes.txt"
+    }
+   ]
+  },
+  "numpy.load .npy": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84235,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy"
+    }
+   ]
+  },
+  "numpy.load .npz": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arrs.npz",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84237,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arrs.npz"
+    }
+   ]
+  },
+  "numpy.load mmap_mode": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy",
+     "r",
+     16777216
+    ],
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy",
+     "r",
+     16777216
+    ],
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84239,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy"
+    },
+    {
+     "pid": 84239,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy"
+    },
+    {
+     "pid": 84239,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/arr.npy"
+    }
+   ]
+  },
+  "np.memmap": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/raw.bin",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84241,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/raw.bin"
+    }
+   ]
+  },
+  "np.fromfile": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/raw.bin",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84243,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/raw.bin"
+    }
+   ]
+  },
+  "np.loadtxt": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84245,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv"
+    }
+   ]
+  },
+  "np.genfromtxt": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84247,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/table.csv"
+    }
+   ]
+  },
+  "PIL Image.open": {
+   "events": [
+    [
+     "open",
+     "/private/tmp/claude-501/s/502601026691/scratchpad/cov/img.png",
+     "r",
+     16777216
+    ]
+   ],
+   "error": null,
+   "shim": [
+    {
+     "pid": 84249,
+     "func": "open",
+     "flags": 16777216,
+     "path": "/private/tmp/claude-501/s/502601026691/scratchpad/cov/img.png"
+    }
+   ]
+  }
+ }
+}

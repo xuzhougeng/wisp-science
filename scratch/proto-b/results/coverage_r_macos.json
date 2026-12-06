@@ -1,0 +1,265 @@
+{
+ "r": "R version 4.6.2 (2026-10-29)",
+ "packages": [
+  "data.table 1.18.6.1 ",
+  "readr 2.2.0 ",
+  "vroom 1.7.1 ",
+  "arrow missing ",
+  "hdf5r missing ",
+  "Matrix 1.7.6"
+ ],
+ "traced_entries": "data.table::fread,readr::read_csv,readr::read_tsv,readr::read_delim,readr::read_lines,readr::read_file,vroom::vroom",
+ "rows": [
+  {
+   "case": "read.csv",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "read.csv .gz",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "read.table",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "readLines",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "scan",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "readRDS",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "load",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "source",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "sys.source",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "readBin",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "readChar",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "file.copy (read side)",
+   "conn": "-",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "Matrix::readMM",
+   "conn": "Y",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "system('cat')",
+   "conn": "-",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "cat"
+   ],
+   "shim": "-"
+  },
+  {
+   "case": "system2 Rscript child",
+   "conn": "-",
+   "entry": "-",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "-"
+  },
+  {
+   "case": "data.table::fread",
+   "conn": "Y",
+   "entry": "Y",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "data.table::fread (file=)",
+   "conn": "Y",
+   "entry": "Y",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "readr::read_csv",
+   "conn": "Y",
+   "entry": "Y",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "readr::read_csv .gz",
+   "conn": "Y",
+   "entry": "Y",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "readr::read_lines",
+   "conn": "Y",
+   "entry": "Y",
+   "error": "",
+   "seatbelt": "Y",
+   "seatbelt_procs": [
+    "R"
+   ],
+   "shim": "Y"
+  },
+  {
+   "case": "arrow::read_parquet",
+   "conn": "SKIPPED",
+   "entry": "",
+   "error": "missing arrow"
+  },
+  {
+   "case": "arrow::read_feather",
+   "conn": "SKIPPED",
+   "entry": "",
+   "error": "missing arrow"
+  },
+  {
+   "case": "arrow::read_csv_arrow",
+   "conn": "SKIPPED",
+   "entry": "",
+   "error": "missing arrow"
+  },
+  {
+   "case": "arrow::open_dataset",
+   "conn": "SKIPPED",
+   "entry": "",
+   "error": "missing arrow"
+  },
+  {
+   "case": "hdf5r::H5File",
+   "conn": "SKIPPED",
+   "entry": "",
+   "error": "missing hdf5r"
+  }
+ ],
+ "stderr_tail": ""
+}

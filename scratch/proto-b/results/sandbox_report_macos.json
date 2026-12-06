@@ -1,0 +1,95 @@
+{
+ "macos": "27.0",
+ "profile": "(version 1)\n(allow default)\n(allow file-read* (subpath \"/private/tmp/claude-501/s/502601026691/scratchpad/sbxprobe\") (with report))\n(allow file-write* (subpath \"/private/tmp/claude-501/s/502601026691/scratchpad/sbxprobe\") (with report))\n",
+ "results": [
+  {
+   "workload": "python reads 2000 files",
+   "expected_distinct_files_read": 2000,
+   "reported_read_data_lines": 2000,
+   "reported_distinct_files": 2000,
+   "recall": 1.0,
+   "reported_metadata_lines": 0,
+   "processes": [
+    "Python"
+   ],
+   "plain_s": 0.0399,
+   "sandbox_s": 0.0529
+  },
+  {
+   "workload": "python reads 1 file x 500 times",
+   "expected_distinct_files_read": 1,
+   "reported_read_data_lines": 2,
+   "reported_distinct_files": 1,
+   "recall": 1.0,
+   "reported_metadata_lines": 0,
+   "processes": [
+    "Python"
+   ],
+   "plain_s": 0.0186,
+   "sandbox_s": 0.0288
+  },
+  {
+   "workload": "SIP /bin/cat via sh, 200 files",
+   "expected_distinct_files_read": 200,
+   "reported_read_data_lines": 200,
+   "reported_distinct_files": 200,
+   "recall": 1.0,
+   "reported_metadata_lines": 0,
+   "processes": [
+    "cat"
+   ],
+   "plain_s": 0.0064,
+   "sandbox_s": 0.0154
+  },
+  {
+   "workload": "sh -> xargs -> SIP wc, 2000 files",
+   "expected_distinct_files_read": 2000,
+   "reported_read_data_lines": 2000,
+   "reported_distinct_files": 2000,
+   "recall": 1.0,
+   "reported_metadata_lines": 0,
+   "processes": [
+    "wc"
+   ],
+   "plain_s": 0.0275,
+   "sandbox_s": 0.0452
+  },
+  {
+   "workload": "ctypes libc open (C library stand-in), 100 files",
+   "expected_distinct_files_read": 100,
+   "reported_read_data_lines": 100,
+   "reported_distinct_files": 100,
+   "recall": 1.0,
+   "reported_metadata_lines": 0,
+   "processes": [
+    "Python"
+   ],
+   "plain_s": 0.0153,
+   "sandbox_s": 0.0229
+  },
+  {
+   "workload": "mmap read-only, 50 files",
+   "expected_distinct_files_read": 50,
+   "reported_read_data_lines": 50,
+   "reported_distinct_files": 50,
+   "recall": 1.0,
+   "reported_metadata_lines": 0,
+   "processes": [
+    "Python"
+   ],
+   "plain_s": 0.0169,
+   "sandbox_s": 0.1919
+  },
+  {
+   "workload": "stat only (metadata, no read), 100 files",
+   "expected_distinct_files_read": 0,
+   "reported_read_data_lines": 0,
+   "reported_distinct_files": 0,
+   "recall": null,
+   "reported_metadata_lines": 95,
+   "processes": [],
+   "plain_s": 0.0143,
+   "sandbox_s": 0.0477
+  }
+ ]
+}

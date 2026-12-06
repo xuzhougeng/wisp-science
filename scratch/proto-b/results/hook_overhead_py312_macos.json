@@ -1,0 +1,196 @@
+{
+ "python": "3.12.15 (main, Sep 30 2026, 22:04:19) [Clang 21.0.0 (clang-2100.3.34.2)]",
+ "platform": "darwin",
+ "unique_files": 2000,
+ "results": [
+  {
+   "variant": "none",
+   "n": 1000,
+   "best_s": 0.010033291764557362,
+   "recorded": 0,
+   "config": "plain",
+   "per_open_us": 10.033291764557362,
+   "overhead_per_open_us": 0.0
+  },
+  {
+   "variant": "write_only",
+   "n": 1000,
+   "best_s": 0.010178416967391968,
+   "recorded": 0,
+   "config": "plain",
+   "per_open_us": 10.178416967391968,
+   "overhead_per_open_us": 0.14512520283460617
+  },
+  {
+   "variant": "read_list",
+   "n": 1000,
+   "best_s": 0.010061834007501602,
+   "recorded": 1000,
+   "config": "plain",
+   "per_open_us": 10.061834007501602,
+   "overhead_per_open_us": 0.02854224294424057
+  },
+  {
+   "variant": "read_resolve",
+   "n": 1000,
+   "best_s": 0.022007749415934086,
+   "recorded": 1000,
+   "config": "plain",
+   "per_open_us": 22.007749415934086,
+   "overhead_per_open_us": 11.974457651376724
+  },
+  {
+   "variant": "read_stat",
+   "n": 1000,
+   "best_s": 0.022819957695901394,
+   "recorded": 1000,
+   "config": "plain",
+   "per_open_us": 22.819957695901394,
+   "overhead_per_open_us": 12.786665931344032
+  },
+  {
+   "variant": "read_fast",
+   "n": 1000,
+   "best_s": 0.022956707514822483,
+   "recorded": 1000,
+   "config": "plain",
+   "per_open_us": 22.956707514822483,
+   "overhead_per_open_us": 12.923415750265121
+  },
+  {
+   "variant": "none",
+   "n": 10000,
+   "best_s": 0.10714791622012854,
+   "recorded": 0,
+   "config": "plain",
+   "per_open_us": 10.714791622012854,
+   "overhead_per_open_us": 0.0
+  },
+  {
+   "variant": "write_only",
+   "n": 10000,
+   "best_s": 0.11012891680002213,
+   "recorded": 0,
+   "config": "plain",
+   "per_open_us": 11.012891680002213,
+   "overhead_per_open_us": 0.2981000579893589
+  },
+  {
+   "variant": "read_list",
+   "n": 10000,
+   "best_s": 0.11420291662216187,
+   "recorded": 10000,
+   "config": "plain",
+   "per_open_us": 11.420291662216187,
+   "overhead_per_open_us": 0.7055000402033329
+  },
+  {
+   "variant": "read_resolve",
+   "n": 10000,
+   "best_s": 0.22040566708892584,
+   "recorded": 2000,
+   "config": "plain",
+   "per_open_us": 22.040566708892584,
+   "overhead_per_open_us": 11.32577508687973
+  },
+  {
+   "variant": "read_stat",
+   "n": 10000,
+   "best_s": 0.22072324994951487,
+   "recorded": 2000,
+   "config": "plain",
+   "per_open_us": 22.072324994951487,
+   "overhead_per_open_us": 11.357533372938633
+  },
+  {
+   "variant": "read_fast",
+   "n": 10000,
+   "best_s": 0.13445379119366407,
+   "recorded": 2000,
+   "config": "plain",
+   "per_open_us": 13.445379119366407,
+   "overhead_per_open_us": 2.7305874973535538
+  },
+  {
+   "variant": "none",
+   "n": 50000,
+   "best_s": 0.5245342496782541,
+   "recorded": 0,
+   "config": "plain",
+   "per_open_us": 10.490684993565083,
+   "overhead_per_open_us": 0.0
+  },
+  {
+   "variant": "write_only",
+   "n": 50000,
+   "best_s": 0.5460318746045232,
+   "recorded": 0,
+   "config": "plain",
+   "per_open_us": 10.920637492090464,
+   "overhead_per_open_us": 0.4299524985253811
+  },
+  {
+   "variant": "read_list",
+   "n": 50000,
+   "best_s": 0.5416539590805769,
+   "recorded": 50000,
+   "config": "plain",
+   "per_open_us": 10.833079181611538,
+   "overhead_per_open_us": 0.3423941880464554
+  },
+  {
+   "variant": "read_resolve",
+   "n": 50000,
+   "best_s": 1.094527792185545,
+   "recorded": 2000,
+   "config": "plain",
+   "per_open_us": 21.8905558437109,
+   "overhead_per_open_us": 11.399870850145817
+  },
+  {
+   "variant": "read_stat",
+   "n": 50000,
+   "best_s": 1.0909937918186188,
+   "recorded": 2000,
+   "config": "plain",
+   "per_open_us": 21.819875836372375,
+   "overhead_per_open_us": 11.329190842807293
+  },
+  {
+   "variant": "read_fast",
+   "n": 50000,
+   "best_s": 0.5784540418535471,
+   "recorded": 2000,
+   "config": "plain",
+   "per_open_us": 11.569080837070942,
+   "overhead_per_open_us": 1.0783958435058594
+  },
+  {
+   "variant": "none",
+   "n": 1000,
+   "best_s": 0.011859582737088203,
+   "recorded": 0,
+   "config": "shim",
+   "per_open_us": 11.859582737088203,
+   "overhead_per_open_us": 1.8262909725308418
+  },
+  {
+   "variant": "none",
+   "n": 10000,
+   "best_s": 0.12396745942533016,
+   "recorded": 0,
+   "config": "shim",
+   "per_open_us": 12.396745942533016,
+   "overhead_per_open_us": 1.6819543205201626
+  },
+  {
+   "variant": "none",
+   "n": 50000,
+   "best_s": 0.6269789170473814,
+   "recorded": 0,
+   "config": "shim",
+   "per_open_us": 12.539578340947628,
+   "overhead_per_open_us": 2.0488933473825455
+  }
+ ]
+}
