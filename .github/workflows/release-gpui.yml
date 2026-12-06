@@ -89,10 +89,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+          # test_package_gpui.py compares the staged notices with the ones in
+          # its own revision, so they must sit beside the scripts.
           sparse-checkout: |
             .github/actions/wait-for-release
             scripts
             contracts/gpui-updates
+            apps/gpui/third-party
           path: _release_ci
 
       - name: Wait for GitHub release
