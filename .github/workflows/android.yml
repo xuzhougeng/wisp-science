@@ -7,7 +7,6 @@ on:
       - 'apps/ios/WispScience/DemoData/**'
       - 'apps/ios/WispScience/Assets.xcassets/AppIcon.appiconset/AppIcon.png'
       - 'contracts/**'
-      - 'ui/src/app_support/messages.rs'
       - '.github/workflows/android.yml'
   push:
     branches: [main]
@@ -16,7 +15,6 @@ on:
       - 'apps/ios/WispScience/DemoData/**'
       - 'apps/ios/WispScience/Assets.xcassets/AppIcon.appiconset/AppIcon.png'
       - 'contracts/**'
-      - 'ui/src/app_support/messages.rs'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 

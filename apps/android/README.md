@@ -183,7 +183,7 @@ app/     WorkspaceModel / WorkspaceScreen / MainActivity
 共享协议的源头仍是 `crates/wisp-dto` 和 `crates/wisp-sync/src/remote.rs`。Kotlin 仅实现客户端投影，
 通过仓库 `contracts/` 的既有 JSON 夹具验证，未新增服务端接口或 wire schema。
 Gradle 直接打包 `apps/ios/WispScience/DemoData`，无重复维护的演示副本。
-所有操作图标从 `ui/src/app_support/messages.rs` 的 `compose_icon()` 导出：
+所有操作图标从共享图标集 `contracts/icons/` 导出：
 
 ```bash
 python3 apps/android/scripts/export_icons.py

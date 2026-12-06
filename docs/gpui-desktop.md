@@ -2749,8 +2749,9 @@ Limits of this slice:
   what is saved, the whole conversation and not only the loaded part; a
   turn that is still running is in it only as far as it has been saved.
   Pictures are not embedded. The HTML option in **Share conversation** uses
-  the WebView's share stylesheet (copied into `apps/gpui/assets`, a test
-  keeping it equal while the WebView sources exist): your messages and the
+  the share stylesheet in `apps/gpui/assets/share-export.css`, its one
+  source, which the WebView's export includes too; a test checks that it
+  styles every part of the page: your messages and the
   answers, light or dark as the window is, with reasoning only when selected. Answers are rendered from Markdown with raw HTML shown as
   text and links that could run code dropped. Select the messages to include before exporting.
 - The notebook is a reading of the transcript, as in the WebView, not
@@ -2970,10 +2971,11 @@ Limits of this slice:
   leaves the folder alone. The workspace the app starts on cannot be removed,
   and a project with a running turn must be stopped first.
 
-Icons are the WebView's one shared set, copied one file per kind into
-`apps/gpui/assets/icons` and embedded in the binary. A test compares every file
-with `compose_icon` in `ui/src/app_support/messages.rs` while that source
-exists, so the two frontends cannot drift; add an icon there first. The palette
+Icons are Wisp's one shared set in `contracts/icons`, the kinds GPUI draws
+copied one file per kind into `apps/gpui/assets/icons` and embedded in the
+binary. A test compares every copy with its source byte for byte and fails if
+the set is missing, so GPUI, the mobile clients and the WebView cannot drift;
+add an icon to `contracts/icons` first. The palette
 in `apps/gpui/assets/wisp-theme.json` uses the WebView's colour tokens, and a
 test rejects keys the component library would silently ignore.
 

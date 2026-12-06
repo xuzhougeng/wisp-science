@@ -205,152 +205,57 @@ pub(crate) fn attention_reason_key(awaiting_approval: bool) -> &'static str {
 
 /// Shared Lucide-style UI icons. Interactive controls must use these SVGs,
 /// never font glyphs whose shape varies by platform and fallback font.
-pub(crate) fn compose_icon(kind: &str) -> impl IntoView {
-    let body = match kind {
-        "calendar" => view! { <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2M14 15h2"/> }.into_view(),
-        "compass" => view! { <circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/> }.into_view(),
-        "external-link" => view! { <path d="M15 3h6v6M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/> }.into_view(),
-        "table" => view! { <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/> }.into_view(),
-        "research-trail" => view! { <path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-7"/><circle cx="7" cy="14" r="1"/><circle cx="11" cy="10" r="1"/><circle cx="15" cy="13" r="1"/> }.into_view(),
-        "lightbulb" => view! { <path d="M9 18h6M9 21h6"/><path d="M9 15a6 6 0 1 1 6 0v3H9z"/> }.into_view(),
-        "note-plus" => view! { <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 11v6M9 14h6"/> }.into_view(),
-        "refresh" => view! { <path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 6a8 8 0 0 1 13 2M18 18a8 8 0 0 1-13-2"/> }.into_view(),
-        "attach" => view! { <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/> }.into_view(),
-        "folder" => view! { <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/> }.into_view(),
-        "plan" => view! { <path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6l1 1 2-2"/><path d="M3 12l1 1 2-2"/><path d="M3 18l1 1 2-2"/> }.into_view(),
-        // Lucide message-square-plus: a new discussion in the same conversation.
-        "message-plus" => view! { <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6M9 10h6"/> }.into_view(),
-        "chat" => view! { <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 10h8"/><path d="M8 14h5"/> }.into_view(),
-        "swarm" => view! { <circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10.5 8-4 7m7-7 4 7M8 18h8"/> }.into_view(),
-        "branch" => view! { <path d="M6 3v6a4 4 0 0 0 4 4h8"/><path d="M18 7v12"/><path d="M14 15l4 4 4-4"/><circle cx="6" cy="3" r="2"/> }.into_view(),
-        "brain" => view! {
-            <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/>
-            <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>
-            <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>
-            <path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/>
-            <path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/>
-            <path d="M3.477 10.896a4 4 0 0 1 .585-.396"/>
-            <path d="M19.938 10.5a4 4 0 0 1 .585.396"/>
-            <path d="M6 18a4 4 0 0 1-1.967-.516"/>
-            <path d="M19.967 17.484A4 4 0 0 1 18 18"/>
-        }.into_view(),
-        "flask" => view! { <path d="M10 2v7.3"/><path d="M14 9.3V2"/><path d="M8.5 2h7"/><path d="m10 9.3-6.5 10.8a1 1 0 0 0 .9 1.5h15.2a1 1 0 0 0 .9-1.5L14 9.3"/><path d="M6.5 16h11"/> }.into_view(),
-        "dna" => view! { <path d="M4 3c5 0 11 18 16 18"/><path d="M20 3C15 3 9 21 4 21"/><path d="M7 6h10"/><path d="M5 10h14"/><path d="M5 14h14"/><path d="M7 18h10"/> }.into_view(),
-        "arrow-left" => view! { <path d="M19 12H5"/><path d="m12 19-7-7 7-7"/> }.into_view(),
-        "folder-move" => view! { <path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10"/><path d="m9 16 3-3-3-3"/> }.into_view(),
-        "folder-plus" => view! { <path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/> }.into_view(),
-        "book" => view! { <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/> }.into_view(),
-        "gear" => view! { <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/> }.into_view(),
-        "bubble" => view! { <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/> }.into_view(),
-        "sparkles" => view! { <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/> }.into_view(),
-        "undo" => view! { <path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v1"/> }.into_view(),
-        "undo-compact" => view! { <path d="M3 9a9 9 0 1 0 3-6.7L3 6"/><path d="M3 3v3h3"/> }.into_view(),
-        "panel" => view! { <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/> }.into_view(),
-        "panel-left" => view! { <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/> }.into_view(),
-        "layers" => view! { <path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/> }.into_view(),
-        "dock" => view! { <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15h18"/> }.into_view(),
-        "resize" => view! { <path d="m8 20 12-12m-6 12 6-6"/> }.into_view(),
-        "chevron-down" => view! { <path d="m6 9 6 6 6-6"/> }.into_view(),
-        "chevron-up" => view! { <path d="m6 15 6-6 6 6"/> }.into_view(),
-        "chevron-left" => view! { <path d="m15 18-6-6 6-6"/> }.into_view(),
-        "chevron-right" => view! { <path d="m9 18 6-6-6-6"/> }.into_view(),
-        "grip-vertical" => view! { <circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/> }.into_view(),
-        "expand" => view! { <path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="M9 21H3v-6"/><path d="m3 21 7-7"/> }.into_view(),
-        "download" => view! { <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/> }.into_view(),
-        "upload" => view! { <path d="M12 21V9"/><path d="m7 14 5-5 5 5"/><path d="M5 3h14"/> }.into_view(),
-        "share" => view! { <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98"/><path d="m15.41 6.51-6.83 3.98"/> }.into_view(),
-        "sync" => view! { <path d="M20 7h-9"/><path d="m16 3 4 4-4 4"/><path d="M4 17h9"/><path d="m8 21-4-4 4-4"/> }.into_view(),
-        "loader" => view! { <circle cx="12" cy="12" r="9" opacity="0.16"/><path d="M21 12a9 9 0 0 0-9-9"/><path d="M21 12a9 9 0 0 0-5.2-8.2" opacity="0.4"/> }.into_view(),
-        "circle-alert" => view! { <circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/> }.into_view(),
-        "circle-help" => view! { <circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/> }.into_view(),
-        "info" => view! { <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/> }.into_view(),
-        "pin" => view! { <path d="M12 17v5"/><path d="M5 17h14"/><path d="m6 3 1 7-3 4h16l-3-4 1-7Z"/> }.into_view(),
-        "link" => view! { <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/> }.into_view(),
-        "bell" => view! { <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/> }.into_view(),
-        "inbox" => view! { <path d="m22 12-3.45-6.9A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.1L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2Z"/><path d="M2 12h6l2 3h4l2-3h6"/> }.into_view(),
-        "close" => view! { <path d="M17 7 7 17"/><path d="m7 7 10 10"/> }.into_view(),
-        "more" => view! { <circle cx="5" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.25" fill="currentColor" stroke="none"/> }.into_view(),
-        // Sidebar "More": an outlined circle keeps the stroke weight of the nav icons beside it.
-        "circle-ellipsis" => view! { <circle cx="12" cy="12" r="9"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="1" fill="currentColor" stroke="none"/> }.into_view(),
-        "arrow-right" => view! { <path d="M5 12h14m-6-6 6 6-6 6"/> }.into_view(),
-        "arrow-up" => view! { <path d="m5 12 7-7 7 7"/><path d="M12 19V5"/> }.into_view(),
-        "minus" => view! { <path d="M5 12h14"/> }.into_view(),
-        "type-increase" => view! { <path d="m2 18 5-13h2l5 13M4 13h8m4-3h6m-3-3v6"/> }.into_view(),
-        "type-decrease" => view! { <path d="m2 18 5-13h2l5 13M4 13h8m4-3h6"/> }.into_view(),
-        "code-increase" => view! { <path d="m6 5-4 5 4 5m4-10 4 5-4 5m5 2h7m-3.5-3.5v7"/> }.into_view(),
-        "code-decrease" => view! { <path d="m6 5-4 5 4 5m4-10 4 5-4 5m5 2h7"/> }.into_view(),
-        "stop" => view! { <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/> }.into_view(),
-        "database" => view! { <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/> }.into_view(),
-        "trash" => view! { <path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/> }.into_view(),
-        "plus" => view! { <path d="M12 5v14"/><path d="M5 12h14"/> }.into_view(),
-        "crop" => view! { <path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M2 6h14a2 2 0 0 1 2 2v14"/> }.into_view(),
-        "split" => view! { <rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/> }.into_view(),
-        "runtime-panel" => view! { <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M14 3v18"/><path d="M3 15h11"/><circle cx="17.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="17.5" cy="11" r="1" fill="currentColor" stroke="none"/> }.into_view(),
-        "play" => view! { <path d="M6 4.5v15l13-7.5Z"/> }.into_view(),
-        "file-play" => view! { <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M10 12.5v5l4.5-2.5Z"/> }.into_view(),
-        "bolt" => view! { <path d="M13 2 3 14h8l-1 8 10-12h-8l1-8z"/> }.into_view(),
-        "up" => view! { <path d="m18 15-6-6-6 6"/> }.into_view(),
-        "copy" => view! { <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/> }.into_view(),
-        "clipboard" => view! { <rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/> }.into_view(),
-        "star" => view! { <path d="m12 2.7 2.85 5.77 6.37.93-4.61 4.49 1.09 6.34L12 17.23l-5.7 3 1.09-6.34L2.78 9.4l6.37-.93Z"/> }.into_view(),
-        "highlighter" => view! { <path d="m14 4 6 6-9 9-6-6Z"/><path d="m5 13-2 5 1 1 5-2"/><path d="M14 21h7"/> }.into_view(),
-        "star-filled" => view! { <path d="m12 2.7 2.85 5.77 6.37.93-4.61 4.49 1.09 6.34L12 17.23l-5.7 3 1.09-6.34L2.78 9.4l6.37-.93Z" fill="currentColor"/> }.into_view(),
-        "edit" => view! { <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/> }.into_view(),
-        "square-pen" => view! { <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M16 3a2.1 2.1 0 0 1 3 3l-9 9-4 1 1-4Z"/> }.into_view(),
-        "code" => view! { <path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/> }.into_view(),
-        "sigma" => view! { <path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/> }.into_view(),
-        "doc" => view! { <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/> }.into_view(),
-        "image" => view! { <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/> }.into_view(),
-        "video" => view! { <path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/> }.into_view(),
-        "review" => view! { <circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/> }.into_view(),
-        "memory" => view! { <path d="M12 2a7 7 0 0 0-7 7v2a4 4 0 0 0-2 3.46V18a2 2 0 0 0 2 2h3"/><path d="M12 2a7 7 0 0 1 7 7v2a4 4 0 0 1 2 3.46V18a2 2 0 0 1-2 2h-3"/><path d="M9 9h6"/><path d="M9 13h6"/><path d="M12 17v5"/> }.into_view(),
-        "gauge" => view! { <path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/> }.into_view(),
-        "controls" => view! { <path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/> }.into_view(),
-        "adjustments" => view! { <path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/> }.into_view(),
-        "check" => view! { <path d="m20 6-11 11-5-5"/> }.into_view(),
-        "activity-orbit" => view! { <circle cx="12" cy="12" r="9" opacity="0.18"/><path d="M12 3a9 9 0 0 1 9 9"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/> }.into_view(),
-        "circle" => view! { <circle cx="12" cy="12" r="9"/> }.into_view(),
-        "circle-check" => view! { <circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/> }.into_view(),
-        "circle-minus" => view! { <circle cx="12" cy="12" r="9"/><path d="M8 12h8"/> }.into_view(),
-        "context-compact" => view! { <path d="M6 5h12"/><path d="M4 12h16"/><path d="M6 19h12"/> }.into_view(),
-        "lock" => view! { <rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/> }.into_view(),
-        "archive" => view! { <rect x="3" y="3" width="18" height="4" rx="1"/><path d="M5 7v13h14V7M10 11h4"/> }.into_view(),
-        "archive-import" => view! { <path d="M12 3v10m-4-4 4 4 4-4"/><path d="M5 8H3v4h2v9h14v-9h2V8h-2M5 12h3m8 0h3M10 17h4"/> }.into_view(),
-        "archive-export" => view! { <path d="M12 13V3m-4 4 4-4 4 4"/><path d="M5 8H3v4h2v9h14v-9h2V8h-2M5 12h3m8 0h3M10 17h4"/> }.into_view(),
-        "conversation-import" => view! { <path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5M3 12h13m-4-4 4 4-4 4"/> }.into_view(),
-        "conversation-move" => view! { <path d="M4 3h9a2 2 0 0 1 2 2v4M4 3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1M8 13h14m-4-4 4 4-4 4"/> }.into_view(),
-        "hand" => view! { <path d="M8 13V5a2 2 0 0 1 4 0v7"/><path d="M12 6a2 2 0 0 1 4 0v6"/><path d="M16 8a2 2 0 0 1 4 0v7a7 7 0 0 1-7 7h-1c-2 0-3.5-1-4.5-2.5L3 13a2 2 0 0 1 3-2l2 2"/> }.into_view(),
-        "ban" => view! { <circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/> }.into_view(),
-        "skill" => view! { <path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/> }.into_view(),
-        "computer" => view! { <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/> }.into_view(),
-        "server" => view! { <rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><circle cx="7" cy="7.5" r="0.5" fill="currentColor"/><circle cx="7" cy="16.5" r="0.5" fill="currentColor"/> }.into_view(),
-        "monitor" => view! { <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/> }.into_view(),
-        "sun" => view! { <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/> }.into_view(),
-        "moon" => view! { <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/> }.into_view(),
-        "user" => view! { <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/> }.into_view(),
-        "wrench" => view! { <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/> }.into_view(),
-        "clock" => view! { <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/> }.into_view(),
-        "pause" => view! { <rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/> }.into_view(),
-        "history" => view! { <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/> }.into_view(),
-        "sort" => view! { <path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/> }.into_view(),
-        "search" => view! { <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/> }.into_view(),
-        "bot" => view! { <path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/> }.into_view(),
-        "eye" => view! { <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/> }.into_view(),
-        "eye-off" => view! { <path d="m3 3 18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 4.2A10.8 10.8 0 0 1 12 4c5 0 9 5 9 8a12.4 12.4 0 0 1-2 3.7"/><path d="M6.6 6.6C4.4 8 3 10.2 3 12c0 3 4 8 9 8a10.4 10.4 0 0 0 4.2-.9"/> }.into_view(),
-        "terminal" => view! { <path d="m4 17 6-5-6-5"/><path d="M12 19h8"/> }.into_view(),
-        "grid" => view! { <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/> }.into_view(),
-        "list" => view! { <path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/> }.into_view(),
-        "notebook" => view! { <rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 3v18"/><path d="M2 7h4M2 12h4M2 17h4M12 8h4M12 12h4"/> }.into_view(),
-        "camera" => view! { <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/> }.into_view(),
-        "square" => view! { <rect x="3" y="3" width="18" height="18" rx="2"/> }.into_view(),
-        "check-square" => view! { <path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/> }.into_view(),
-        "timeline" => view! { <path d="M22 12h-4l-3 9L9 3l-3 9H2"/> }.into_view(),
-        "compact" => view! { <path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/> }.into_view(),
-        "fork" => view! { <circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.5 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/> }.into_view(),
-        "save" => view! { <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/> }.into_view(),
-        "shield" => view! { <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/> }.into_view(),
-        _ => view! { <path d="M9 18l6-6-6-6"/> }.into_view(), // chevron
+macro_rules! shared_icons {
+    ($($name:literal)*) => {
+        /// Wisp's one shared icon set, one file per kind in `contracts/icons`.
+        const SHARED_ICONS: &[(&str, &str)] = &[$((
+            $name,
+            include_str!(concat!("../../../contracts/icons/", $name, ".svg")),
+        )),*];
     };
+}
+
+#[rustfmt::skip]
+shared_icons! {
+    "activity-orbit" "adjustments" "archive" "archive-export" "archive-import" "arrow-left"
+    "arrow-right" "arrow-up" "attach" "ban" "bell" "bolt" "book" "bot" "brain" "branch"
+    "bubble" "calendar" "camera" "chat" "check" "check-square" "chevron-down" "chevron-left"
+    "chevron-right" "chevron-up" "circle" "circle-alert" "circle-check" "circle-ellipsis"
+    "circle-help" "circle-minus" "clipboard" "clock" "close" "code" "code-decrease"
+    "code-increase" "compact" "compass" "computer" "context-compact" "controls"
+    "conversation-import" "conversation-move" "copy" "crop" "database" "dna" "doc" "dock"
+    "download" "edit" "expand" "external-link" "eye" "eye-off" "file-play" "flask" "folder"
+    "folder-move" "folder-plus" "fork" "gauge" "gear" "grid" "grip-vertical" "hand"
+    "highlighter" "history" "image" "inbox" "info" "layers" "lightbulb" "link" "list" "loader"
+    "lock" "memory" "message-plus" "minus" "monitor" "moon" "more" "note-plus" "notebook"
+    "panel" "panel-left" "pause" "pin" "plan" "play" "plus" "refresh" "research-trail" "resize"
+    "review" "runtime-panel" "save" "search" "server" "share" "shield" "sigma" "skill" "sort"
+    "sparkles" "split" "square" "square-pen" "star" "star-filled" "stop" "sun" "swarm" "sync"
+    "table" "terminal" "timeline" "trash" "type-decrease" "type-increase" "undo" "undo-compact"
+    "up" "upload" "user" "video" "wrench"
+}
+
+/// The drawing inside a shared icon file: what lies between its `<svg ...>`
+/// and `</svg>`.
+fn shared_icon_drawing(file: &'static str) -> &'static str {
+    let start = file.find('>').map_or(0, |at| at + 1);
+    let end = file.rfind("</svg>").unwrap_or(file.len());
+    file.get(start..end).unwrap_or_default()
+}
+
+/// One icon from the shared set in `contracts/icons`. A kind that is not in
+/// the set draws the right chevron.
+pub(crate) fn compose_icon(kind: &str) -> impl IntoView {
+    let file = SHARED_ICONS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .or_else(|| {
+            SHARED_ICONS
+                .iter()
+                .find(|(name, _)| *name == "chevron-right")
+        })
+        .map_or("", |(_, file)| *file);
+    let body = shared_icon_drawing(file);
     let size = if matches!(
         kind,
         "chevron" | "chevron-down" | "chevron-left" | "chevron-right" | "arrow-left"
@@ -361,7 +266,7 @@ pub(crate) fn compose_icon(kind: &str) -> impl IntoView {
     };
     view! {
         <svg width=size height=size data-icon=kind.to_string() aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{body}</svg>
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" inner_html=body></svg>
     }
 }
 
@@ -1131,6 +1036,52 @@ pub(crate) const INLINE_GENERATED_MAX: usize = 4;
 /// Whether a reply's generated outputs open expanded by default.
 pub(crate) fn generated_inline(count: usize) -> bool {
     (1..=INLINE_GENERATED_MAX).contains(&count)
+}
+
+#[cfg(test)]
+mod shared_icon_tests {
+    use super::{shared_icon_drawing, SHARED_ICONS};
+    use std::path::Path;
+
+    /// Every file in `contracts/icons` is served, and each is one 24×24
+    /// stroke drawing in the colour of the text beside it.
+    #[test]
+    fn every_shared_icon_file_is_served() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../contracts/icons");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .expect("the shared icon set is in contracts/icons")
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter_map(|name| name.strip_suffix(".svg").map(str::to_owned))
+            .collect();
+        files.sort();
+        let mut served: Vec<String> = SHARED_ICONS
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+        served.sort();
+        assert_eq!(files, served);
+        for (name, file) in SHARED_ICONS {
+            assert!(file.starts_with("<svg "), "{name}");
+            assert!(file.contains("viewBox=\"0 0 24 24\""), "{name}");
+            assert!(
+                file.contains("stroke=\"currentColor\" stroke-width=\"1.5\""),
+                "{name}"
+            );
+            let drawing = shared_icon_drawing(file);
+            assert!(!drawing.is_empty() && !drawing.contains("<svg"), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_drawing_is_what_lies_inside_the_svg_element() {
+        assert_eq!(
+            shared_icon_drawing("<svg viewBox=\"0 0 24 24\"><path d=\"M1 1\"/></svg>\n"),
+            "<path d=\"M1 1\"/>"
+        );
+        assert!(SHARED_ICONS
+            .iter()
+            .any(|(name, _)| *name == "chevron-right"));
+    }
 }
 
 #[cfg(test)]

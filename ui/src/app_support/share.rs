@@ -335,9 +335,10 @@ fn escape_html(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Fallback conversation stylesheet. Keep message/markdown declarations in
-/// lockstep with `chat.css` / `base.css`; live export overlays harvested rules.
-const SHARE_EXPORT_CSS: &str = include_str!("../styles/share-export.css");
+/// Fallback conversation stylesheet, shared with the GPUI desktop, whose copy
+/// is its one source. Keep message/markdown declarations in lockstep with
+/// `chat.css` / `base.css`; live export overlays harvested rules.
+const SHARE_EXPORT_CSS: &str = include_str!("../../../apps/gpui/assets/share-export.css");
 
 /// Layout invariants that must win over the live stylesheet appended to an
 /// export. The live rules provide the exact chat appearance, but they come
@@ -1139,7 +1140,7 @@ mod share_tests {
     #[test]
     fn share_export_css_tracks_chat_message_rules() {
         let chat = include_str!("../styles/chat.css");
-        let share = include_str!("../styles/share-export.css");
+        let share = SHARE_EXPORT_CSS;
         for needle in [
             "background: var(--bg-panel); border: 0; padding: 10px 15px;",
             "border-radius: 18px 18px 6px 18px; box-shadow: inset 0 0 0 1px var(--border);",
