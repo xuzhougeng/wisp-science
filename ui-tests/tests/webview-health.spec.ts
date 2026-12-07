@@ -158,8 +158,15 @@ test("heartbeat diagnoses script failures and input blockers without exporting c
   await expect.poll(async () => (await lastArgs(page, "ui_heartbeat"))?.snapshot, { timeout: 10_000 })
     .toMatchObject({ scriptErrors: 1, dragOverlays: 1, firstFault: "", firstInvalidArgs: "" });
   const snapshot = (await lastArgs(page, "ui_heartbeat")).snapshot;
+  // `hotspots` are the attributed performance lines: a code-defined label
+  // (never an error message) and integers the backend reads as u32.
   expect(Object.entries(snapshot).every(([key, value]) =>
-    key === "firstFault" || key === "firstInvalidArgs" ? typeof value === "string" : typeof value === "number")).toBe(true);
+    key === "hotspots" ? Array.isArray(value)
+      : key === "firstFault" || key === "firstInvalidArgs" ? typeof value === "string" : typeof value === "number")).toBe(true);
+  for (const hotspot of snapshot.hotspots) {
+    expect(Object.entries(hotspot).every(([key, value]) =>
+      key === "kind" || key === "label" ? typeof value === "string" : Number.isInteger(value))).toBe(true);
+  }
   expect(JSON.stringify(snapshot)).not.toContain("private prompt");
   // Only a wasm trap (or a Rust panic, through the panic hook) is quoted: the
   // first one wins and only its first line, so a stack or a later trap cannot

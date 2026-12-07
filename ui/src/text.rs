@@ -503,6 +503,7 @@ pub(crate) fn md_to_html(src: &str) -> String {
 
 fn md_to_html_uncached(src: &str) -> String {
     use pulldown_cmark::{html, Options, Parser};
+    let _perf = crate::bindings::perf_scope("markdown.render");
     let src = preprocess_markdown(src);
     let src = fence_identifier_line_runs(src.as_ref());
     let mut opts = Options::empty();

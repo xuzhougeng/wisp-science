@@ -71,10 +71,28 @@ pub enum WorkspacePathKind {
     Unavailable,
 }
 
+/// One attributed line of the renderer's performance table (`ui/src/perf.js`):
+/// how often the work named by `label` ran and how much of it was over the
+/// budget of its `kind` (`block`, `ipc`, `input` or `stall`). `label` is a
+/// code-defined name: a scope, command or event name, or an element's tag with
+/// its first class or fixed id. Never message text, a path or a record id.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiPerfHotspot {
+    pub kind: String,
+    pub label: String,
+    pub count: u32,
+    pub slow: u32,
+    pub total_ms: u32,
+    pub slow_ms: u32,
+    pub max_ms: u32,
+}
+
 /// Bounded renderer diagnostics: counters plus the first fault line. Never
 /// includes user or plugin content; `first_fault` quotes a Rust panic location
-/// or a WebAssembly trap, not a script error message, and `first_invalid_args`
-/// only names a command and argument.
+/// or a WebAssembly trap, not a script error message, `first_invalid_args`
+/// only names a command and argument, and `hotspots` only carry code-defined
+/// labels.
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiHealthSnapshot {
@@ -87,6 +105,11 @@ pub struct UiHealthSnapshot {
     pub transcript_retries: u32,
     pub transcript_items: u32,
     pub transcript_rows: u32,
+    /// Frames sampled while the window was in use, and those of 50 ms or more.
+    pub sampled_frames: u32,
+    pub slow_frames: u32,
+    /// The work that spent the most time over budget since the document loaded.
+    pub hotspots: Vec<UiPerfHotspot>,
     pub script_errors: u32,
     pub unhandled_rejections: u32,
     pub active_apps: u32,

@@ -22,6 +22,7 @@ mod memos;
 mod network_settings;
 mod notebook;
 mod overlays;
+mod perf_view;
 mod pet;
 mod project_chat_search;
 mod project_landing;
@@ -14771,6 +14772,7 @@ fn App() -> impl IntoView {
                             // Rows carry message indices, never cloned messages;
                             // `children` clones lazily, so a flush only pays for
                             // rows whose fingerprint key actually changed.
+                            let _perf = crate::bindings::perf_scope("transcript.project");
                             conversation_outline.with(|outline| {
                             thread_source().with(|list| {
                             // Queued user turns live after the active turn and
@@ -14981,6 +14983,7 @@ fn App() -> impl IntoView {
                             (session_id.clone(), *start, *streaming, *fp, model_view_active())
                         }
                         children=move |(session_id, start, _, _, row)| {
+                            let _perf = crate::bindings::perf_scope("transcript.render_row");
                             // Model indices refer to the epoch, not the full
                             // transcript. Keep direct borrows on the normal
                             // streaming path to avoid cloning a long history.
