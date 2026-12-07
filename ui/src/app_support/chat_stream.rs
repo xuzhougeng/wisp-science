@@ -1727,6 +1727,7 @@ pub(crate) fn flush_delta_buf(
     if drained.is_empty() {
         return;
     }
+    let _perf = crate::bindings::perf_scope("stream.flush_deltas");
     let profiles = models.get_untracked();
     let bindings = session_models.get_untracked();
     let magpie = magpie.get_untracked();

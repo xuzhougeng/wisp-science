@@ -4,6 +4,7 @@ import { renderDocx as renderOfficeDocx, renderXlsx as renderOfficeXlsx, renderP
 export { render_share_png, render_share_png_pages, snapshot_share_theme } from "./share-renderer.js";
 import { injectMcpAppCsp, injectMotifWispBridge } from "/mcp_app_protocol.js";
 import { isolatedApps, mountIsolatedApp, suspendIsolatedApp, closeIsolatedApp, isolatedAction, useIsolatedHost } from "/mcp_app_isolated.js";
+import { perfEntries, perfFrames, perf_event_handler, perf_ipc, start_perf } from "./perf.js";
 
 function tauriCore() {
   return window.__TAURI__?.core;
@@ -69,12 +70,17 @@ export function finish_transcript_switch(token, retries, items) {
   }));
 }
 
-/** Only numeric performance fields may enter the feedback prompt. */
+/** How many attributed entries leave the window with a heartbeat or feedback. */
+const HOTSPOTS = 8;
+
+/** Only numeric performance fields and the code-defined labels of the slowest
+ * attributed work (perf.js) may enter the feedback prompt. */
 export function ui_performance_summary() {
   const { longTasks, longestTaskMs, recentLongestTaskMs, transcriptSwitchMs,
     transcriptRebuilds, transcriptRetries, transcriptItems, transcriptRows } = uiHealth;
   return JSON.stringify({ longTasks, longestTaskMs, recentLongestTaskMs, transcriptSwitchMs,
-    transcriptRebuilds, transcriptRetries, transcriptItems, transcriptRows });
+    transcriptRebuilds, transcriptRetries, transcriptItems, transcriptRows,
+    ...perfFrames(), hotspots: perfEntries(HOTSPOTS, true) });
 }
 
 export function report_ui_health() { void reportUiHealth(); }
@@ -85,6 +91,7 @@ export function report_ui_health() { void reportUiHealth(); }
 export function start_ui_health() {
   if (uiHealthStarted) return;
   uiHealthStarted = true;
+  start_perf();
   window.addEventListener("error", (event) => { uiHealth.scriptErrors = boundedHealthCount(uiHealth.scriptErrors + 1); recordTrap(event.error); });
   window.addEventListener("unhandledrejection", (event) => { uiHealth.unhandledRejections = boundedHealthCount(uiHealth.unhandledRejections + 1); recordTrap(event.reason); });
   if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
@@ -113,7 +120,8 @@ export function start_ui_health() {
     }
     const snapshot = { ...uiHealth, activeApps, parkedApps,
       mediaBlobUrls, mediaBlobBytes, mediaOwners: mediaOwners.size,
-      dragOverlays: document.querySelectorAll(".drag-overlay").length };
+      dragOverlays: document.querySelectorAll(".drag-overlay").length,
+      ...perfFrames(), hotspots: perfEntries(HOTSPOTS, true) };
     uiHealth.recentLongestTaskMs = 0;
     // Counters are cumulative and bounded: a once-per-minute backend log cannot
     // miss a brief error or message burst between its sampled heartbeats.
@@ -231,11 +239,15 @@ const pendingEnqueues = new Map();
 
 // Every wasm invoke (`invoke`, `invoke_checked`, `invoke_timeout`) routes here.
 export async function invoke_strict(cmd, args) {
+  const started = performance.now();
   try {
     return await invokeTauri(cmd, args);
   } catch (error) {
     recordInvalidArgs(error);
     throw error;
+  } finally {
+    // The heartbeat is the measurement's own traffic.
+    if (cmd !== "ui_heartbeat") perf_ipc(cmd, started);
   }
 }
 
@@ -547,7 +559,7 @@ export async function listen(event, cb) {
     console.error(new Error(`Tauri event bridge is not available while listening for ${event}.`));
     return () => {};
   }
-  return bus.listen(event, (e) => cb(e.payload));
+  return bus.listen(event, perf_event_handler(event, cb));
 }
 
 // Register navigation events against this exact native window. The top-level
@@ -560,7 +572,7 @@ export async function listen_current_window(event, cb) {
     console.error(new Error(`Tauri window event bridge is not available while listening for ${event}.`));
     return () => {};
   }
-  return current.listen(event, (e) => cb(e.payload));
+  return current.listen(event, perf_event_handler(event, cb));
 }
 
 function normalizeNativeDropPayload(event) {

@@ -59,6 +59,7 @@ pub(crate) fn replace_visible_transcript(
     if target_id.is_some() && current_id.as_deref() == target_id {
         return;
     }
+    let _perf = crate::bindings::perf_scope("transcript.replace");
     let next = transcripts
         .try_update(|cache| {
             target_id

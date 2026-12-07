@@ -25,6 +25,38 @@ extern "C" {
     pub(crate) fn sync_pet(element_id: &str, config_json: &str);
 }
 
+#[wasm_bindgen(module = "/src/perf.js")]
+extern "C" {
+    fn perf_now() -> f64;
+    fn perf_block(label: &str, started: f64);
+    /// JSON of the attributed performance table: frame counters and the top
+    /// `limit` entries (see `crate::perf_view::PerfReport`).
+    pub(crate) fn perf_report(limit: u32) -> String;
+    pub(crate) fn perf_reset();
+}
+
+/// Times synchronous main-thread work from `perf_scope` until it is dropped.
+#[must_use = "bind it to a named `_perf` variable; the scope ends when it is dropped"]
+pub(crate) struct PerfScope(Option<(&'static str, f64)>);
+
+/// Record how long the rest of the enclosing block keeps the main thread, under
+/// a code-defined `label` (`area.action`, never text that came from content).
+/// The time shows up in Settings → General → Performance diagnostics, and a
+/// slow frame that contains it is attributed to it. Bind the result
+/// (`let _perf = perf_scope(..)`); a bare `let _ =` drops it at once. Does
+/// nothing in native unit tests, which have no JS side.
+pub(crate) fn perf_scope(label: &'static str) -> PerfScope {
+    PerfScope(cfg!(target_arch = "wasm32").then(|| (label, perf_now())))
+}
+
+impl Drop for PerfScope {
+    fn drop(&mut self) {
+        if let Some((label, started)) = self.0 {
+            perf_block(label, started);
+        }
+    }
+}
+
 #[wasm_bindgen(module = "/src/api.js")]
 extern "C" {
     pub(crate) async fn invoke(cmd: &str, args: JsValue) -> JsValue;
