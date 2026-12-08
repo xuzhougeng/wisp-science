@@ -342,6 +342,19 @@ body { position: fixed; inset: 0; display: flex; flex-direction: column; overflo
   to { opacity: 1; }
 }
 
+/* A project switch holds the outgoing frame while the next project is built
+   (screen_hold.js) and then shows it complete. The browser's default for that
+   swap is a cross-fade, which is an entrance: switch it off, and drop the old
+   frame at once rather than blending it with the new one. */
+::view-transition-group(root),
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+}
+::view-transition-old(root) {
+  display: none;
+}
+
 @keyframes motion-surface-in {
   from {
     opacity: 0;

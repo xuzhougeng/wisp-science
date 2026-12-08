@@ -268,6 +268,37 @@ longer on the first open after an upgrade.
 - While the new lists are on their way the sidebar draws nothing. "No saved
   sessions yet" appears only once the project's own list has come back empty.
 
+**One swap.** Emptying the sidebar removed the wrong rows but not the
+impression of a workspace being rebuilt. In the click the old conversation was
+replaced by the welcome screen, the project name by "Opening project…" and
+the sidebar by nothing; then the name arrived, then the lists, then the
+conversation. Each was drawn as it came: four or five different screens in a
+tenth or two of a second.
+
+A project open now keeps the frame that is on screen (the outgoing project, or
+the project page) and tears down and rebuilds underneath it. The frame is
+released when the open sequence has asked for everything and the sidebar lists
+and the conversation have been published, plus the file listing when the Files
+pane is showing. The next frame drawn is the finished project. The swap is not
+animated.
+
+- The menu closes in the click; that is the acknowledgement. The teardown
+  itself runs one frame later, when the frame has been captured.
+- The hold ends by itself after 300 ms. A slow open (the first after an
+  upgrade, a cold disk) then shows "Opening project…" and fills in as before
+  instead of leaving a still window. A failed open ends it at once.
+- Only frames are held. The page underneath is live, so replies, events and
+  timers are handled as usual and a newer switch replaces the one in progress.
+  Animation-frame callbacks do not run during a hold, so nothing that ends it
+  may wait for one.
+- It relies on `document.startViewTransition` (WebView2, and WKWebView from
+  Safari 18). A WebView without it draws the steps as they arrive, as before.
+- Each hold leaves a `wisp.screen_hold` entry in the page's performance
+  timeline, with its duration and how it ended (`settled`, `timeout`).
+
+The right-hand panes other than Files, and anything else that loads after the
+conversation, are not waited for and still fill in after the swap.
+
 A reply still streaming in the project being left is not affected. The turn
 keeps running, its conversation is not listed in the other project's sidebar,
 and on return it is drawn from what the window kept, including what arrived
@@ -275,7 +306,9 @@ while the other project was on screen, before the saved conversation is read
 again.
 
 The Playwright file `project-switch-sidebar.spec.ts` holds each reply back in
-turn to cover these cases.
+turn to cover the sidebar cases, and `project-switch-hold.spec.ts` reads the
+page at the moment a hold ends to check that the first frame drawn is the
+finished project.
 
 ## Diagnostics and regression checks
 

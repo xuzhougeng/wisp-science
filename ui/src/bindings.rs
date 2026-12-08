@@ -57,6 +57,43 @@ impl Drop for PerfScope {
     }
 }
 
+#[wasm_bindgen(module = "/src/screen_hold.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = hold_screen)]
+    fn hold_screen_js(apply: JsValue, max_ms: f64) -> js_sys::Function;
+}
+
+/// Longest a navigation may keep the outgoing frame on screen. Long enough
+/// for an ordinary project open and its conversation to arrive; past it the
+/// load draws its own progress rather than leaving the window looking stuck.
+const SCREEN_HOLD_MAX_MS: f64 = 300.0;
+
+/// A frame kept on screen by `hold_screen`.
+pub(crate) struct ScreenHold(js_sys::Function);
+
+impl ScreenHold {
+    /// The rebuilt page is complete: show it. Harmless if the hold already
+    /// ended by itself.
+    pub(crate) fn release(&self) {
+        let _ = self.0.call0(&JsValue::NULL);
+    }
+}
+
+/// Keep the current frame on screen while `apply` and the work it starts
+/// rebuild the page, then show the result in one step when the returned hold
+/// is released (see `screen_hold.js`). `apply` runs exactly once: one frame
+/// later where the WebView can hold a frame, otherwise before this returns.
+///
+/// Only the frames are held; the page underneath stays live. Animation-frame
+/// callbacks do not run during the hold, so whatever releases it must not
+/// depend on one.
+pub(crate) fn hold_screen(apply: impl FnOnce() + 'static) -> ScreenHold {
+    ScreenHold(hold_screen_js(
+        Closure::once_into_js(apply),
+        SCREEN_HOLD_MAX_MS,
+    ))
+}
+
 #[wasm_bindgen(module = "/src/api.js")]
 extern "C" {
     pub(crate) async fn invoke(cmd: &str, args: JsValue) -> JsValue;
