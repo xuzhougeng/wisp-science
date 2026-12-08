@@ -2345,6 +2345,15 @@ pub(super) async fn load_session(
     let runtime = state.sessions.lock().await.get(&id).cloned();
     let (page, page_outline) =
         read_session_transcript_page(&state.store, runtime.as_deref(), &id, before_seq).await?;
+    // Laps for the log line below: a slow open has to be told apart as store
+    // read, window bookkeeping, item assembly, context state or encoding.
+    let read_ms = started.elapsed().as_millis() as u64;
+    let mut lap = std::time::Instant::now();
+    let mut lap_ms = move || {
+        let elapsed = lap.elapsed().as_millis() as u64;
+        lap = std::time::Instant::now();
+        elapsed
+    };
     let presentations = if before_seq.is_none() {
         state
             .store
@@ -2424,10 +2433,12 @@ pub(super) async fn load_session(
                 .unwrap_or_default(),
         );
     }
+    let state_ms = lap_ms();
     let mut items = transcript_page_items(&page)?;
     if before_seq.is_none() {
         items.extend(ask_user_items(&state, &id).await);
     }
+    let items_ms = lap_ms();
     let (context_epochs, head_epoch) =
         load_context_epoch_page(&state.store, &id, &mut items).await?;
     let in_context_from_user_index =
@@ -2472,9 +2483,14 @@ pub(super) async fn load_session(
             Vec::new()
         },
     };
+    let context_ms = lap_ms();
+    // Encodes the response once to count its bytes; the IPC layer encodes it
+    // again after this returns, so `serialize_ms` is also what that costs.
     let response_bytes = serialized_payload_bytes(&response);
+    let serialize_ms = lap_ms();
     tracing::info!(target: "wisp", total_ms = started.elapsed().as_millis() as u64,
         items = response.items.len(), response_bytes, paginated = before_seq.is_some(),
+        read_ms, state_ms, items_ms, context_ms, serialize_ms,
         "session transcript loaded");
     Ok(response)
 }
@@ -2793,8 +2809,13 @@ async fn read_session_transcript_page(
         )
         .await
         .map_err(|error| error.to_string())?;
+    let timings = page.timings;
     tracing::info!(target: "wisp", sql_ms = sql_started.elapsed().as_millis() as u64,
-        messages = page.messages.len(), events = page.ui_events.len(), "session transcript queried");
+        messages = page.messages.len(), events = page.ui_events.len(),
+        turns_ms = timings.turns_ms, outline_messages_ms = timings.outline_messages_ms,
+        outline_events_ms = timings.outline_events_ms, messages_ms = timings.messages_ms,
+        events_ms = timings.events_ms, extras_ms = timings.extras_ms,
+        "session transcript queried");
     if before_seq.is_none() {
         if let Some(runtime) = runtime {
             // Deliver already-buffered live deltas before returning the snapshot

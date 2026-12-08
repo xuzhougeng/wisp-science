@@ -11909,6 +11909,31 @@ async fn a_transcript_page_budget_never_drops_the_newest_turn_or_changes_unbound
 }
 
 #[tokio::test]
+async fn a_transcript_page_reports_where_its_read_spent_time() {
+    let (tmp, store) = budgeted_transcript_fixture().await;
+    let started = std::time::Instant::now();
+    let page = store
+        .load_session_transcript_page("f", None, 20)
+        .await
+        .unwrap();
+    let wall_ms = started.elapsed().as_millis() as u64;
+    let timings = page.timings;
+    // The laps are disjoint stretches of this one read and each rounds down,
+    // so together they can never claim more time than the read took.
+    let parts = timings.turns_ms
+        + timings.outline_messages_ms
+        + timings.outline_events_ms
+        + timings.messages_ms
+        + timings.events_ms
+        + timings.extras_ms;
+    assert!(
+        parts <= wall_ms,
+        "{timings:?} adds up to more than {wall_ms} ms"
+    );
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
 async fn chat_search_text_follows_every_rewrite_of_its_message() {
     let tmp = std::env::temp_dir().join(format!(
         "wisp_store_search_text_{}.sqlite",

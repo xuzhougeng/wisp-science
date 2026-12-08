@@ -2807,6 +2807,7 @@ fn transcript_page_reconstructs_legacy_prefix_before_persisted_events() {
         },
     ];
     let page = wisp_store::SessionTranscriptPage {
+        timings: Default::default(),
         event_message_prefix_len: None,
         messages: vec![
             (1, wisp_llm::Message::user("legacy question")),
@@ -2835,6 +2836,7 @@ fn transcript_page_reconstructs_legacy_prefix_before_persisted_events() {
 #[test]
 fn persisted_ui_events_from_older_builds_keep_the_transcript() {
     let page = wisp_store::SessionTranscriptPage {
+        timings: Default::default(),
         event_message_prefix_len: None,
         messages: vec![(1, wisp_llm::Message::user("hello"))],
         branch_merges: vec![],
@@ -2873,6 +2875,7 @@ fn persisted_ui_events_from_older_builds_keep_the_transcript() {
 #[test]
 fn compacted_model_prefix_and_checkpoint_never_duplicate_visual_questions() {
     let page = wisp_store::SessionTranscriptPage {
+        timings: Default::default(),
         event_message_prefix_len: Some(0),
         messages: vec![(3, wisp_llm::Message::user("question 41"))],
         branch_merges: vec![],
@@ -2901,6 +2904,7 @@ fn compacted_model_prefix_and_checkpoint_never_duplicate_visual_questions() {
 #[test]
 fn branch_merge_projection_never_relabels_the_previous_answer() {
     let page = wisp_store::SessionTranscriptPage {
+        timings: Default::default(),
         event_message_prefix_len: None,
         messages: vec![
             (1, wisp_llm::Message::user("question")),
@@ -2934,6 +2938,7 @@ fn transcript_rows_bind_to_their_persisted_message_seq() {
     let mut assistant = wisp_llm::Message::assistant("answer");
     assistant.reasoning = Some("thinking".into());
     let page = wisp_store::SessionTranscriptPage {
+        timings: Default::default(),
         event_message_prefix_len: None,
         messages: vec![(4, wisp_llm::Message::user("question")), (6, assistant)],
         branch_merges: vec![],
@@ -2982,6 +2987,7 @@ fn transcript_rows_bind_to_their_persisted_message_seq() {
         },
     ];
     let page = wisp_store::SessionTranscriptPage {
+        timings: Default::default(),
         event_message_prefix_len: Some(0),
         messages: vec![
             (4, wisp_llm::Message::user("question")),
