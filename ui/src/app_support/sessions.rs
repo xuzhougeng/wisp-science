@@ -26,6 +26,54 @@ pub(crate) async fn invoke_latest_used_session() -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
+thread_local! {
+    // ponytail: one sidebar per window (one wasm instance), so one counter
+    // covers its conversations, groups and explorations.
+    static PROJECT_LISTS_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The sidebar's lists are read from whichever project the window has open
+/// when the command runs, and a reply does not say which project that was. A
+/// reply requested before a project switch would therefore draw the previous
+/// project's rows inside the new one. Returns a check that is true only while
+/// no switch has invalidated this request.
+fn project_lists_request() -> impl Fn() -> bool {
+    let epoch = PROJECT_LISTS_EPOCH.with(Cell::get);
+    move || PROJECT_LISTS_EPOCH.with(|current| current.get() == epoch)
+}
+
+/// Drop every sidebar-list reply still in flight. Called when a project
+/// switch starts and again once the backend has opened the target, so a
+/// refresh issued in between, which may still have read the previous
+/// project, is discarded too.
+pub(crate) fn invalidate_project_lists() {
+    PROJECT_LISTS_EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+}
+
+/// The sidebar lists that belong to one project.
+#[derive(Clone, Copy)]
+pub(crate) struct ProjectLists {
+    pub(crate) sessions: RwSignal<Vec<SessionInfo>>,
+    pub(crate) folders: RwSignal<Vec<FolderInfo>>,
+    pub(crate) explorations: RwSignal<Vec<ExplorationSummary>>,
+    pub(crate) next_cursor: RwSignal<Option<SessionCursor>>,
+    /// True from the moment the lists are emptied for a project switch until
+    /// the new project's first page arrives. An empty list means "nothing
+    /// here yet" only once this is false.
+    pub(crate) pending: RwSignal<bool>,
+}
+
+/// Empty the sidebar for the project being left and drop any reply still in
+/// flight, so the next project never shows the previous one's rows.
+pub(crate) fn clear_project_lists(lists: ProjectLists) {
+    invalidate_project_lists();
+    lists.pending.set(true);
+    lists.sessions.set(Vec::new());
+    lists.folders.set(Vec::new());
+    lists.explorations.set(Vec::new());
+    lists.next_cursor.set(None);
+}
+
 pub(crate) fn refresh_sessions(
     sessions: RwSignal<Vec<SessionInfo>>,
     pending: RwSignal<HashMap<String, usize>>,
@@ -33,11 +81,16 @@ pub(crate) fn refresh_sessions(
     next_cursor: RwSignal<Option<SessionCursor>>,
     active_session: RwSignal<Option<String>>,
     exploration_frames: RwSignal<HashSet<String>>,
+    lists_pending: RwSignal<bool>,
 ) {
+    let is_current = project_lists_request();
     next_cursor.set(None);
     spawn_local(async move {
         let args = to_value(&serde_json::json!({ "cursor": null })).unwrap();
         let v = invoke("list_sessions_page", args).await;
+        if !is_current() {
+            return;
+        }
         if let Ok(mut page) = serde_wasm_bindgen::from_value::<SessionPage>(v) {
             let set = pending.with_untracked(|m| rebuilt_running_set(&page.running_ids, m));
             running.set(set);
@@ -73,6 +126,10 @@ pub(crate) fn refresh_sessions(
             sessions.set(page.items);
             next_cursor.set(page.next_cursor);
         }
+        // Answered for the project on screen, so an empty list is now real.
+        if lists_pending.get_untracked() {
+            lists_pending.set(false);
+        }
     });
 }
 
@@ -86,10 +143,15 @@ pub(crate) fn load_older_sessions(
     let Some(cursor) = next_cursor.get_untracked() else {
         return;
     };
+    let is_current = project_lists_request();
     loading.set(true);
     spawn_local(async move {
         let args = to_value(&serde_json::json!({ "cursor": cursor })).unwrap();
         let v = invoke("list_sessions_page", args).await;
+        if !is_current() {
+            loading.set(false);
+            return;
+        }
         if let Ok(page) = serde_wasm_bindgen::from_value::<SessionPage>(v) {
             let set = pending.with_untracked(|m| rebuilt_running_set(&page.running_ids, m));
             running.set(set);
@@ -135,6 +197,30 @@ pub(crate) fn next_stopping_session(
 }
 
 #[cfg(test)]
+mod project_lists_guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_requested_before_a_project_switch_is_dropped() {
+        let before_switch = project_lists_request();
+        assert!(before_switch(), "current until the project changes");
+
+        invalidate_project_lists();
+        assert!(!before_switch(), "the previous project's reply is stale");
+
+        // A refresh issued while the backend is still opening the target may
+        // have read the previous project; opening invalidates once more.
+        let during_open = project_lists_request();
+        invalidate_project_lists();
+        assert!(!during_open());
+
+        let after_open = project_lists_request();
+        assert!(after_open(), "the opened project's own reply is kept");
+        assert!(!before_switch() && !during_open());
+    }
+}
+
+#[cfg(test)]
 mod rebuilt_running_set_tests {
     use super::*;
 
@@ -170,8 +256,12 @@ mod rebuilt_running_set_tests {
 }
 
 pub(crate) fn refresh_folders(folders: RwSignal<Vec<FolderInfo>>) {
+    let is_current = project_lists_request();
     spawn_local(async move {
         let v = invoke("list_folders", JsValue::UNDEFINED).await;
+        if !is_current() {
+            return;
+        }
         if let Ok(list) = serde_wasm_bindgen::from_value::<Vec<FolderInfo>>(v) {
             folders.set(list);
         }
@@ -179,8 +269,12 @@ pub(crate) fn refresh_folders(folders: RwSignal<Vec<FolderInfo>>) {
 }
 
 pub(crate) fn refresh_explorations(explorations: RwSignal<Vec<ExplorationSummary>>) {
+    let is_current = project_lists_request();
     spawn_local(async move {
         let value = invoke("list_project_explorations", JsValue::UNDEFINED).await;
+        if !is_current() {
+            return;
+        }
         if let Ok(list) = serde_wasm_bindgen::from_value::<Vec<ExplorationSummary>>(value) {
             explorations.set(list);
         }

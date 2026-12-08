@@ -244,6 +244,39 @@ indexes are skipped with a warning, the reads walk the log as before, and the
 next open tries again. The effect on the 24,974-event conversation itself has
 not been measured.
 
+## Switching projects (2026-12)
+
+Switching from one project to another drew the next project's shell at once
+but left the previous project's conversations, groups and explorations in the
+sidebar until the whole open sequence had finished: open the database, read
+the project, find the last conversation, start loading it, and only then list
+the sidebar. That was a fraction of a second of the wrong project's rows, and
+longer on the first open after an upgrade.
+
+- The sidebar's lists are emptied in the click that starts the switch, together
+  with the file listing and the transcript. Reopening the project that is
+  already on screen (from the project page, a notification) keeps its lists.
+- The lists are requested as soon as the backend has opened the project,
+  alongside its metadata rather than after the conversation. They are read once
+  more when the sequence ends, so the conversation being opened is listed even
+  if it is an unsaved draft.
+- The list commands answer for whichever project the window has open when they
+  run, and a reply does not name it. Every list request, including "Load
+  earlier sessions", is therefore tied to the switch it was made under: a reply
+  that was requested before the switch, or while the backend was still opening
+  the target, is dropped instead of filling the new project's sidebar.
+- While the new lists are on their way the sidebar draws nothing. "No saved
+  sessions yet" appears only once the project's own list has come back empty.
+
+A reply still streaming in the project being left is not affected. The turn
+keeps running, its conversation is not listed in the other project's sidebar,
+and on return it is drawn from what the window kept, including what arrived
+while the other project was on screen, before the saved conversation is read
+again.
+
+The Playwright file `project-switch-sidebar.spec.ts` holds each reply back in
+turn to cover these cases.
+
 ## Diagnostics and regression checks
 
 The application log has two lines per conversation load. All times are whole

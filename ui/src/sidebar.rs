@@ -199,6 +199,9 @@ pub(super) struct SidebarState {
     pub(super) demos: RwSignal<Vec<DemoInfo>>,
     pub(super) session_history_cursor: RwSignal<Option<SessionCursor>>,
     pub(super) session_history_loading: RwSignal<bool>,
+    /// A project switch emptied the lists and the new project's have not
+    /// arrived yet; an empty sidebar is not "no conversations" until then.
+    pub(super) project_lists_pending: RwSignal<bool>,
     /// Newer release surfaced by the auto-check → prompt card in the footer.
     pub(super) update_banner: RwSignal<Option<AvailableUpdate>>,
 }
@@ -275,6 +278,7 @@ pub(super) fn Sidebar(
         demos,
         session_history_cursor,
         session_history_loading,
+        project_lists_pending,
         update_banner,
     } = state;
     // The conversation a click just asked for. Its row lights up at once,
@@ -806,6 +810,10 @@ pub(super) fn Sidebar(
                     let exploration_rows = explorations.get();
                     let folder_list = folders.get();
                     if list.is_empty() && folder_list.is_empty() {
+                        // Read only here, so the arriving list is one render.
+                        if project_lists_pending.get() {
+                            return ().into_view();
+                        }
                         return view! { <div class="side-hint">{t(loc, "sidebar.no_sessions")}</div> }.into_view();
                     }
                     // Sort applies to the sessions already loaded into the sidebar;
