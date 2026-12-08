@@ -65,7 +65,7 @@ test("Escape right after opening closes the uploads browser", async ({ page }) =
 
 test("an opened upload previews above the browser and Escape closes only the preview", async ({ page }) => {
   await openUploads(page);
-  await rows(page).filter({ hasText: "raw_counts.csv" }).click();
+  await rows(page).filter({ hasText: "raw_counts.csv" }).locator(".uploads-open").click();
   const preview = page.locator(".artifact-modal");
   await expect(preview).toBeVisible();
   await expect(preview.locator(".am-name")).toHaveText("raw_counts.csv");
@@ -98,4 +98,48 @@ test("empty project explains where uploads come from", async ({ page }) => {
   await openUploads(page);
   await expect(rows(page)).toHaveCount(0);
   await expect(dialog(page).locator(".uploads-status")).toContainText("Nothing uploaded yet");
+});
+
+test("Add to message attaches uploads to the composer and sends their paths", async ({ page }) => {
+  await openUploads(page);
+  const counts = rows(page).filter({ hasText: "raw_counts.csv" });
+  const pasted = rows(page).filter({ hasText: "pasted_image_20261207_1.png" });
+  const addCounts = counts.getByRole("button", { name: "Add to message: raw_counts.csv" });
+  await expect(addCounts).toHaveText("Add to message");
+  await addCounts.click();
+  await expect(counts.locator(".uploads-attach")).toHaveText("Added");
+  await expect(counts.locator(".uploads-attach")).toBeDisabled();
+  // Attaching keeps the browser open so several uploads can be added.
+  await expect(dialog(page)).toBeVisible();
+  await pasted.locator(".uploads-attach").click();
+  await expect(pasted.locator(".uploads-attach")).toHaveText("Added");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.locator(".composer-attachment.ready")).toHaveText(["raw_counts.csv", "pasted_image_20261207_1.png"]);
+
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(async () => page.evaluate(() => {
+    const calls = ((window as any).__skillInvokeLog ?? []).filter((c: any) => c.cmd === "send_message");
+    const args = calls.at(-1)?.args;
+    const plain = args instanceof Map ? Object.fromEntries(args) : args;
+    return plain?.attachments ?? null;
+  })).toEqual(["uploads/raw_counts.csv", "uploads/pasted_image_20261207_1.png"]);
+});
+
+test("removing an attached upload from the composer re-enables Add to message", async ({ page }) => {
+  await openUploads(page);
+  const counts = rows(page).filter({ hasText: "raw_counts.csv" });
+  await counts.locator(".uploads-attach").click();
+  await expect(counts.locator(".uploads-attach")).toBeDisabled();
+  await page.keyboard.press("Escape");
+
+  const chip = page.locator(".composer-attachment-row").filter({ hasText: "raw_counts.csv" });
+  await expect(chip).toBeVisible();
+  await chip.locator(".composer-attachment-remove").click();
+  await expect(chip).toHaveCount(0);
+
+  await openSidebarEntry(page, "Uploads");
+  await expect(counts.locator(".uploads-attach")).toBeEnabled();
+  await expect(counts.locator(".uploads-attach")).toHaveText("Add to message");
 });

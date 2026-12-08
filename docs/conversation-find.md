@@ -26,6 +26,15 @@ output was shortened or an older record cannot be mapped uniquely, the saved
 excerpt shows the match. **Back to search results** or **Ctrl/Command+Shift+F**
 restores the keyword, loaded pages, selection and scroll position for that project.
 Search failures offer **Retry search**. Escape closes the topmost open surface first.
+
+The searched text is kept in its own table (`message_search_text`): database
+triggers write a message's decoded text there whenever the message is saved,
+rewritten, renumbered or deleted, so a query reads plain strings instead of
+decoding every message's JSON. The first start after upgrading fills the table
+from existing history, about one second for 50,000 messages, and the project
+database grows by the size of that text (45 MiB on a 545 MiB database). Matching
+rules are unchanged.
+
 If a legacy record has an ambiguous turn location, the conversation opens with
 a notice so its outline can be used. While that conversation is generating a
 reply, jumping to an unloaded older turn waits until you reopen the result after

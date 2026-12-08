@@ -2343,7 +2343,7 @@ pub(super) async fn load_session(
 ) -> Result<SessionTranscriptPage, String> {
     let started = std::time::Instant::now();
     let runtime = state.sessions.lock().await.get(&id).cloned();
-    let page =
+    let (page, page_outline) =
         read_session_transcript_page(&state.store, runtime.as_deref(), &id, before_seq).await?;
     let presentations = if before_seq.is_none() {
         state
@@ -2370,12 +2370,10 @@ pub(super) async fn load_session(
     } else {
         Vec::new()
     };
+    // The page was aligned against this outline; reading it again would scan
+    // the whole event log a second time.
     let outline = if before_seq.is_none() {
-        state
-            .store
-            .load_session_outline(&id)
-            .await
-            .map_err(|e| e.to_string())?
+        page_outline
     } else {
         Vec::new()
     };
@@ -2746,7 +2744,7 @@ pub(crate) async fn native_transcript(
     before_seq: Option<i64>,
 ) -> Result<(Vec<UiItem>, Option<i64>, bool, usize), String> {
     let runtime = state.sessions.lock().await.get(id).cloned();
-    let page =
+    let (page, _) =
         read_session_transcript_page(&state.store, runtime.as_deref(), id, before_seq).await?;
     let mut items = transcript_page_items(&page)?;
     if before_seq.is_none() {
@@ -2773,15 +2771,26 @@ async fn read_session_transcript_page(
     runtime: Option<&SessionRuntime>,
     id: &str,
     before_seq: Option<i64>,
-) -> Result<wisp_store::SessionTranscriptPage, String> {
+) -> Result<
+    (
+        wisp_store::SessionTranscriptPage,
+        Vec<wisp_dto::SessionOutlineItem>,
+    ),
+    String,
+> {
     if before_seq.is_none() {
         if let Some(runtime) = runtime {
             flush_session_events(&runtime.ui_event_writer).await?;
         }
     }
     let sql_started = std::time::Instant::now();
-    let page = store
-        .load_session_transcript_page(id, before_seq, SESSION_TRANSCRIPT_PAGE_TURNS)
+    let (page, outline) = store
+        .load_session_transcript_page_with_outline(
+            id,
+            before_seq,
+            SESSION_TRANSCRIPT_PAGE_TURNS,
+            SESSION_TRANSCRIPT_PAGE_BUDGET,
+        )
         .await
         .map_err(|error| error.to_string())?;
     tracing::info!(target: "wisp", sql_ms = sql_started.elapsed().as_millis() as u64,
@@ -2798,7 +2807,7 @@ async fn read_session_transcript_page(
             .await?;
         }
     }
-    Ok(page)
+    Ok((page, outline))
 }
 
 const SESSION_WRITER_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -3136,7 +3145,7 @@ mod hydration_tests {
                 delta: "latest live text".into(),
             }))
             .unwrap();
-        let page = tokio::time::timeout(
+        let (page, _) = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             read_session_transcript_page(&store, Some(&runtime), "f", None),
         )

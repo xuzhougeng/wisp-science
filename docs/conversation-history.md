@@ -78,7 +78,12 @@ History reads do not change the running Agent's message sequence. If live events
 arrive during a load, the window keeps them and retries the outdated snapshot.
 
 
-Long conversations load in pages and render a bounded window of turns. At the
+Long conversations load in pages and render a bounded window of turns. A page
+holds up to 20 turns, and fewer when those turns are heavy: it stops growing
+once another turn would take it past 4,000 saved visual events or 800 saved
+messages, so opening a conversation of long autonomous turns reads the last
+few of them rather than tens of thousands of events. The newest turn always
+loads whole, and the outline still lists every turn. At the
 top, **Show earlier loaded messages** reveals history already in memory;
 **Load earlier messages** requests another page from the local database. History
 remains available while the Agent is working. A pending request disables the

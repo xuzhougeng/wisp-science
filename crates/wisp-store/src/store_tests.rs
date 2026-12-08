@@ -6256,6 +6256,7 @@ async fn store_open_records_migrations_and_seeds_local_context() {
             SESSION_SUBAGENT_MODEL_MIGRATION.to_string(),
             SCHEDULE_HOST_MIGRATION.to_string(),
             PROJECT_DATABASE_RECOVERIES_MIGRATION.to_string(),
+            MESSAGE_SEARCH_TEXT_MIGRATION.to_string(),
             AGENT_WORKFLOW_EXECUTION_ROUNDS_MIGRATION.to_string(),
         ]
     );
@@ -11774,4 +11775,264 @@ async fn schedule_host_migration_runs_twice_and_leaves_older_rows_unowned() {
         .unwrap()
         .is_empty());
     store.pool.close().await;
+}
+
+/// Four two-message turns after a system row. Every message is followed by
+/// one visual event and its `MessageBoundary`, so a turn spans four events.
+async fn budgeted_transcript_fixture() -> (std::path::PathBuf, Store) {
+    let tmp = std::env::temp_dir().join(format!(
+        "wisp_store_transcript_budget_{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let store = Store::open(&tmp).await.unwrap();
+    store.create_project("p", "proj", "").await.unwrap();
+    store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+    store
+        .append_message("f", 0, &Message::system("sys"))
+        .await
+        .unwrap();
+    for turn in 0..4_i64 {
+        for (seq, message) in [
+            (turn * 2 + 1, Message::user(format!("question {turn}"))),
+            (turn * 2 + 2, Message::assistant(format!("answer {turn}"))),
+        ] {
+            store.append_message("f", seq, &message).await.unwrap();
+            let event = if seq % 2 == 1 {
+                serde_json::json!({"kind":"User","frame_id":"f","text":format!("question {turn}")})
+            } else {
+                serde_json::json!({"kind":"Text","frame_id":"f","delta":format!("answer {turn}")})
+            };
+            store
+                .append_session_ui_event("f", seq * 2 - 1, &event.to_string())
+                .await
+                .unwrap();
+            store
+                .append_session_ui_event(
+                    "f",
+                    seq * 2,
+                    &serde_json::json!({"kind":"MessageBoundary","frame_id":"f","seq":seq})
+                        .to_string(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    (tmp, store)
+}
+
+#[tokio::test]
+async fn a_transcript_page_stops_at_its_event_budget_and_continues_from_the_cut() {
+    let (tmp, store) = budgeted_transcript_fixture().await;
+    let budget = TranscriptPageBudget {
+        max_events: 8,
+        max_messages: usize::MAX,
+    };
+    // Twenty turns are allowed, but only the two newest fit in eight events.
+    let (latest, outline) = store
+        .load_session_transcript_page_with_outline("f", None, 20, budget)
+        .await
+        .unwrap();
+    assert_eq!(latest.messages.first().unwrap().0, 5);
+    assert_eq!(latest.messages.last().unwrap().0, 8);
+    assert_eq!(latest.next_before_seq, Some(5));
+    assert_eq!(latest.user_offset, 2);
+    assert_eq!(latest.ui_events.len(), 8);
+    assert!(latest.ui_events[0].contains("question 2"));
+    // The outline still lists every turn, including the ones not loaded.
+    assert_eq!(outline, store.load_session_outline("f").await.unwrap());
+    assert_eq!(
+        outline
+            .iter()
+            .map(|entry| (entry.user_index, entry.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, "question 0"),
+            (1, "question 1"),
+            (2, "question 2"),
+            (3, "question 3"),
+        ]
+    );
+
+    // The older page uses the same budget and reaches the start of history.
+    let (earlier, _) = store
+        .load_session_transcript_page_with_outline("f", latest.next_before_seq, 20, budget)
+        .await
+        .unwrap();
+    assert_eq!(earlier.messages.first().unwrap().0, 0);
+    assert_eq!(earlier.messages.last().unwrap().0, 4);
+    assert_eq!(earlier.next_before_seq, None);
+    assert_eq!(earlier.user_offset, 0);
+    assert_eq!(earlier.ui_events.len(), 8);
+    assert!(earlier.ui_events[0].contains("question 0"));
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
+async fn a_transcript_page_budget_never_drops_the_newest_turn_or_changes_unbounded_reads() {
+    let (tmp, store) = budgeted_transcript_fixture().await;
+    // A budget smaller than one turn still returns that turn whole.
+    for budget in [
+        TranscriptPageBudget {
+            max_events: 1,
+            max_messages: usize::MAX,
+        },
+        TranscriptPageBudget {
+            max_events: usize::MAX,
+            max_messages: 3,
+        },
+    ] {
+        let (page, _) = store
+            .load_session_transcript_page_with_outline("f", None, 20, budget)
+            .await
+            .unwrap();
+        assert_eq!(page.messages.first().unwrap().0, 7, "{budget:?}");
+        assert_eq!(page.messages.len(), 2, "{budget:?}");
+        assert_eq!(page.next_before_seq, Some(7), "{budget:?}");
+        assert_eq!(page.user_offset, 3, "{budget:?}");
+    }
+    // Callers that ask for N turns keep getting exactly N turns.
+    let three = store
+        .load_session_transcript_page("f", None, 3)
+        .await
+        .unwrap();
+    assert_eq!(three.messages.first().unwrap().0, 3);
+    assert_eq!(three.next_before_seq, Some(3));
+    assert_eq!(three.user_offset, 1);
+    let all = store
+        .load_session_transcript_page("f", None, 20)
+        .await
+        .unwrap();
+    assert_eq!(all.messages.len(), 9);
+    assert_eq!(all.next_before_seq, None);
+    assert_eq!(all.ui_events.len(), 16);
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
+async fn chat_search_text_follows_every_rewrite_of_its_message() {
+    let tmp = std::env::temp_dir().join(format!(
+        "wisp_store_search_text_{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let store = Store::open(&tmp).await.unwrap();
+    store.create_project("p", "proj", "").await.unwrap();
+    store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+    let mut bare_tool_call = Message::assistant("");
+    bare_tool_call.tool_calls = vec![wisp_llm::ToolCall {
+        id: "c1".into(),
+        kind: "function".into(),
+        function: wisp_llm::FunctionCall {
+            name: "read".into(),
+            arguments: r#"{"path":"needle.txt"}"#.into(),
+        },
+    }];
+    for (seq, message) in [
+        (1, Message::user("needle question")),
+        (2, Message::assistant("needle answer")),
+        (3, bare_tool_call),
+        (4, Message::system("needle system prompt")),
+    ] {
+        store.append_message("f", seq, &message).await.unwrap();
+    }
+    let hits = |query: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .search_project_chats("p", query, None, 50)
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|hit| hit.message_seq)
+                .collect::<Vec<_>>()
+        }
+    };
+    let rows = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM message_search_text")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap()
+    };
+    // A row whose content is not JSON still saves; it just has no text.
+    sqlx::query(
+        "INSERT INTO messages(id,frame_id,seq,role,content,ts) \
+         VALUES('damaged','f',5,'assistant','needle not-json',1)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    // Only messages with searchable text have a row: no bare tool call, no
+    // system prompt, no damaged content.
+    assert_eq!(rows().await, 2);
+    assert_eq!(hits("needle").await, [2, 1]);
+
+    // An in-place content rewrite is searchable under its new text only.
+    sqlx::query("UPDATE messages SET content=? WHERE frame_id='f' AND seq=1")
+        .bind(serde_json::to_string(&wisp_llm::Content::text("替换后的问题")).unwrap())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(hits("needle").await, [2]);
+    assert_eq!(hits("替换").await, [1]);
+
+    // Renumbering moves the row with its message.
+    sqlx::query("UPDATE messages SET seq=seq+10 WHERE frame_id='f'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(hits("needle").await, [12]);
+    assert_eq!(rows().await, 2);
+
+    // History written before the table existed is backfilled by the migration.
+    sqlx::query("DELETE FROM message_search_text")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(hits("needle").await.is_empty());
+    sqlx::query("DELETE FROM wisp_schema_migrations WHERE version=?")
+        .bind(MESSAGE_SEARCH_TEXT_MIGRATION)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    Store::migrate(&store.pool).await.unwrap();
+    assert_eq!(hits("needle").await, [12]);
+    assert_eq!(hits("替换").await, [11]);
+
+    let target = store
+        .locate_project_chat_match("p", "f", 12)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.body_prefix, "needle answer");
+    assert_eq!(target.peer_count, Some(1));
+    // A reader of a database that was never migrated (the read-only native
+    // project browser) finds the same messages without the table.
+    sqlx::query("ALTER TABLE message_search_text RENAME TO message_search_text_hidden")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(hits("needle").await, [12]);
+    assert_eq!(hits("替换").await, [11]);
+    let legacy_target = store
+        .locate_project_chat_match("p", "f", 12)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(legacy_target, target);
+    sqlx::query("ALTER TABLE message_search_text_hidden RENAME TO message_search_text")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    // A rewind removes the text; deleting the session removes the rest.
+    sqlx::query("DELETE FROM messages WHERE frame_id='f' AND seq=12")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(hits("needle").await.is_empty());
+    assert_eq!(rows().await, 1);
+    store.delete_session("f", "p").await.unwrap();
+    assert_eq!(rows().await, 0);
+    store.pool.close().await;
+    let _ = std::fs::remove_file(&tmp);
 }
