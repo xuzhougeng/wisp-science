@@ -5,8 +5,9 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(tauriMock);
 });
 
-// Catalog fixtures bind exact model IDs: DeepSeek supports high/max,
-// while the Opus profile uses claude-opus-4-8 and supports five levels.
+// Catalog fixtures bind exact model IDs: DeepSeek supports high/max (plus
+// thinking off, which DeepSeek always accepts), while the Opus profile uses
+// claude-opus-4-8 and supports five levels.
 async function enterApp(page: Page) {
   await page.goto("/?mockSessionModels=1&mockComposerCatalog=1");
   await page.locator(".proj-card-main").first().click();
@@ -64,6 +65,7 @@ test("the effort pill shows the selected model's effort and opens its dropdown",
   await expect(menu).toBeVisible();
   await expect(menu.locator(".composer-effort-option")).toHaveText([
     "Default",
+    "Thinking off",
     "High",
     "Max",
   ]);
@@ -153,17 +155,66 @@ test("settings uses exact catalog support and ignores a late previous-model look
   // Reasoning effort lives in the collapsed Advanced section.
   await page.getByTestId("model-advanced-section").locator(":scope > summary").click();
   const effort = page.getByRole("combobox", { name: "Reasoning effort", exact: true });
-  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)", "High", "Max"]);
+  // The profile sits on api.deepseek.com, so thinking off is always offered
+  // on top of what the catalog lists for the exact id.
+  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)", "Thinking off", "High", "Max"]);
   const model = page.getByRole("textbox", { name: "Model ID", exact: true });
   await model.fill("gpt-5.6-luna");
   await expect.poll(() => lastInvokeArgs(page, "model_catalog_lookup")).toMatchObject({ model: "gpt-5.6-luna" });
   await model.fill("gpt-5.6-luna-new");
   await expect.poll(() => page.evaluate(() => (window as any).__slowCatalogCompleted)).toBe(true);
-  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)"]);
+  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)", "Thinking off"]);
   await model.fill("openai/gpt-5.6-luna");
   await expect(effort.locator("option:not([disabled])")).toHaveText([
-    "Default (provider)", "None", "Low", "Medium", "High", "Extra high",
+    "Default (provider)", "Thinking off", "Low", "Medium", "High", "Extra high",
   ]);
+});
+
+test("a DeepSeek profile can turn thinking off when nothing reported that level", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".proj-card-main").first().click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Models", exact: true }).click();
+  await page.locator(".settings-list-row").first().click();
+  await page.getByTestId("model-advanced-section").locator(":scope > summary").click();
+  const effort = page.getByRole("combobox", { name: "Reasoning effort", exact: true });
+  const hint = page.locator("#model-reasoning-hint");
+  // A local gateway (no key needed to save) the catalog never maps, whose
+  // model list was never fetched: no levels are reported for either id.
+  await page.getByLabel("Base URL").fill("http://127.0.0.1:8080/v1");
+  const model = page.getByRole("textbox", { name: "Model ID", exact: true });
+
+  await model.fill("custom-reasoner");
+  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)"]);
+  await expect(effort.locator('option[value="none"]')).toHaveCount(0);
+  await expect(hint).toContainText("Only Default can be selected");
+
+  await model.fill("deepseek-v4-lite");
+  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)", "Thinking off"]);
+  await expect(hint).toContainText("DeepSeek can always turn thinking off");
+  await expect(hint).toContainText("less accurate");
+  // Thinking off is opt-in: the form still starts on Default.
+  await expect(effort).toHaveValue("default");
+  await effort.selectOption("none");
+  await page.locator(".settings-footer").getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => lastInvokeArgs(page, "save_model")).toMatchObject({
+    profile: { model: "deepseek-v4-lite", reasoning_effort: "none", endpoint_efforts: [] },
+  });
+});
+
+test("the effort pill offers thinking off for a DeepSeek profile with no reported levels", async ({ page }) => {
+  // deepseek/deepseek-flash on a gateway: no catalog entry, no stored levels.
+  await page.goto("/?mockLegacyPlaceholder=1");
+  await page.locator(".proj-card-main").first().click();
+  const pill = page.getByTestId("composer-effort-trigger");
+  await expect(pill.getByTestId("composer-effort-value")).toHaveText("Default");
+  await pill.click();
+  const menu = page.getByTestId("composer-effort-menu");
+  await expect(menu.locator(".composer-effort-option")).toHaveText(["Default", "Thinking off"]);
+  await menu.locator('[data-effort="none"]').click();
+  await expect(pill.getByTestId("composer-effort-value")).toHaveText("Thinking off");
+  await expect.poll(() => lastInvokeArgs(page, "save_model"))
+    .toMatchObject({ profile: { model: "deepseek/deepseek-flash", reasoning_effort: "none" } });
 });
 
 test("Escape immediately dismisses each composer menu and keeps the conversation open", async ({ page }) => {

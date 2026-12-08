@@ -2384,6 +2384,20 @@ pub(super) fn SettingsView(
                 .map(|form| (false, form.endpoint_efforts.clone()))
         })
     });
+    // DeepSeek on Chat Completions may always turn thinking off (#1773), even
+    // when neither source above reports `none`.
+    let form_thinking_off = create_memo(move |_| {
+        model_form.with(|form| {
+            form.as_ref().is_some_and(|form| {
+                !form.is_image_model()
+                    && crate::app_support::offers_thinking_off(
+                        &form.provider,
+                        &join_api_url(&form.api_url, &form.endpoint_suffix),
+                        &form.model,
+                    )
+            })
+        })
+    });
     let field_invalid = move |field: &str| {
         model_form.with(|form| {
             form.as_ref()
@@ -5034,9 +5048,13 @@ pub(super) fn SettingsView(
                                             {move || {
                                                 let form = model_form.get();
                                                 let current = form.as_ref().map(|f| f.reasoning_effort.clone()).unwrap_or_default();
-                                                let values = form_efforts.get().map(|(_, values)| values).unwrap_or_default();
+                                                let values = crate::app_support::selectable_efforts(
+                                                    form_efforts.get().map(|(_, values)| values).unwrap_or_default(),
+                                                    form_thinking_off.get(),
+                                                );
                                                 let unverified = !current.is_empty() && !values.contains(&current);
                                                 let loc = locale.get();
+                                                let thinking_off = form_thinking_off.get();
                                                 view! {
                                                     <select aria-describedby="model-reasoning-hint"
                                                         on:change=move|ev| model_form.update(|o| if let Some(o)=o {
@@ -5050,7 +5068,7 @@ pub(super) fn SettingsView(
                                                         {unverified.then(|| view! { <option value=current.clone() selected=true disabled=true>{format!("{} ({})", current, t(loc, "composer.effort.unverified"))}</option> })}
                                                         {values.into_iter().map(|v| {
                                                             let sel = v == current;
-                                                            view! { <option value=v.clone() selected=sel>{crate::effort_display_label(loc, &v)}</option> }
+                                                            view! { <option value=v.clone() selected=sel>{crate::effort_option_label(loc, &v, thinking_off)}</option> }
                                                         }).collect_view()}
                                                     </select>
                                                 }
@@ -5061,11 +5079,21 @@ pub(super) fn SettingsView(
                                         // accessible name, so getByLabel("Model") would match it (#e2e).
                                         <span id="model-reasoning-hint" class="hint effort-hint">{move || {
                                             let loc = locale.get();
-                                            match form_efforts.get() {
+                                            let reported = form_efforts.get();
+                                            let deepseek = form_thinking_off.get();
+                                            let has_reported = reported.as_ref().is_some_and(|(_, list)| !list.is_empty());
+                                            let reported_hint = match reported {
                                                 Some((true, list)) if list.is_empty() => t(loc, "settings.reasoning_effort.unsupported_hint").to_string(),
-                                                Some((catalog, list)) if !list.is_empty() => tf(loc, if catalog { "settings.reasoning_effort.known_hint" } else { "settings.reasoning_effort.endpoint_hint" }, &[("list", &list.iter().map(|v| crate::effort_display_label(loc, v)).collect::<Vec<_>>().join(" / "))]),
+                                                Some((catalog, list)) if !list.is_empty() => tf(loc, if catalog { "settings.reasoning_effort.known_hint" } else { "settings.reasoning_effort.endpoint_hint" }, &[("list", &list.iter().map(|v| crate::effort_option_label(loc, v, deepseek)).collect::<Vec<_>>().join(" / "))]),
                                                 _ => t(loc, "settings.reasoning_effort.unknown_hint").to_string(),
+                                            };
+                                            if !deepseek {
+                                                return reported_hint;
                                             }
+                                            // With nothing reported, the "only Default" / "unsupported"
+                                            // hints would contradict the thinking-off option.
+                                            let thinking_off = t(loc, "settings.reasoning_effort.thinking_off_hint");
+                                            if has_reported { format!("{reported_hint} {thinking_off}") } else { thinking_off }
                                         }}</span>
                                         </div>
                                         {move || {
