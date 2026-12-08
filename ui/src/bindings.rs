@@ -164,6 +164,8 @@ extern "C" {
     fn force_chat_scroll_bottom(scroller_id: &str);
     fn switch_chat_scroll(scroller_id: &str, session_id: &str);
     fn preserve_chat_scroll_on_prepend(scroller_id: &str, content_id: &str);
+    fn chat_view_anchor(scroller_id: &str, content_id: &str) -> f64;
+    fn restore_chat_view_anchor(scroller_id: &str, content_id: &str, anchor: f64);
     fn jump_chat_scroll(scroller_id: &str, selector: &str);
     fn follow_run_outputs();
 }
@@ -244,6 +246,14 @@ pub(crate) fn schedule_run_output_follow() {
 /// are prepended.
 pub(crate) fn preserve_chat_prepend_position() {
     preserve_chat_scroll_on_prepend(CHAT_SCROLLER_ID, CHAT_THREAD_ID);
+}
+
+/// Run a change that adds transcript rows above the ones on screen and keep
+/// the view where it was, in the same task, so no frame shows the shift.
+pub(crate) fn prepend_holding_chat_view(change: impl FnOnce()) {
+    let anchor = chat_view_anchor(CHAT_SCROLLER_ID, CHAT_THREAD_ID);
+    change();
+    restore_chat_view_anchor(CHAT_SCROLLER_ID, CHAT_THREAD_ID, anchor);
 }
 
 /// Jump to a user turn and pause bottom-follow until the user returns there.

@@ -550,6 +550,9 @@ fn App() -> impl IntoView {
     let transcript_page_error = create_rw_signal::<Option<(String, String)>>(None);
     let transcript_loading = create_rw_signal::<Option<String>>(None);
     let transcript_load_epoch = create_rw_signal(0_u64);
+    // Turns of the tail window drawn right now. A switch starts small and
+    // `fill_transcript_tail` grows it back to `TRANSCRIPT_RENDER_TURNS`.
+    let transcript_tail_turns = create_rw_signal(TRANSCRIPT_RENDER_TURNS);
     let transcript_event_revisions = create_rw_signal::<HashMap<String, u64>>(HashMap::new());
     let native_approval_ids = create_rw_signal::<HashMap<String, String>>(HashMap::new());
     let conversation_outlines =
@@ -7613,6 +7616,9 @@ fn App() -> impl IntoView {
     let load_session = Callback::new(move |id: String| {
         clear_search_hit();
         let switch_token = crate::bindings::begin_transcript_switch();
+        // Re-reading the conversation already on screen keeps its rows; only a
+        // real switch starts from the newest turns.
+        let switching = active_session.get_untracked().as_deref() != Some(id.as_str());
         let epoch = batch(|| {
             transcript_page_error.set(None);
             show_publication_workspace.set(false);
@@ -7641,8 +7647,23 @@ fn App() -> impl IntoView {
             let epoch = transcript_load_epoch.get_untracked().wrapping_add(1);
             transcript_load_epoch.set(epoch);
             transcript_loading.set(Some(id.clone()));
+            if switching {
+                transcript_tail_turns
+                    .set(TRANSCRIPT_FIRST_PAINT_TURNS.min(TRANSCRIPT_RENDER_TURNS));
+            }
             epoch
         });
+        // Also after a re-read: an earlier fill stopped when this load took
+        // over its epoch, and may have left the window short.
+        fill_transcript_tail(
+            id.clone(),
+            epoch,
+            TRANSCRIPT_RENDER_TURNS,
+            transcript_load_epoch,
+            transcript_loading,
+            active_session,
+            transcript_tail_turns,
+        );
         // A running flag says nothing about this window's cache. Always hydrate;
         // the backend drains its writer without touching execution state.
         let hydration_buf = delta_buf.clone();
@@ -14912,10 +14933,18 @@ fn App() -> impl IntoView {
                                 if matches!(item, ChatItem::User(_) | ChatItem::QueuedUser { .. }) { user_count += 1; }
                                 user_count.checked_sub(1).map(|index| index + user_offset)
                             }).collect();
+                            // A window that follows the latest turn may still be
+                            // filling after a switch; one the user asked for
+                            // (outline, search hit, "show earlier") is drawn whole.
+                            let render_turns = if requested_start == usize::MAX {
+                                transcript_tail_turns.get().min(TRANSCRIPT_RENDER_TURNS)
+                            } else {
+                                TRANSCRIPT_RENDER_TURNS
+                            };
                             let window = if model_view_on {
                                 0..list.len()
                             } else {
-                                transcript_render_window(list, requested_start, TRANSCRIPT_RENDER_TURNS).0
+                                transcript_render_window(list, requested_start, render_turns).0
                             };
                             let mut i = window.start;
                             let mut last_activity_user_index = None;

@@ -944,6 +944,102 @@ pub(crate) fn transcript_render_window(
     (first_item..last_item, start, total)
 }
 
+/// Turns drawn in the frame that answers a conversation switch. The view opens
+/// at the latest message, so these are the ones on screen.
+pub(crate) const TRANSCRIPT_FIRST_PAINT_TURNS: usize = 3;
+/// Turns added above them in each later frame until the window is full.
+pub(crate) const TRANSCRIPT_FILL_STEP_TURNS: usize = 3;
+/// Frames to wait for a page that never arrives before filling anyway.
+const TRANSCRIPT_FILL_WAIT_FRAMES: u32 = 1200;
+
+/// Grow the tail window opened by a conversation switch to `full_turns`, a few
+/// turns per frame.
+///
+/// Rendering a whole 20-turn window in the frame that answers the click made
+/// that frame as long as the conversation was heavy (hundreds of rows laid out
+/// to show the last dozen). The switch now draws `TRANSCRIPT_FIRST_PAINT_TURNS`
+/// and this adds the rest above them, each step after a paint and with the
+/// view held in place. It waits for the saved page first, so an uncached
+/// conversation is not "filled" while it is still empty, and stops when a
+/// later switch (`epoch`) takes over.
+pub(crate) fn fill_transcript_tail(
+    session_id: String,
+    epoch: u64,
+    full_turns: usize,
+    load_epoch: RwSignal<u64>,
+    loading: RwSignal<Option<String>>,
+    active_session: RwSignal<Option<String>>,
+    tail_turns: RwSignal<usize>,
+) {
+    fn step(
+        session_id: String,
+        epoch: u64,
+        full_turns: usize,
+        frames_waited: u32,
+        load_epoch: RwSignal<u64>,
+        loading: RwSignal<Option<String>>,
+        active_session: RwSignal<Option<String>>,
+        tail_turns: RwSignal<usize>,
+    ) {
+        request_animation_frame(move || {
+            set_timeout(
+                move || {
+                    if load_epoch.try_get_untracked() != Some(epoch) {
+                        return;
+                    }
+                    let current = tail_turns.get_untracked();
+                    if current >= full_turns {
+                        return;
+                    }
+                    // The window left this conversation some other way (a new
+                    // chat, the project list): nothing is waiting to be shown
+                    // first, so stop limiting whatever comes next.
+                    if active_session.get_untracked().as_deref() != Some(session_id.as_str()) {
+                        tail_turns.set(full_turns);
+                        return;
+                    }
+                    let waiting = loading.get_untracked().as_deref() == Some(session_id.as_str());
+                    let mut frames_waited = frames_waited;
+                    if waiting && frames_waited < TRANSCRIPT_FILL_WAIT_FRAMES {
+                        frames_waited += 1;
+                    } else {
+                        let next = next_transcript_tail_turns(current, full_turns);
+                        crate::bindings::prepend_holding_chat_view(|| tail_turns.set(next));
+                    }
+                    step(
+                        session_id,
+                        epoch,
+                        full_turns,
+                        frames_waited,
+                        load_epoch,
+                        loading,
+                        active_session,
+                        tail_turns,
+                    );
+                },
+                std::time::Duration::ZERO,
+            );
+        });
+    }
+    step(
+        session_id,
+        epoch,
+        full_turns,
+        0,
+        load_epoch,
+        loading,
+        active_session,
+        tail_turns,
+    );
+}
+
+/// The tail window's next size while it fills: one step more, never past full.
+pub(crate) fn next_transcript_tail_turns(current: usize, full_turns: usize) -> usize {
+    current
+        .saturating_add(TRANSCRIPT_FILL_STEP_TURNS)
+        .min(full_turns)
+}
+
 /// Find the prefix that can be unloaded after a completed live turn. The
 /// durable transcript remains in SQLite; this only bounds the reactive rows
 /// that otherwise grow for as long as the app stays open.
@@ -996,6 +1092,49 @@ mod transcript_render_window_tests {
             (8..12, 4, 6)
         );
         assert_eq!(transcript_render_window(&items, 2, 2), (4..8, 2, 6));
+    }
+
+    #[test]
+    fn a_growing_tail_window_only_adds_rows_above_the_ones_shown() {
+        use super::{next_transcript_tail_turns, TRANSCRIPT_FIRST_PAINT_TURNS};
+        let items = (0..25)
+            .flat_map(|turn| {
+                [
+                    ChatItem::User(format!("question {turn}")),
+                    ChatItem::Reasoning(format!("reasoning {turn}")),
+                    ChatItem::Assistant {
+                        text: format!("answer {turn}"),
+                        model: None,
+                        resources: Vec::new(),
+                    },
+                ]
+            })
+            .collect::<Vec<_>>();
+        let full = 20;
+        let (full_window, ..) = transcript_render_window(&items, usize::MAX, full);
+        let mut turns = TRANSCRIPT_FIRST_PAINT_TURNS;
+        let (mut shown, ..) = transcript_render_window(&items, usize::MAX, turns);
+        // The first paint is the newest turns, whole.
+        assert_eq!(shown, 66..75);
+        let mut steps = 0;
+        while turns < full {
+            turns = next_transcript_tail_turns(turns, full);
+            let (next, ..) = transcript_render_window(&items, usize::MAX, turns);
+            // Same end, earlier start, and the start is a user row.
+            assert_eq!(next.end, shown.end);
+            assert!(next.start < shown.start);
+            assert!(matches!(items[next.start], ChatItem::User(_)));
+            shown = next;
+            steps += 1;
+        }
+        assert_eq!(shown, full_window);
+        assert_eq!(steps, 6);
+        // Already full: nothing left to add.
+        assert_eq!(next_transcript_tail_turns(full, full), full);
+        // A conversation shorter than the first paint is drawn at once.
+        let (short, ..) =
+            transcript_render_window(&items[..6], usize::MAX, TRANSCRIPT_FIRST_PAINT_TURNS);
+        assert_eq!(short, 0..6);
     }
 
     #[test]

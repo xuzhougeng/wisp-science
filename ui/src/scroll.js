@@ -348,6 +348,27 @@ export function preserve_chat_scroll_on_prepend(scrollerId, contentId) {
   });
 }
 
+/** Where the view sits, measured from the end of the content, so it can be put
+ * back after rows are added above it. Unlike `preserve_chat_scroll_on_prepend`
+ * the pair is used around a synchronous DOM change, before the next paint, and
+ * does not rely on scroll anchoring (which WKWebView lacks).
+ * @param {string} scrollerId @param {string} contentId @returns {number} */
+export function chat_view_anchor(scrollerId, contentId) {
+  const scroller = document.getElementById(scrollerId);
+  const content = document.getElementById(contentId);
+  if (!scroller || !content) return -1;
+  return content.scrollHeight - scroller.scrollTop;
+}
+
+/** @param {string} scrollerId @param {string} contentId @param {number} anchor */
+export function restore_chat_view_anchor(scrollerId, contentId, anchor) {
+  const scroller = document.getElementById(scrollerId);
+  const content = document.getElementById(contentId);
+  if (!scroller || !content || anchor < 0) return;
+  const top = content.scrollHeight - anchor;
+  if (Math.abs(scroller.scrollTop - top) >= 1) scroller.scrollTop = top;
+}
+
 // Run output panels (chat monitor card, Runs modal) are rebuilt from scratch
 // on every poll, so any per-element scroll state is lost and the view can
 // never stay pinned to the latest output (#654). Keep the follow state here,
