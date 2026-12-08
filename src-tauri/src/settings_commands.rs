@@ -542,137 +542,6 @@ pub(super) async fn remove_custom_credential(
     Ok(())
 }
 
-fn agent_infini_binary() -> Option<PathBuf> {
-    let exe = if cfg!(windows) {
-        "agent_infini.exe"
-    } else {
-        "agent_infini"
-    };
-    let path_bins = std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths)
-                .map(|p| p.join(exe))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    path_bins
-        .into_iter()
-        .chain(dirs::home_dir().map(|home| home.join(".infini").join("bin").join(exe)))
-        .find(|p| p.is_file())
-}
-
-async fn init_agent_infini(api_key: &str) -> Result<(), String> {
-    let bin = agent_infini_binary().ok_or_else(|| {
-        let install = if cfg!(windows) {
-            "irm https://infinisynapse.cn/cli-install/install.ps1 | iex"
-        } else {
-            "curl -fsSL https://infinisynapse.cn/cli-install/install.sh | bash"
-        };
-        format!("agent_infini not found. Install it with: {install}")
-    })?;
-    let mut command = tokio::process::Command::new(&bin);
-    command.arg("init").arg("--api-key").arg(api_key);
-    wisp_tools::process::hide_console_async(&mut command);
-    let out = command
-        .output()
-        .await
-        .map_err(|e| format!("failed to run {}: {e}", bin.display()))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !stdout.is_empty() {
-        if !detail.is_empty() {
-            detail.push('\n');
-        }
-        detail.push_str(&stdout);
-    }
-    let detail = detail.replace(api_key, "<redacted>");
-    if detail.is_empty() {
-        Err(format!(
-            "agent_infini init failed with status {}",
-            out.status
-        ))
-    } else {
-        Err(format!("agent_infini init failed: {detail}"))
-    }
-}
-
-fn scimaster_config_path() -> Result<PathBuf, String> {
-    dirs::home_dir()
-        .map(|home| home.join(".scimaster").join("config.json"))
-        .ok_or_else(|| "Could not resolve the home directory for SciMaster config.".into())
-}
-
-fn merged_scimaster_config(raw: Option<&str>, api_key: Option<&str>) -> Result<String, String> {
-    let mut root = match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(text) => serde_json::from_str::<serde_json::Value>(text).unwrap_or_else(|_| json!({})),
-        None => json!({}),
-    };
-    if !root.is_object() {
-        root = json!({});
-    }
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| "SciMaster config must be a JSON object.".to_string())?;
-    obj.entry("version").or_insert_with(|| json!(1));
-    obj.entry("apiBaseUrl")
-        .or_insert_with(|| json!("https://scimaster.bohrium.com"));
-    let defaults = obj.entry("defaults").or_insert_with(|| json!({}));
-    if !defaults.is_object() {
-        *defaults = json!({});
-    }
-    if let Some(defaults_obj) = defaults.as_object_mut() {
-        defaults_obj.entry("limit").or_insert_with(|| json!(10));
-        defaults_obj.entry("mode").or_insert_with(|| json!("low"));
-    }
-    match api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(key) => {
-            obj.insert("apiKey".into(), serde_json::Value::String(key.to_string()));
-        }
-        None => {
-            obj.remove("apiKey");
-        }
-    }
-    serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
-}
-
-fn sync_scimaster_config_at(path: &Path, api_key: &str) -> Result<(), String> {
-    let api_key = api_key.trim();
-    if api_key.is_empty() && !path.is_file() {
-        return Ok(());
-    }
-    let current = if path.is_file() {
-        Some(
-            fs::read_to_string(path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?,
-        )
-    } else {
-        None
-    };
-    let merged =
-        merged_scimaster_config(current.as_deref(), (!api_key.is_empty()).then_some(api_key))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("invalid SciMaster config path: {}", path.display()))?;
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-    fs::write(path, merged).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("failed to secure {}: {e}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn sync_scimaster_config(api_key: &str) -> Result<(), String> {
-    let path = scimaster_config_path()?;
-    sync_scimaster_config_at(&path, api_key)
-}
-
 #[tauri::command]
 pub(super) async fn set_credential(
     state: State<'_, AppState>,
@@ -702,12 +571,6 @@ pub(super) async fn set_credential(
                 return Err("OpenAlex rejected this API key.".into());
             }
         }
-    }
-    if id == "infinisynapse_api_key" && !value.is_empty() {
-        init_agent_infini(&value).await?;
-    }
-    if id == "scimaster_api_key" {
-        sync_scimaster_config(&value)?;
     }
     tracing::info!(target: "wisp", id = %id, present = !value.is_empty(), "saving credential");
     models::store_credential(&id, &value)?;
@@ -949,10 +812,7 @@ fn vision_probe_message() -> Message {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        collect_storage_usage, merged_scimaster_config, sync_scimaster_config_at,
-        validate_max_iter, vision_probe_message,
-    };
+    use super::{collect_storage_usage, validate_max_iter, vision_probe_message};
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
@@ -1036,17 +896,6 @@ mod tests {
     }
 
     #[test]
-    fn scimaster_config_merge_sets_key_and_defaults() {
-        let json = merged_scimaster_config(None, Some("sk-sci")).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v["version"], 1);
-        assert_eq!(v["apiKey"], "sk-sci");
-        assert_eq!(v["apiBaseUrl"], "https://scimaster.bohrium.com");
-        assert_eq!(v["defaults"]["limit"], 10);
-        assert_eq!(v["defaults"]["mode"], "low");
-    }
-
-    #[test]
     fn max_iter_cannot_be_negative() {
         assert!(validate_max_iter(0).is_ok());
         assert!(validate_max_iter(1).is_ok());
@@ -1054,36 +903,6 @@ mod tests {
             validate_max_iter(-1).unwrap_err(),
             "Maximum agent iterations cannot be negative."
         );
-    }
-
-    #[test]
-    fn scimaster_config_sync_preserves_existing_settings_when_clearing() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "wisp-scimaster-config-test-{}-{unique}",
-            std::process::id()
-        ));
-        let path = dir.join("config.json");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            &path,
-            r#"{"version":1,"apiKey":"old-key","apiBaseUrl":"https://custom.example","defaults":{"limit":25,"mode":"mid"}}"#,
-        )
-        .unwrap();
-
-        sync_scimaster_config_at(&path, "").unwrap();
-
-        let v: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(v.get("apiKey").is_none());
-        assert_eq!(v["apiBaseUrl"], "https://custom.example");
-        assert_eq!(v["defaults"]["limit"], 25);
-        assert_eq!(v["defaults"]["mode"], "mid");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

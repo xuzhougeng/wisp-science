@@ -601,6 +601,13 @@ fn expand_root(value: &str, root: &Path) -> Result<String> {
     Ok(expanded)
 }
 
+/// A bare plugin MCP command (`node`, `uvx`) resolved against `search`: the
+/// Wisp-managed toolchain ahead of the inherited `PATH`.
+fn find_executable(name: &str, search: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    which::which_in(name, search, cwd).ok()
+}
+
 fn launch(
     installation: &PluginInstallation,
     manifest: &Manifest,
@@ -618,8 +625,8 @@ fn launch(
         );
         path
     } else {
-        which::which(&command)
-            .map_err(|_| anyhow!("plugin MCP executable '{command}' was not found in PATH"))?
+        find_executable(&command, wisp_tools::local_env::search_path())
+            .ok_or_else(|| anyhow!("plugin MCP executable '{command}' was not found in PATH"))?
     };
     let args = server
         .args
@@ -1171,5 +1178,32 @@ pub(crate) mod tests {
         let refused = install_files(&folder, &data, None).unwrap_err().to_string();
         assert!(refused.contains("symbolic link"), "{refused}");
         assert!(!data.join("plugins").exists());
+    }
+
+    #[test]
+    fn bare_plugin_command_is_found_in_the_managed_toolchain_without_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = "wisp-plugin-fake-runtime";
+        let file = temp.path().join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        });
+        std::fs::write(&file, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // The search path a Finder-launched app gets: managed directory only.
+        let search = std::env::join_paths([temp.path()]).unwrap();
+        let found = find_executable(name, Some(search)).unwrap();
+        assert_eq!(
+            dunce::canonicalize(found).unwrap(),
+            dunce::canonicalize(&file).unwrap()
+        );
+        let empty = tempfile::tempdir().unwrap();
+        let elsewhere = std::env::join_paths([empty.path()]).unwrap();
+        assert_eq!(find_executable(name, Some(elsewhere)), None);
     }
 }

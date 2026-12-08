@@ -284,10 +284,6 @@ sci usage
 
 API Key: SciMaster settings → API Key. Do **not** proceed with bear-* skills if `sci --version` fails.
 
-In the wisp-science desktop app, you can also save the SciMaster key in
-Settings -> Credentials -> SCIMaster. Wisp will sync that key into
-`~/.scimaster/config.json` for `scimaster-cli`.
-
 ## Layer 3 — Bioinformatics: pixi
 
 **pixi** manages isolated per-project environments (conda + pip) — use for scanpy/single-cell, variant calling stacks, etc. The Wisp **`python` tool** uses the selected context interpreter. The same environment can run standalone commands through `pixi run python …` or `pixi run …`, or supply the interpreter for persistent `python`/`r` analysis. Choose process lifetime according to state reuse, script requirements, and task lifecycle; installing an environment does not select an execution method. Scripts consuming existing runtime objects can use `script_path` and `required_objects`.

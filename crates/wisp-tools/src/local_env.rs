@@ -2,7 +2,7 @@
 //! plus the Wisp-managed toolchain ahead of the inherited `PATH`. The host
 //! process environment is never modified.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::sync::RwLock;
 
@@ -20,6 +20,32 @@ pub fn managed_path_env() -> Vec<(String, String)> {
     prepend_path(&directories, std::env::var_os("PATH").as_deref())
         .map(|path| vec![("PATH".to_owned(), path)])
         .unwrap_or_default()
+}
+
+/// Where to look up an executable Wisp is about to launch itself: the managed
+/// toolchain first, then the inherited `PATH`. A desktop app opened from
+/// Finder or the Dock inherits a minimal `PATH`, so a lookup against the
+/// process environment alone misses tools Wisp installed.
+pub fn search_path() -> Option<OsString> {
+    let directories = MANAGED_PATH.read().unwrap().clone();
+    join_search_path(&directories, std::env::var_os("PATH").as_deref())
+}
+
+fn join_search_path(directories: &[PathBuf], inherited: Option<&OsStr>) -> Option<OsString> {
+    let inherited = inherited
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .filter(|entry| !entry.as_os_str().is_empty());
+    let entries = directories
+        .iter()
+        .cloned()
+        .chain(inherited)
+        .collect::<Vec<_>>();
+    if entries.is_empty() {
+        return None;
+    }
+    std::env::join_paths(entries).ok()
 }
 
 /// Everything a locally launched shell command, Run, or hook should inherit.
@@ -68,6 +94,32 @@ mod tests {
             std::env::split_paths(&prepend_path(&managed, None).unwrap()).count(),
             2
         );
+    }
+
+    #[test]
+    fn executable_lookup_searches_managed_directories_before_the_inherited_path() {
+        let managed = [PathBuf::from("/wisp/toolchain/bin")];
+        let inherited = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
+        let entries = |path: OsString| std::env::split_paths(&path).collect::<Vec<_>>();
+        assert_eq!(
+            entries(join_search_path(&managed, Some(&inherited)).unwrap()),
+            [
+                PathBuf::from("/wisp/toolchain/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+            ]
+        );
+        // A GUI launch with no usable PATH still finds managed tools.
+        assert_eq!(
+            entries(join_search_path(&managed, None).unwrap()),
+            [PathBuf::from("/wisp/toolchain/bin")]
+        );
+        // Without managed tools the inherited PATH is searched unchanged.
+        assert_eq!(
+            entries(join_search_path(&[], Some(&inherited)).unwrap()),
+            [PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+        );
+        assert_eq!(join_search_path(&[], None), None);
     }
 
     #[test]

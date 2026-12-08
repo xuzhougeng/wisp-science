@@ -17,7 +17,7 @@ If `agent_infini` is not on `PATH`, call the full path.
 
 ## Credential setup
 
-wisp-science stores the InfiniSynapse API key in Settings -> Credentials and initializes the CLI with:
+wisp-science does not store the InfiniSynapse API key. The user initializes the CLI once, in their own terminal, with:
 
 ```bash
 agent_infini init --api-key "sk-xxx"
@@ -33,7 +33,7 @@ irm https://infinisynapse.cn/cli-install/install.ps1 | iex
 curl -fsSL https://infinisynapse.cn/cli-install/install.sh | bash
 ```
 
-Do not print API keys or dump config files. If authentication fails, ask the user to update the InfiniSynapse API key in Settings -> Credentials or rerun `agent_infini init`.
+Do not print API keys or dump config files. If authentication fails, ask the user to rerun `agent_infini init` with a current API key.
 
 ## Recommended workflow
 
