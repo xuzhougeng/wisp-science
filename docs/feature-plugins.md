@@ -127,7 +127,10 @@ real plugin, user Library, external API, or credential.
 - Remote downloads require HTTPS and a matching SHA-256; HTTPS redirects may
   not downgrade to HTTP.
 - MCP commands are either a PATH-resolved executable or a file inside the
-  installed plugin. Arguments are passed as an argv array, never through a
+  installed plugin. A bare command such as `node` or `uvx` is looked up in the
+  Wisp-managed toolchain first and then on `PATH`, so a plugin starts the same
+  way when Wisp is opened from Finder or the Dock, where `PATH` is minimal.
+  Arguments are passed as an argv array, never through a
   shell. Child processes are terminated when their owning agent session is
   released.
 - Plugin MCP processes start from a cleared environment. Wisp copies only a
