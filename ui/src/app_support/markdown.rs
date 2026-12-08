@@ -662,6 +662,7 @@ pub(crate) fn enrich_app_markdown(
     resources: &[MessageResource],
     locale: Locale,
 ) -> String {
+    let _perf = crate::bindings::perf_scope("markdown.enrich");
     let project_root = use_context::<ReadSignal<Option<ProjectInfo>>>()
         .and_then(|project| project.get().map(|project| project.root));
     match use_context::<ReadSignal<WorkspacePathLiveness>>() {

@@ -277,6 +277,38 @@ pub(super) fn Sidebar(
         session_history_loading,
         update_banner,
     } = state;
+    // The conversation a click just asked for. Its row lights up at once,
+    // one frame before the transcript is swapped: with a long conversation
+    // cached, that swap is tens to hundreds of milliseconds of rendering, and
+    // doing it inside the click left the sidebar showing no response at all.
+    let pending_open = create_rw_signal(None::<String>);
+    let open_session_after_paint = {
+        let load_session = load_session.clone();
+        Callback::new(move |id: String| {
+            if active_session.get_untracked().as_deref() == Some(id.as_str()) {
+                pending_open.set(None);
+                load_session.call(id);
+                return;
+            }
+            pending_open.set(Some(id.clone()));
+            let load_session = load_session.clone();
+            request_animation_frame(move || {
+                // The frame that shows the highlight is being produced now;
+                // run the swap in the task after it.
+                set_timeout(
+                    move || {
+                        // A later click owns the selection.
+                        if pending_open.get_untracked().as_deref() != Some(id.as_str()) {
+                            return;
+                        }
+                        load_session.call(id);
+                        pending_open.set(None);
+                    },
+                    std::time::Duration::ZERO,
+                );
+            });
+        })
+    };
     let load_older_sessions_button = load_older_sessions.clone();
     let bulk_move_sessions = move_sessions_to.clone();
     let bulk_delete_sessions = delete_sessions.clone();
@@ -851,7 +883,6 @@ pub(super) fn Sidebar(
                         let title_tooltip = title.clone();
                         // The compact rail hides titles; the initial keeps rows tellable apart.
                         let initial: String = title.chars().next().into_iter().flat_map(char::to_uppercase).collect();
-                        let open = load_session.clone();
                         let id_click = id.clone();
                         let id_key = id.clone();
                         let id_rename = id.clone();
@@ -875,7 +906,13 @@ pub(super) fn Sidebar(
                                         |status| format!("{} · {}", title_tooltip, t(locale.get(), attention_label(status, new_reply.get()).0)),
                                     )
                                     aria-description=kind_label
-                                    class:active=move || active_session.get().as_deref() == Some(id_active.as_str())
+                                    class:active=move || {
+                                        pending_open
+                                            .get()
+                                            .or_else(|| active_session.get())
+                                            .as_deref()
+                                            == Some(id_active.as_str())
+                                    }
                                     class:running=move || running.get().contains(&id_running)
                                     class:attention=move || session_status.get() == Some(SessionStatusKind::NeedsYou)
                                     class:new-reply=move || new_reply.get()
@@ -916,7 +953,7 @@ pub(super) fn Sidebar(
                                             });
                                             select_anchor.set(Some(id));
                                         } else {
-                                            open.call(id_key.clone());
+                                            open_session_after_paint.call(id_key.clone());
                                         }
                                     }
                                     on:dblclick=move |ev: web_sys::MouseEvent| {
@@ -931,7 +968,7 @@ pub(super) fn Sidebar(
                                     on:keydown=move |ev: web_sys::KeyboardEvent| {
                                         if !selecting_sessions.get_untracked() && (ev.key() == "Enter" || ev.key() == " ") {
                                             ev.prevent_default();
-                                            open.call(id_click.clone());
+                                            open_session_after_paint.call(id_click.clone());
                                         }
                                     }
                                     on:dragstart=move |ev: web_sys::DragEvent| {

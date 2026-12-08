@@ -135,6 +135,41 @@ the same copy, the query went from 393 ms to 38 ms for a keyword with hits and
 from 340 ms to 39 ms for one without, and from 341 ms to 41 ms for a Chinese
 keyword; all three returned identical rows before and after.
 
+## How a switch feels (2026-12)
+
+Three things made a conversation switch feel late or unsettled even when the
+data arrived quickly.
+
+- **The clicked row did not answer.** The click handler swapped the transcript
+  before returning, so with a long conversation in the cache the sidebar
+  highlight waited for the whole render: 110-290 ms in the Windows
+  measurement. The sidebar now marks the clicked row at once and runs the swap
+  in the task after the next frame. A second click before then replaces the
+  first, which is never loaded. Other ways of opening a conversation (search,
+  outline, events) are unchanged.
+- **Verified path links blinked and Markdown was redone.** Every rendered
+  Markdown block reads the workspace-path verdicts. Each switch cleared them,
+  set them from the check, then did both again when the conversation's artifact
+  list arrived, so every block was enriched several times and links turned
+  into plain text and back. Verdicts now accumulate per project: a check
+  replaces only the paths it asked about, a failed check or another project
+  clears them, and a path no check has seen is still never clickable.
+- **"Loading conversation…" flashed.** An uncached conversation showed the
+  notice for the few frames its page took. The notice now appears only after
+  180 ms.
+
+On a copy of a 545 MiB project (macOS, optimized build, window in front),
+switching among a handful of conversations: the slowest click-to-frame went
+from 86 ms to 47 ms, the slow frame attributed to the click disappeared (the
+swap is now its own frame, 78 ms at worst), and `markdown.enrich` fell from
+13.7 to 10 runs per switch. That machine was already quick; the click delay
+this removes was measured at 110-290 ms on Windows and has not been remeasured
+there.
+Opening the project (11 ms in `open_project`, 1 ms in `get_project_info`) and
+listing projects (3-5 ms) were already fast; the one-second project list seen
+once was the first open of a project database after an upgrade, which runs its
+migrations.
+
 ## Diagnostics and regression checks
 
 The application log includes `session transcript queried` with `sql_ms`, message
