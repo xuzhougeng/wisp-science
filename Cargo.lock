@@ -7243,6 +7243,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-registry",
+ "wisp-dto",
 ]
 
 [[package]]
