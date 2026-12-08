@@ -178,6 +178,33 @@ listing projects (3-5 ms) were already fast; the one-second project list seen
 once was the first open of a project database after an upgrade, which runs its
 migrations.
 
+## First paint of a switch (2026-12)
+
+A switch rendered the whole 20-turn window in the frame that answered it, to
+show the last screenful: hundreds of rows built and laid out at once. The view
+always opens at the latest message, so the switch now draws the newest 3 turns
+and adds the earlier ones above them, 3 turns per frame, each step after a
+paint and with the view held where it is (`fill_transcript_tail`). The fill
+waits for the saved page, so an uncached conversation is not filled while it
+is empty, and it stops when another switch takes over. A window the user asked
+for (outline jump, search hit, "Show earlier loaded messages") is drawn whole,
+and re-reading the conversation already on screen keeps its rows.
+
+On a copy of a 545 MiB project (macOS, optimized build, window in front), nine
+switches between two large conversations (566 and 770 loaded items):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Frames of 50 ms or more | 8 | 5 |
+| Time in those frames | 710 ms | 375 ms |
+| Frames attributed to the swap (`scroll div.chat`) | 5, up to 80 ms | 2, up to 64 ms |
+| Frame after the page arrived (`ipc:load_session`) | 144 ms | 90 ms |
+| Frames attributed to `classify_workspace_paths` | 1, 55 ms | 2, up to 108 ms |
+
+The path-check frames got worse in this run: its reply re-renders every
+Markdown block, and that can now land during the fill. The final row count of
+the last conversation was the same before and after.
+
 ## Diagnostics and regression checks
 
 The application log includes `session transcript queried` with `sql_ms`, message
