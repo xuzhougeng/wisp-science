@@ -3041,7 +3041,7 @@ pub(super) fn SettingsView(
         false
     });
     create_effect(move |_| {
-        if show_settings.get() && settings_section.get() == "servers" {
+        if show_settings.get() && settings_section.get() == "environments" {
             spawn_local(async move {
                 if let Ok(value) = invoke_checked("list_ssh_trust_edges", JsValue::UNDEFINED).await
                 {
@@ -3237,8 +3237,8 @@ pub(super) fn SettingsView(
         });
     });
 
-    // Settings → Environments lists this computer's contexts (local, WSL);
-    // Settings → Servers lists the SSH ones with their trust edges.
+    // Settings → Environments (运行环境) lists this computer's contexts
+    // (local, WSL) and, in its own block, the SSH ones with their trust edges.
     let context_list = move |servers: bool| {
         view! {
                         <div class="settings-list environment-settings-list">
@@ -3806,27 +3806,6 @@ pub(super) fn SettingsView(
                         </section>
                     </div>
                 }.into_view())}
-                {move || (settings_section.get() == "servers").then(|| view! {
-                    <div class="settings-pane settings-pane-list environment-settings-pane server-settings-pane" data-testid="server-settings-pane">
-                        <p class="settings-note">{move || t(locale.get(), "servers.hint")}</p>
-                        {move || trust_cleanup_error.get().map(|error| view! {
-                            <div class="settings-status fail" role="alert">
-                                {format!("{}: {error}", t(locale.get(), "environments.trust_cleanup_failed"))}
-                            </div>
-                        })}
-                        <div class="settings-toolbar environment-settings-actions">
-                            <button type="button" class="primary" on:click=move |_| open_add_host.call(())>
-                                {compose_icon("plus")}
-                                <span>{move || t(locale.get(), "hosts.add")}</span>
-                            </button>
-                            <span></span>
-                            <button type="button" on:click=move |_| import_ssh_hosts.call(())>
-                                {move || t(locale.get(), "hosts.import")}
-                            </button>
-                        </div>
-                        {context_list(true)}
-                    </div>
-                }.into_view())}
                 {move || (settings_section.get() == "environments").then(|| view! {
                     <div class="settings-pane settings-pane-list environment-settings-pane local-environment-pane" data-testid="environment-settings-pane">
                         <p class="settings-note">{move || t(locale.get(), "environments.hint")}</p>
@@ -3843,14 +3822,37 @@ pub(super) fn SettingsView(
                             </label>
                             <p class="settings-field-hint">{move || t(locale.get(), "environments.default_analysis_hint")}</p>
                         </div>
-                        {is_windows().then(|| view! {
-                            <div class="settings-toolbar settings-toolbar-end">
-                                <button type="button" on:click=move |_| import_wsl_contexts.call(())>
-                                    {move || t(locale.get(), "contexts.import_wsl")}
-                                </button>
+                        <section class="environment-group" data-testid="environment-local-group">
+                            <div class="environment-group-head">
+                                <h3>{move || t(locale.get(), "environments.local_heading")}</h3>
+                                {is_windows().then(|| view! {
+                                    <button type="button" on:click=move |_| import_wsl_contexts.call(())>
+                                        {move || t(locale.get(), "contexts.import_wsl")}
+                                    </button>
+                                })}
                             </div>
-                        })}
-                        {context_list(false)}
+                            {context_list(false)}
+                        </section>
+                        <section class="environment-group" data-testid="server-settings-group">
+                            <div class="environment-group-head">
+                                <h3>{move || t(locale.get(), "environments.servers_heading")}</h3>
+                                <div class="environment-settings-actions">
+                                    <button type="button" on:click=move |_| import_ssh_hosts.call(())>
+                                        {move || t(locale.get(), "hosts.import")}
+                                    </button>
+                                    <button type="button" class="primary" on:click=move |_| open_add_host.call(())>
+                                        {compose_icon("plus")}
+                                        <span>{move || t(locale.get(), "hosts.add")}</span>
+                                    </button>
+                                </div>
+                            </div>
+                            {move || trust_cleanup_error.get().map(|error| view! {
+                                <div class="settings-status fail" role="alert">
+                                    {format!("{}: {error}", t(locale.get(), "environments.trust_cleanup_failed"))}
+                                </div>
+                            })}
+                            {context_list(true)}
+                        </section>
                         <crate::overlays::LocalEnvironmentPanel locale=locale bootstrap=bootstrap />
                     </div>
                 }.into_view())}

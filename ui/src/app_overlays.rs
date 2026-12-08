@@ -1170,7 +1170,7 @@ pub(crate) fn SshConnectivityOverlay(
                                         prop:disabled=move || ssh_connectivity_busy.get()
                                         on:click=move |_| {
                                             ssh_connectivity_modal.set(None);
-                                            open_settings.call(Some("servers".into()));
+                                            open_settings.call(Some("environments".into()));
                                         }
                                     >
                                         {t(loc, "ssh_check.jump")}

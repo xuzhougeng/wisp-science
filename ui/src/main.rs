@@ -9980,7 +9980,7 @@ fn App() -> impl IntoView {
         editing_host_alias.set(Some(alias));
         ssh_connectivity_modal.set(None);
         ssh_connectivity_busy.set(false);
-        open_settings_fn(Some("servers".into()));
+        open_settings_fn(Some("environments".into()));
         show_add_host.set(true);
     });
 
@@ -18881,9 +18881,9 @@ fn App() -> impl IntoView {
                                                                                 let detail = ctx.as_ref()
                                                                                     .and_then(|c| ssh_connectivity_gap(c))
                                                                                     .unwrap_or_else(|| "not probed yet".into());
-                                                                                // Land in Settings → Servers so the user can fix
+                                                                                // Land in Settings → Environments so the user can fix
                                                                                 // identity/host config, and open the probe dialog.
-                                                                                open_settings_fn(Some("servers".into()));
+                                                                                open_settings_fn(Some("environments".into()));
                                                                                 ssh_connectivity_modal.set(Some(
                                                                                     SshConnectivityModal::from_gap(
                                                                                         context_id,
