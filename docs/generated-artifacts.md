@@ -45,6 +45,18 @@ other outputs. Its zoom, provenance tab, and unsent code edits are preserved;
 image navigation updates as new images become available. Selecting another image
 loads that image and its provenance.
 
+An image opened from the **Files** pane (a workspace folder, a server folder, or
+a search result) uses the same previous/next buttons and ←/→ keys to step
+through the other images in that folder, in the order the pane lists them, so a
+batch of generated figures can be browsed without closing the preview. The
+sequence wraps from the last image to the first and back. Search results step
+only through hits in the same folder. The list is taken when the image is
+opened; images added to the folder afterwards appear after reopening one.
+
+Manual smoke: in Files, open one of several PNG/SVG figures in a folder, step
+with the buttons and arrow keys past both ends, and check that a Markdown or CSV
+file in the same folder opens without image navigation.
+
 Session artifact move/delete previews resolve absolute references through the
 registered workspace root, including macOS `/var` and `/tmp` aliases. Files are
 validated under the physical root while preserving their relative suffix;

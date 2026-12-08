@@ -2460,6 +2460,10 @@ fn App() -> impl IntoView {
         show_projects.track();
         expanded_table.set(None);
     });
+    // Images of the Files-pane folder the preview was opened from, so the
+    // same previous/next controls step through that folder (#1794). Closing
+    // the preview forgets them.
+    let modal_folder_images = create_rw_signal(Vec::<ModalArtifact>::new());
     let modal_artifact = create_rw_signal(None::<ModalArtifact>); // (path, name, kind)
                                                                   // Background output updates change navigation, not the mounted viewer.
                                                                   // Reading `artifacts` in the modal's render closure remounts the image and
@@ -2469,7 +2473,15 @@ fn App() -> impl IntoView {
         let Some((path, _, kind)) = modal_artifact.get() else {
             return (None, None);
         };
+        if let Some(nav) = modal_folder_images.with(|images| directory_image_nav(images, &path)) {
+            return nav;
+        }
         artifacts.with(|arts| modal_image_nav_targets(arts, &path, &kind))
+    });
+    create_effect(move |_| {
+        if modal_artifact.get().is_none() {
+            modal_folder_images.set(Vec::new());
+        }
     });
     let artifact_menu = create_rw_signal(None::<(usize, i32, i32)>); // (open tile idx, cursor x, y) — fixed-positioned so the `.rp-tiles` overflow doesn't clip it
     let collapsed_art_groups = create_rw_signal::<HashSet<String>>(HashSet::new());
@@ -18702,7 +18714,8 @@ fn App() -> impl IntoView {
                                                                             toggle_workspace_path(selected_workspace_paths, &path_open);
                                                                             return;
                                                                         }
-                                                                        open_workspace_file(path_open.clone(), modal_artifact);
+                                                                        let images = file_search_hits.with_untracked(|hits| search_hit_images(hits, &path_open));
+                                                                        open_folder_file(path_open.clone(), images, modal_artifact, modal_folder_images);
                                                                     }>
                                                                         <span class="fb-icon">{compose_icon("doc")}</span>
                                                                         <span class="fb-name">{name}</span>
@@ -18794,7 +18807,11 @@ fn App() -> impl IntoView {
                                                                             toggle_workspace_path(selected_workspace_paths, &full_open);
                                                                             return;
                                                                         }
-                                                                        open_workspace_file(full_open.clone(), modal_artifact);
+                                                                        let images = file_entries.with_untracked(|listing| match listing {
+                                                                            LocalDirectory::Ready(entries) => directory_images(&file_cwd.get_untracked(), entries, &file_sort.get_untracked(), ""),
+                                                                            _ => Vec::new(),
+                                                                        });
+                                                                        open_folder_file(full_open.clone(), images, modal_artifact, modal_folder_images);
                                                                     }>
                                                                         <span class="fb-icon">{compose_icon("doc")}</span>
                                                                         <span class="fb-name">{name}</span>
@@ -18943,6 +18960,14 @@ fn App() -> impl IntoView {
                                                             let download_uri = context_menu::remote_file_download_uri(&source, &full);
                                                             let preview_path = format!("remote:{source}:{full}");
                                                             let preview_key = preview_path.clone();
+                                                            let remote_prefix = format!("remote:{source}:");
+                                                            let open_remote = Rc::new(move |path: String| {
+                                                                let images = remote_file_entries.with_untracked(|entries| {
+                                                                    directory_images(&remote_file_cwd.get_untracked(), entries, &file_sort.get_untracked(), &remote_prefix)
+                                                                });
+                                                                open_folder_file(path, images, modal_artifact, modal_folder_images);
+                                                            });
+                                                            let open_remote_key = open_remote.clone();
                                                             // The row can't be a <button> (it nests the download
                                                             // one), so spell out the button semantics the local
                                                             // rows get for free.
@@ -18951,12 +18976,12 @@ fn App() -> impl IntoView {
                                                                     data-remote-context=source.clone()
                                                                     role="button" tabindex="0"
                                                                     on:click=move |_| {
-                                                                        open_workspace_file(preview_path.clone(), modal_artifact);
+                                                                        open_remote(preview_path.clone());
                                                                     }
                                                                     on:keydown=move |ev: web_sys::KeyboardEvent| {
                                                                         if ev.key() == "Enter" || ev.key() == " " {
                                                                             ev.prevent_default();
-                                                                            open_workspace_file(preview_key.clone(), modal_artifact);
+                                                                            open_remote_key(preview_key.clone());
                                                                         }
                                                                     }>
                                                                     <span class="fb-icon">{compose_icon("doc")}</span>
