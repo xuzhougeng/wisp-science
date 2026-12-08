@@ -207,11 +207,47 @@ the last conversation was the same before and after.
 
 ## Diagnostics and regression checks
 
-The application log includes `session transcript queried` with `sql_ms`, message
-and event counts, and `session transcript loaded` with `total_ms`, item count,
-encoded response bytes, and whether the request was for an older page. SQL timing
-includes the store read/projection, but excludes waiting for event-writer flushes;
-total timing includes those waits and response preparation.
+The application log has two lines per conversation load. All times are whole
+milliseconds.
+
+`session transcript queried` is the store read:
+
+| Field | What it covers |
+| --- | --- |
+| `sql_ms` | The whole read. It excludes waiting for event-writer flushes |
+| `turns_ms` | Finding the page's turns, including the budget check |
+| `outline_messages_ms` | Reading every saved question and reply of the conversation, for the outline |
+| `outline_events_ms` | Scanning the conversation's whole event log, for the outline and message boundaries |
+| `messages_ms` | The page's messages, read and decoded |
+| `events_ms` | The page's visual events |
+| `extras_ms` | Reviews, resource links, branch merges and the latest sequence |
+| `messages`, `events` | Rows in the page |
+
+The two `outline_*` fields grow with the whole conversation; the others grow
+with the page.
+
+`session transcript loaded` is the whole command:
+
+| Field | What it covers |
+| --- | --- |
+| `total_ms` | The whole command, including flush waits and response preparation |
+| `read_ms` | Flush waits plus the store read above |
+| `state_ms` | Window bookkeeping on a first page: presentations, branches, binding the window to the conversation, marking it seen, the turn queue |
+| `items_ms` | Turning the page into transcript items |
+| `context_ms` | Context epochs, the in-context marker and the archive flag |
+| `serialize_ms` | Encoding the response once to count `response_bytes`. The IPC layer encodes it again after the command returns, which the command cannot time, so read this as the cost of that second pass too |
+| `items`, `response_bytes`, `paginated` | Size of the response and whether it was an older page |
+
+To split what the window waited for `load_session` (the `load_session` backend
+call row in Performance diagnostics):
+
+- Store read: `sql_ms`, and its parts.
+- Backend work around it: `total_ms - sql_ms`, and its parts.
+- Transfer and queueing: the window's wait minus `total_ms`. This is the second
+  encoding, the hop into the WebView, parsing the reply there, and any time the
+  reply waited for a busy main thread; those are not separated.
+- In the window after the reply: `transcript.decode`, `transcript.restore` and
+  `transcript.publish`; see [Performance diagnostics](performance-diagnostics.md).
 
 WebView health snapshots retain lifetime `longest_task_ms` and add
 `recent_longest_task_ms`, aggregated until the next minute log. They also report

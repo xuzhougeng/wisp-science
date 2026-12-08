@@ -31,7 +31,7 @@ Labels come from these sources:
 
 | Label | Source |
 | --- | --- |
-| `transcript.project`, `transcript.render_row`, `transcript.replace`, `stream.flush_deltas`, `markdown.render`, `markdown.enrich` | `perf_scope` calls in the UI crate |
+| `transcript.decode`, `transcript.restore`, `transcript.publish`, `transcript.project`, `transcript.render_row`, `transcript.replace`, `stream.flush_deltas`, `markdown.render`, `markdown.enrich` | `perf_scope` calls in the UI crate |
 | `event:<name>`, `event:agent.<Variant>` | The Tauri event a handler ran for. Only the streaming `agent` event is split by its variant name |
 | `<command>`, and `ipc:<command>` on a slow frame | The backend command |
 | `click button.side-item`, `keydown textarea#composer-input`, and `input:click …` on a slow frame | Event type, then the nearest control: its `data-perf` value, or its tag with its first class (or, without a class, its id when the id has no digits) |
@@ -43,6 +43,12 @@ content. `markdown.enrich` counts the pass that turns that HTML into links,
 chips and copy controls; it is not cached and runs again whenever something a
 block reads changes, so a count far above `markdown.render` means rendered
 blocks are being redone.
+
+The three labels for a loaded conversation page follow its path through the
+window: `transcript.decode` turns the backend reply into Rust structures,
+`transcript.restore` turns those into transcript items, and
+`transcript.publish` hands them to the view, which runs row rendering
+(`transcript.render_row`, counted on its own row as well) before it returns.
 
 A click on a sidebar conversation is timed to the frame that highlights its
 row. The transcript swap runs in the task after that frame, so a slow swap

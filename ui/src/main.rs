@@ -7698,6 +7698,8 @@ fn App() -> impl IntoView {
                 .await
                 .map_err(js_error_text)
                 .and_then(|value| {
+                    // The reply as a JS value becomes Rust structures here.
+                    let _perf = crate::bindings::perf_scope("transcript.decode");
                     serde_wasm_bindgen::from_value::<LoadedSessionPage>(value)
                         .map_err(|error| error.to_string())
                 });
@@ -7729,9 +7731,11 @@ fn App() -> impl IntoView {
                         return;
                     }
                 };
+                let restore_perf = crate::bindings::perf_scope("transcript.restore");
                 let mut chats: Vec<ChatItem> =
                     page.items.into_iter().map(LoadedItem::into_chat).collect();
                 settle_question_cards(&mut chats);
+                drop(restore_perf);
                 // A just-submitted optimistic turn may not have reached storage
                 // yet. An empty snapshot cannot erase its visible live rows.
                 if chats.is_empty() && running.get_untracked().contains(&id) {
@@ -7769,6 +7773,9 @@ fn App() -> impl IntoView {
                     });
                 }
                 chats.retain(|row| !matches!(row, ChatItem::ApprovalPending { .. }));
+                // Publishing the page runs every dependent effect before it
+                // returns, row rendering included (`transcript.render_row`).
+                let publish_perf = crate::bindings::perf_scope("transcript.publish");
                 batch(|| {
                     native_approval_ids.update(|all| {
                         all.remove(&id);
@@ -7840,6 +7847,7 @@ fn App() -> impl IntoView {
                     items.set(chats);
                     transcript_loading.set(None);
                 });
+                drop(publish_perf);
                 for presentation in page.presentations {
                     if presentation.presentation_kind == "mcp_app" {
                         show_mcp_app.call((id.clone(), presentation.payload, false));

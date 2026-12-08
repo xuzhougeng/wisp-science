@@ -213,6 +213,10 @@ struct SessionEventIndex {
     outline: Vec<(Option<i64>, wisp_dto::SessionOutlineItem)>,
     /// `(event seq, message seq)` of every `MessageBoundary`, in event order.
     boundaries: Vec<(i64, i64)>,
+    /// Reading every saved question and reply for the legacy part of the outline.
+    outline_messages_ms: u64,
+    /// Scanning the conversation's whole event log for turns and boundaries.
+    outline_events_ms: u64,
 }
 
 impl SessionEventIndex {
@@ -228,6 +232,32 @@ impl SessionEventIndex {
     }
 }
 
+/// Where one transcript page read spent its time, in milliseconds. The two
+/// `outline_*` parts read the whole conversation whatever the page size; the
+/// rest reads the page. Logged by the desktop to tell a slow open apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptPageTimings {
+    /// Finding the page's turns, including the budget check.
+    pub turns_ms: u64,
+    /// Every saved question and reply, for the outline's legacy prefix.
+    pub outline_messages_ms: u64,
+    /// The whole event log, for the outline and message boundaries.
+    pub outline_events_ms: u64,
+    /// The page's messages, read and decoded.
+    pub messages_ms: u64,
+    /// The page's visual events, with the output replay cap applied.
+    pub events_ms: u64,
+    /// Reviews, resource links, branch merges and the latest sequence.
+    pub extras_ms: u64,
+}
+
+/// Milliseconds since `started`, then restart it: one lap of a page read.
+fn lap_ms(started: &mut std::time::Instant) -> u64 {
+    let elapsed = started.elapsed().as_millis() as u64;
+    *started = std::time::Instant::now();
+    elapsed
+}
+
 /// One bounded, turn-aligned slice of a saved conversation.
 pub struct SessionTranscriptPage {
     pub messages: Vec<(i64, Message)>,
@@ -241,6 +271,7 @@ pub struct SessionTranscriptPage {
     /// Message-only legacy prefix preceding visual events. None is the old
     /// message fallback; Some(0) prevents compacted context leaking into UI.
     pub event_message_prefix_len: Option<usize>,
+    pub timings: TranscriptPageTimings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -1971,6 +2002,8 @@ impl Store {
             .await;
         }
         let limit = turn_limit.max(1);
+        let mut timings = TranscriptPageTimings::default();
+        let mut lap = std::time::Instant::now();
         // Paging walks the live log: compaction copies (checkpoint, retained
         // tail) have no visual events of their own and would otherwise count
         // as extra user turns and push the page window past the last boundary.
@@ -1993,7 +2026,11 @@ impl Store {
         // Visual indices must use the same history as the outline. Model
         // sequence numbers are reused after compaction, while event sequence
         // numbers remain monotonic.
+        timings.turns_ms = lap_ms(&mut lap);
         let index = self.session_event_index(frame_id).await?;
+        timings.outline_messages_ms = index.outline_messages_ms;
+        timings.outline_events_ms = index.outline_events_ms;
+        lap = std::time::Instant::now();
         let end_event_seq = before_seq.map_or(i64::MAX, |before| index.boundary_before(before));
         if budget != TranscriptPageBudget::UNBOUNDED && selected.len() > 1 {
             let keep = self
@@ -2028,6 +2065,7 @@ impl Store {
             oldest_available.unwrap_or(0)
         };
         let next_before_seq = has_more.then_some(start_seq);
+        timings.turns_ms += lap_ms(&mut lap);
 
         let rows = sqlx::query(&format!(
             "SELECT seq,role,content,tool_calls,tool_call_id,tool_name,reasoning,ts,model_name \
@@ -2065,6 +2103,8 @@ impl Store {
             ));
         }
 
+        timings.messages_ms = lap_ms(&mut lap);
+
         let latest_seq = self.max_message_seq(frame_id).await?;
 
         let start_event_seq = index.boundary_before(start_seq);
@@ -2095,6 +2135,7 @@ impl Store {
                 })
                 .count()
         });
+        timings.extras_ms = lap_ms(&mut lap);
         let event_rows = sqlx::query(
             "WITH page_events AS (\
                  SELECT seq,event_json,json_extract(event_json,'$.kind') AS kind \
@@ -2128,6 +2169,7 @@ impl Store {
             .into_iter()
             .map(|row| row.try_get("event_json").map_err(Into::into))
             .collect::<Result<Vec<_>>>()?;
+        timings.events_ms = lap_ms(&mut lap);
 
         let review_rows = sqlx::query(
             "SELECT message_seq,report_json FROM session_reviews WHERE frame_id=? \
@@ -2190,6 +2232,7 @@ impl Store {
             })
             .collect::<Result<Vec<_>>>()?;
 
+        timings.extras_ms += lap_ms(&mut lap);
         Ok((
             SessionTranscriptPage {
                 messages,
@@ -2201,6 +2244,7 @@ impl Store {
                 user_offset,
                 latest_seq,
                 event_message_prefix_len,
+                timings,
             },
             index.outline.into_iter().map(|(_, item)| item).collect(),
         ))
@@ -2385,7 +2429,9 @@ impl Store {
     /// over this table parses whole event rows, so the page reader must not
     /// scan a long session's event log once per question it asks of it.
     async fn session_event_index(&self, frame_id: &str) -> Result<SessionEventIndex> {
+        let mut lap = std::time::Instant::now();
         let current = self.load_session_user_messages(frame_id).await?;
+        let outline_messages_ms = lap_ms(&mut lap);
         // Do not load tool dumps or assistant text just to build the index.
         let rows = sqlx::query(
             "SELECT seq,created_at,json_extract(event_json,'$.kind') AS kind, \
@@ -2484,6 +2530,8 @@ impl Store {
         Ok(SessionEventIndex {
             outline,
             boundaries,
+            outline_messages_ms,
+            outline_events_ms: lap_ms(&mut lap),
         })
     }
 
