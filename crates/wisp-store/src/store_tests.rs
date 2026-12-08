@@ -11998,6 +11998,13 @@ async fn chat_search_text_follows_every_rewrite_of_its_message() {
     assert_eq!(hits("needle").await, [12]);
     assert_eq!(hits("替换").await, [11]);
 
+    let target = store
+        .locate_project_chat_match("p", "f", 12)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.body_prefix, "needle answer");
+    assert_eq!(target.peer_count, Some(1));
     // A reader of a database that was never migrated (the read-only native
     // project browser) finds the same messages without the table.
     sqlx::query("ALTER TABLE message_search_text RENAME TO message_search_text_hidden")
@@ -12006,6 +12013,12 @@ async fn chat_search_text_follows_every_rewrite_of_its_message() {
         .unwrap();
     assert_eq!(hits("needle").await, [12]);
     assert_eq!(hits("替换").await, [11]);
+    let legacy_target = store
+        .locate_project_chat_match("p", "f", 12)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(legacy_target, target);
     sqlx::query("ALTER TABLE message_search_text_hidden RENAME TO message_search_text")
         .execute(&store.pool)
         .await

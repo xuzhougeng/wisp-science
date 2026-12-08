@@ -631,7 +631,7 @@
 /* No scroll-behavior:smooth here: streaming row rebuilds clamp scrollTop
    instantly while the follow snap-back would animate, so the view visibly
    bounces up and down on every thinking delta. Snaps must be instant. */
-.chat-stage { position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.chat-stage { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .chat-find { position: absolute; top: 8px; right: 20px; z-index: 5; display: flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: calc(100% - 32px); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow-sm); }
 .chat-find input { min-width: 0; width: 210px; padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-app); color: var(--text); font: inherit; font-size: calc(13px * var(--ui-font-scale, 1)); }
 .chat-find-count { flex-shrink: 0; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -640,6 +640,11 @@
 .chat-find button:disabled { opacity: .4; cursor: default; }
 .chat-find svg { width: 18px; height: 18px; }
 ::highlight(wisp-find) { background-color: #ffe082; color: #241d00; }
+::highlight(wisp-project-match) { background-color: #ffd361; color: #241800; }
+.chat-search-return { flex: 0 0 auto; display: flex; gap: .6em; align-items: center; padding: .35em .8em; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
+.chat-search-return .saved-excerpt, #project-match-excerpt { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 6em; overflow: auto; }
+#project-match-excerpt { padding: .6em; background: var(--bg-sunken); }
+#project-match-excerpt strong { display: block; }
 ::highlight(wisp-find-active) { background-color: #ff963d; color: #201000; }
 .chat { flex: 1 1 auto; min-width: 0; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; }
 .thread {

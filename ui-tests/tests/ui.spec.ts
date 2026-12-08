@@ -2134,6 +2134,36 @@ test("assistant markdown table can be copied separately", async ({ page, context
   );
 });
 
+test("wide generated tables open over their reply and Escape returns to it", async ({ page }) => {
+  await enterApp(page);
+  await composer(page).fill("MDTABLE-WIDE");
+  await page.getByRole("button", { name: "Send" }).click();
+  const card = page.locator('.message-artifact-card[data-artifact-name="Table 1"]');
+  await card.click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".expanded-table")).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await card.click();
+  const dialog = page.getByRole("dialog", { name: "Table 1", exact: true });
+  await expect(dialog.getByRole("columnheader")).toHaveCount(5);
+  expect(await dialog.evaluate(el => el.getBoundingClientRect().width / window.innerWidth)).toBeGreaterThan(0.85);
+  await expect(dialog.getByRole("cell", { name: "Root" })).toBeInViewport();
+  await dialog.getByRole("button", { name: "Close preview" }).click();
+  await expect(card).toBeInViewport();
+});
+
+test("expanding a small table keeps the right pane preview underneath", async ({ page }) => {
+  await enterApp(page);
+  await composer(page).fill("MDTABLE");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.locator('.message-artifact-card[data-artifact-name="Table 1"]').click();
+  const preview = page.locator('.rp-view[data-preview-kind="table"]');
+  await preview.getByRole("button", { name: "Expand table" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".expanded-table")).toHaveCount(0);
+  await expect(preview.getByRole("cell", { name: "2.62" })).toBeVisible();
+});
+
 test("assistant markdown code block can be copied separately", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await enterApp(page);

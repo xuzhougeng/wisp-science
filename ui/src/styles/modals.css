@@ -1025,6 +1025,9 @@ textarea.host-input { min-height:64px; resize:vertical; }
 .artifact-modal { max-width: min(880px, 94vw); width: 100%; gap: 10px; min-width: 0; }
 .artifact-modal:not(.html-preview) { overflow: hidden; }
 .artifact-modal.html-preview { max-width: min(1240px, 97vw); }
+.artifact-modal.expanded-table { width: 96vw; max-width: 96vw; max-height: 90vh; }
+.expanded-table .tbl-card { min-width: 0; min-height: 0; overflow: auto; }
+.expanded-table .tbl-wrap { max-height: 70vh; }
 .artifact-modal .am-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; min-width: 0; }
 .artifact-modal .am-head .spacer { flex: 1; }
 .artifact-modal .am-name { font-weight: 600; font-size: calc(14px * var(--ui-font-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

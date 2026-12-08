@@ -5,7 +5,20 @@ use wisp_dto::{
     ProjectChatSearchCursor, ProjectChatSearchHit, ProjectChatSearchPage, ProjectChatSearchTarget,
 };
 
+// Read-only databases opened before migration 0071 need the same decoding
+// and damaged-JSON behavior for search results and location hints.
+const LEGACY_BODY: &str = "CASE WHEN NOT json_valid(m.content) THEN '' \
+    WHEN json_type(m.content)='text' THEN json_extract(m.content, '$') \
+    WHEN json_type(m.content)='array' THEN COALESCE((SELECT group_concat(json_extract(part.value, '$.text'), char(10)) \
+        FROM json_each(m.content) part WHERE json_extract(part.value, '$.type')='text'), '') \
+    ELSE '' END";
+
 impl Store {
+    async fn has_message_search_text(&self) -> Result<bool> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_search_text')")
+            .fetch_one(&self.pool).await?)
+    }
+
     /// Visual event-backed outlines intentionally omit message cursors (legacy
     /// compaction could renumber them). Align the saved questions with the
     /// visual history before resolving a hit; never guess among repeated runs
@@ -20,15 +33,22 @@ impl Store {
             return Box::pin(store.locate_project_chat_match(project_id, session_id, message_seq))
                 .await;
         }
-        let exists: bool = sqlx::query_scalar(&format!(
-            "SELECT EXISTS(SELECT 1 FROM messages m JOIN frames f ON f.id=m.frame_id \
+        let (body, text_join) = if self.has_message_search_text().await? {
+            (
+                "s.body",
+                "JOIN message_search_text s ON s.frame_id=m.frame_id AND s.seq=m.seq",
+            )
+        } else {
+            (LEGACY_BODY, "")
+        };
+        let identity: Option<(String, Option<String>, String)> = sqlx::query_as(&format!(
+            "SELECT m.role, m.tool_name, substr({body}, 1, 192) FROM messages m {text_join} JOIN frames f ON f.id=m.frame_id \
              WHERE f.project_id=? AND f.parent_frame_id=f.id AND f.exploration_id IS NULL \
-             AND m.frame_id=? AND m.seq=? AND m.role IN ('user','assistant','tool') AND {LIVE_LOG_ROWS})"
-        )).bind(project_id).bind(session_id).bind(message_seq).fetch_one(&self.pool).await?;
-        anyhow::ensure!(
-            exists,
-            "The matching message is no longer available in this project"
-        );
+             AND m.frame_id=? AND m.seq=? AND m.role IN ('user','assistant','tool') AND {LIVE_LOG_ROWS}"
+        )).bind(project_id).bind(session_id).bind(message_seq).fetch_optional(&self.pool).await?;
+        let (role, tool_name, body_prefix) = identity.ok_or_else(|| {
+            anyhow::anyhow!("The matching message is no longer available in this project")
+        })?;
         let questions = self.load_session_user_messages(session_id).await?;
         let Some(index) = questions.iter().rposition(|(seq, ..)| *seq <= message_seq) else {
             return Ok(None);
@@ -58,9 +78,25 @@ impl Store {
             }
             base
         };
+        let before_seq = questions.get(index + 1).map(|(seq, ..)| *seq);
+        let peer_count: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM messages m {text_join} WHERE m.frame_id=?1 AND m.seq>=?2 \
+             AND (?3 IS NULL OR m.seq<?3) AND m.role=?4 AND m.tool_name IS ?5 \
+             AND ({body})<>'' AND {LIVE_LOG_ROWS}"
+        ))
+        .bind(session_id)
+        .bind(questions[index].0)
+        .bind(before_seq)
+        .bind(role)
+        .bind(&tool_name)
+        .fetch_one(&self.pool)
+        .await?;
         Ok(Some(ProjectChatSearchTarget {
             user_index: outline[base + index].user_index,
-            before_seq: questions.get(index + 1).map(|(seq, ..)| *seq),
+            before_seq,
+            tool_name,
+            peer_count: Some(peer_count as usize),
+            body_prefix,
         }))
     }
 
@@ -98,26 +134,14 @@ impl Store {
         // project database the desktop has not opened since the upgrade) may
         // still see a database without that table. It decodes the same text
         // from `messages` on the fly: slower, same rows.
-        let indexed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
-             WHERE type='table' AND name='message_search_text')",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        let source = if indexed {
-            "m.body FROM message_search_text m"
+        let (body, table) = if self.has_message_search_text().await? {
+            ("m.body", "message_search_text")
         } else {
-            "CASE WHEN NOT json_valid(m.content) THEN '' \
-                WHEN json_type(m.content)='text' THEN json_extract(m.content, '$') \
-                WHEN json_type(m.content)='array' THEN COALESCE((\
-                    SELECT group_concat(json_extract(part.value, '$.text'), char(10)) \
-                    FROM json_each(m.content) part \
-                    WHERE json_extract(part.value, '$.type')='text'\
-                ), '') ELSE '' END AS body FROM messages m"
+            (LEGACY_BODY, "messages")
         };
         let rows = sqlx::query(&format!(
             "WITH texts AS (\
-                SELECT m.frame_id, m.seq, m.role, m.ts, {source} \
+                SELECT m.frame_id, m.seq, m.role, m.ts, {body} AS body FROM {table} m \
                 JOIN frames f ON f.id=m.frame_id \
                 WHERE f.project_id=?1 AND f.parent_frame_id=f.id \
                     AND f.exploration_id IS NULL \

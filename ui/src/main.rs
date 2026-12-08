@@ -1930,12 +1930,25 @@ fn App() -> impl IntoView {
     let command_palette_open = create_rw_signal(false);
     let show_shelved_sessions = create_rw_signal(false);
     let project_chat_search_open = create_rw_signal(false);
-    let pending_chat_search_jump = create_rw_signal(None::<(String, ProjectChatSearchTarget, u64)>);
+    let chat_search_bookmark = store_value(None::<project_chat_search::SearchBookmark>);
+    let chat_search_hit = create_rw_signal(None::<ProjectChatSearchHit>);
+    let search_excerpt_visible = create_rw_signal(false);
+    let search_step_row = create_rw_signal(None::<usize>);
+    let clear_search_hit = move || {
+        chat_search_hit.set(None);
+        search_step_row.set(None);
+        search_excerpt_visible.set(false);
+        chat_find::clear_project_match();
+    };
+    let pending_chat_search_jump =
+        create_rw_signal(None::<(ProjectChatSearchHit, ProjectChatSearchTarget, u64)>);
     let chat_search_project_id =
         create_memo(move |_| project_info.with(|project| project.as_ref().map(|p| p.id.clone())));
     create_effect(move |_| {
         chat_search_project_id.track();
         show_projects.get();
+        chat_search_bookmark.set_value(None);
+        clear_search_hit();
         project_chat_search_open.set(false);
     });
     // The sidebar's Uploads browser belongs to one project, like chat search.
@@ -2410,6 +2423,13 @@ fn App() -> impl IntoView {
             std::time::Duration::from_millis(320),
         );
     };
+    let expanded_table = create_rw_signal(None::<(String, Rc<TableData>)>);
+    create_effect(move |_| {
+        active_session.track();
+        chat_search_project_id.track();
+        show_projects.track();
+        expanded_table.set(None);
+    });
     let modal_artifact = create_rw_signal(None::<ModalArtifact>); // (path, name, kind)
                                                                   // Background output updates change navigation, not the mounted viewer.
                                                                   // Reading `artifacts` in the modal's render closure remounts the image and
@@ -2550,7 +2570,7 @@ fn App() -> impl IntoView {
         &[FILE_SORT_NAME, FILE_SORT_SIZE, FILE_SORT_MODIFIED],
     ));
     let file_sort_menu_open = create_rw_signal(false);
-    let file_entries = create_rw_signal::<Vec<DirEntry>>(vec![]);
+    let file_entries = create_rw_signal(LocalDirectory::Loading);
     let open_workspace_directory = Callback::new(move |path: String| {
         file_source.set("local".into());
         file_query.set(String::new());
@@ -2753,6 +2773,12 @@ fn App() -> impl IntoView {
             if let PreviewData::File { path, kind } = &a.data {
                 modal_artifact.set(Some((path.clone(), a.name.clone(), kind.clone())));
             } else {
+                if let PreviewData::Table(table) = &a.data {
+                    if table.headers.len() >= 5 || table.rows.iter().any(|row| row.len() >= 5) {
+                        expanded_table.set(Some((a.name.clone(), table.clone())));
+                        return;
+                    }
+                }
                 ensure_right_tab(RightTab::Artifacts, show_right, open_right_tabs, right_tab);
                 open_art_preview(idx);
             }
@@ -7517,6 +7543,7 @@ fn App() -> impl IntoView {
     );
 
     let load_session = Callback::new(move |id: String| {
+        clear_search_hit();
         let switch_token = crate::bindings::begin_transcript_switch();
         let epoch = batch(|| {
             transcript_page_error.set(None);
@@ -8525,9 +8552,57 @@ fn App() -> impl IntoView {
     })));
 
     let outline_jump_request = store_value(0_u64);
-    let jump_to_conversation_outline =
-        Callback::new(move |(target, before_seq): (usize, Option<i64>)| {
+    let finish_history_jump =
+        move |user_index: usize,
+              search: Option<(ProjectChatSearchHit, ProjectChatSearchTarget)>| {
+            let Some((hit, target)) = search else {
+                jump_chat_to_user(user_index);
+                return;
+            };
+            let offset = transcript_pages
+                .with_untracked(|pages| pages.get(&hit.session_id).map_or(0, |p| p.user_offset));
+            let row = items.with_untracked(|items| {
+                project_chat_search::matching_row(items, offset, &target, &hit)
+            });
+            let Some(index) = row else {
+                search_excerpt_visible.set(true);
+                jump_chat_to_user(user_index);
+                return;
+            };
+            search_step_row.set(Some(index));
+            let request = outline_jump_request.get_value();
+            request_animation_frame(move || {
+                if outline_jump_request.get_value() != request
+                    || active_session.get_untracked().as_ref() != Some(&hit.session_id)
+                    || !chat_search_hit.with_untracked(|current| current.as_ref() == Some(&hit))
+                {
+                    return;
+                }
+                let shown = chat_find::reveal_project_match(
+                    index,
+                    &hit.role,
+                    &hit.before,
+                    &hit.matched,
+                    &hit.after,
+                    &t(locale.get_untracked(), "chat_search.saved_match"),
+                );
+                search_step_row.set(None);
+                search_excerpt_visible.set(!shown);
+                if !shown {
+                    jump_chat_to_user(user_index);
+                }
+            });
+        };
+    let jump_to_conversation_outline = Callback::new(
+        move |(target, before_seq, search): (
+            usize,
+            Option<i64>,
+            Option<(ProjectChatSearchHit, ProjectChatSearchTarget)>,
+        )| {
             outline_jump_request.update_value(|request| *request += 1);
+            if search.is_none() {
+                clear_search_hit();
+            }
             let request = outline_jump_request.get_value();
             let load_epoch = transcript_load_epoch.get_untracked();
             let Some(id) = active_session.get_untracked() else {
@@ -8544,14 +8619,14 @@ fn App() -> impl IntoView {
                     pages.entry(id).or_default().window_user_start =
                         target.saturating_sub(user_offset);
                 });
-                conversation_outline_selected.set(Some(target));
-                jump_chat_to_user(target);
+                conversation_outline_selected.set(search.is_none().then_some(target));
+                finish_history_jump(target, search);
                 return;
             }
             if busy.get_untracked() {
                 return;
             }
-            conversation_outline_selected.set(Some(target));
+            conversation_outline_selected.set(search.is_none().then_some(target));
             transcript_page_error.set(None);
             spawn_local(async move {
                 let mut cursor = before_seq;
@@ -8642,14 +8717,15 @@ fn App() -> impl IntoView {
                 });
                 if active_session.get_untracked().as_deref() == Some(id.as_str()) {
                     items.set(chats);
-                    jump_chat_to_user(target);
+                    finish_history_jump(target, search);
                 } else {
                     transcripts.update(|saved| {
                         saved.insert(id.clone(), chats);
                     });
                 }
             });
-        });
+        },
+    );
 
     let open_chat_search_hit = Callback::new(move |hit: ProjectChatSearchHit| {
         let Some(project_id) = chat_search_project_id.get_untracked() else {
@@ -8664,6 +8740,8 @@ fn App() -> impl IntoView {
             None,
         )));
         load_session.call(hit.session_id.clone());
+        chat_search_hit.set(Some(hit.clone()));
+        search_excerpt_visible.set(true);
         let epoch = transcript_load_epoch.get_untracked();
         spawn_local(async move {
             let args = to_value(&serde_json::json!({
@@ -8680,13 +8758,12 @@ fn App() -> impl IntoView {
             if transcript_load_epoch.get_untracked() != epoch
                 || active_session.get_untracked().as_deref() != Some(hit.session_id.as_str())
                 || chat_search_project_id.get_untracked().as_deref() != Some(project_id.as_str())
+                || !chat_search_hit.with_untracked(|current| current.as_ref() == Some(&hit))
             {
                 return;
             }
             match result {
-                Ok(Some(target)) => {
-                    pending_chat_search_jump.set(Some((hit.session_id, target, epoch)))
-                }
+                Ok(Some(target)) => pending_chat_search_jump.set(Some((hit, target, epoch))),
                 Ok(None) => show_toast(&t(
                     locale.get_untracked(),
                     "chat_search.location_unavailable",
@@ -8696,9 +8773,10 @@ fn App() -> impl IntoView {
         });
     });
     create_effect(move |_| {
-        let Some((id, target, epoch)) = pending_chat_search_jump.get() else {
+        let Some((hit, target, epoch)) = pending_chat_search_jump.get() else {
             return;
         };
+        let id = hit.session_id.clone();
         if active_session.get().as_deref() != Some(id.as_str())
             || transcript_load_epoch.get() != epoch
         {
@@ -8715,6 +8793,7 @@ fn App() -> impl IntoView {
         request_animation_frame(move || {
             if transcript_load_epoch.get_untracked() != epoch
                 || active_session.get_untracked().as_deref() != Some(id.as_str())
+                || !chat_search_hit.with_untracked(|current| current.as_ref() == Some(&hit))
             {
                 return;
             }
@@ -8730,7 +8809,11 @@ fn App() -> impl IntoView {
                 show_toast(&t(locale.get_untracked(), "chat_search.wait_for_turn"));
                 return;
             }
-            jump_to_conversation_outline.call((target.user_index, target.before_seq));
+            jump_to_conversation_outline.call((
+                target.user_index,
+                target.before_seq,
+                Some((hit, target)),
+            ));
         });
     });
 
@@ -11244,6 +11327,11 @@ fn App() -> impl IntoView {
             delete_confirm.set(None);
             return;
         }
+        if expanded_table.get().is_some() {
+            ev.prevent_default();
+            expanded_table.set(None);
+            return;
+        }
         if modal_artifact.get().is_some() {
             ev.prevent_default();
             modal_artifact.set(None);
@@ -13079,7 +13167,12 @@ fn App() -> impl IntoView {
             on_action=palette_action />
         <CommandPalette open=command_palette_open current_project_id=palette_project_id
             can_search_project=Signal::derive(move || has_current_project.get() && !assistant_mode.get())
-            on_search_project=Callback::new(move |_| project_chat_search_open.set(true))
+            on_search_project=Callback::new(move |query: String| {
+                if !query.trim().is_empty() && !chat_search_bookmark.with_value(|saved| saved.as_ref().is_some_and(|s| s.query == query)) {
+                    chat_search_bookmark.set_value(Some(project_chat_search::SearchBookmark::from_query(query)));
+                }
+                project_chat_search_open.set(true);
+            })
             privacy_ready=privacy_ready
             privacy_mode_active=privacy_mode_active
             privacy_hidden_project_ids=privacy_hidden_project_ids
@@ -13097,7 +13190,7 @@ fn App() -> impl IntoView {
                 on_attach=Callback::new(move |path: String| { let _ = attach_ready_path(attachments, path); }) />
         })}
         {move || project_chat_search_open.get().then(|| project_info.get()).flatten().map(|project| view! {
-            <project_chat_search::ProjectChatSearch project_id=project.id project_name=project.name locale=locale
+            <project_chat_search::ProjectChatSearch project_id=project.id project_name=project.name locale=locale bookmark=chat_search_bookmark
                 on_close=Callback::new(move |_| project_chat_search_open.set(false)) on_open=open_chat_search_hit />
         })}
         <PrivacyModeModal
@@ -14456,6 +14549,19 @@ fn App() -> impl IntoView {
                 aria-label=move || t(locale.get(), "center.resize_split")
                 on:mousedown=on_center_split_resize_start></div>
             <div class="chat-stage" class:center-hidden=move || center_file_open.get() && !center_split.get()>
+            {move || chat_search_hit.get().filter(|hit| active_session.get().as_ref() == Some(&hit.session_id)).map(|hit| view! {
+                <nav class="chat-search-return" aria-label=t(locale.get(), "chat_search.title")>
+                    <button type="button" class="btn-ghost" on:click=move |_| project_chat_search_open.set(true)>
+                        {t(locale.get(), "chat_search.back")}</button>
+                    <Show when=move || search_excerpt_visible.get()>
+                        <span class="saved-excerpt" aria-label=t(locale.get(), "chat_search.saved_match")>
+                            <strong>{t(locale.get(), "chat_search.saved_match")}" · "</strong>{hit.before.clone()}<mark>{hit.matched.clone()}</mark>{hit.after.clone()}
+                        </span>
+                    </Show>
+                    <button type="button" class="icon-btn" aria-label=t(locale.get(), "chat_search.close")
+                        on:click=move |_| clear_search_hit()>{compose_icon("close")}</button>
+                </nav>
+            })}
             <Show when=move || chat_find_open.get()>
                 <chat_find::ChatFindBar open=chat_find_open locale=locale />
             </Show>
@@ -15298,6 +15404,7 @@ fn App() -> impl IntoView {
                                                 None,
                                                 group_id,
                                                 step_disclosure_state,
+                                                search_step_row.read_only(),
                                             )
                                         }</div>
                                     }.into_view()
@@ -15314,6 +15421,7 @@ fn App() -> impl IntoView {
                                                 duration_ms,
                                                 group_id,
                                                 step_disclosure_state,
+                                                search_step_row.read_only(),
                                             )
                                         }</div>
                                     }.into_view()
@@ -15494,7 +15602,7 @@ fn App() -> impl IntoView {
                                             .contains(&target)
                                     }
                                     on:click=move |_| {
-                                        jump_to_conversation_outline.call((target, before_seq));
+                                        jump_to_conversation_outline.call((target, before_seq, None));
                                     }
                                 >
                                     <span class="conversation-outline-number" aria-hidden="true">
@@ -18157,6 +18265,11 @@ fn App() -> impl IntoView {
                                                         <span class=format!("rp-badge {}", cur.kind)>{cur.kind.to_string()}</span>
                                                         <span class="rp-view-name">{cur.name.clone()}</span>
                                                         <div class="spacer"></div>
+                                                        {if let PreviewData::Table(table) = &cur.data {
+                                                            let expanded = (cur.name.clone(), table.clone());
+                                                            Some(view! { <button type="button" class="btn-ghost" on:click=move |_| expanded_table.set(Some(expanded.clone()))>
+                                                                {t(loc, "artifact.expand_table")}</button> })
+                                                        } else { None }}
                                                         <button class="icon-btn" type="button"
                                                             title=move || t(locale.get(), "right.close_preview")
                                                             on:click=move |_| show_art_preview.set(false)>{compose_icon("close")}</button>
@@ -18498,23 +18611,38 @@ fn App() -> impl IntoView {
                                                         }).collect_view()
                                                     } else {
                                                         let sort = file_sort.get();
-                                                        let mut entries = file_entries.get();
+                                                        let Some(project) = project_info.get() else {
+                                                            return view! { <p class="rp-empty">{t(loc, "files.choose_project")}</p> }.into_view();
+                                                        };
+                                                        let mut entries = match file_entries.get() {
+                                                            LocalDirectory::Loading => return view! {
+                                                                <p class="rp-empty" role="status">{t(loc, "loading")}</p>
+                                                            }.into_view(),
+                                                            LocalDirectory::Failed(error) => return view! {
+                                                                <div class="rp-empty" role="alert"><p>{error}</p>
+                                                                    <button class="btn-ghost" on:click=move |_| refresh_dir(file_cwd, file_entries)>{t(loc, "files.refresh")}</button>
+                                                                </div>
+                                                            }.into_view(),
+                                                            LocalDirectory::Ready(entries) => entries,
+                                                        };
                                                         sort_dir_entries(&mut entries, &sort);
                                                         if entries.is_empty() {
-                                                            // Nothing listed also covers "the tab
-                                                            // was opened before a project was", so
-                                                            // the whole block re-runs the sidebar
-                                                            // Files action instead of just saying
-                                                            // the folder is empty.
+                                                            let cwd = file_cwd.get();
+                                                            let path = if cwd == "." {
+                                                                project.root
+                                                            } else if project.root.contains('\\') {
+                                                                join_path(&project.root, &cwd).replace('/', "\\")
+                                                            } else {
+                                                                join_path(&project.root, &cwd)
+                                                            };
                                                             return view! {
-                                                                <button type="button" class="rp-empty rp-empty-clickable"
-                                                                    title=t(loc, "right.browse_files")
-                                                                    on:click=open_files>
-                                                                    <span class="rp-empty-icon"></span>
-                                                                    <div class="rp-empty-title">{t(loc, "right.no_file.title")}</div>
-                                                                    <p>{t(loc, "right.no_file.body")}</p>
-                                                                    <span class="rp-empty-action">{t(loc, "right.browse_files")}</span>
-                                                                </button>
+                                                                <div class="rp-empty" data-testid="empty-directory">
+                                                                    <strong>{t(loc, "files.empty_directory")}</strong>
+                                                                    <code dir="auto">{path}</code>
+                                                                    <button type="button" class="btn-ghost" on:click=move |_| open_workspace_path_in_system(cwd.clone())>
+                                                                        {t(loc, "files.open_directory")}
+                                                                    </button>
+                                                                </div>
                                                             }.into_view();
                                                         }
                                                         entries.into_iter().map(|e| {
@@ -19895,6 +20023,17 @@ fn App() -> impl IntoView {
             on_save=Callback::new(save_proj_settings)
         />
 
+        {move || expanded_table.get().map(|(name, table)| view! {
+            <div class="overlay" on:click=move |_| expanded_table.set(None)>
+                <section role="dialog" aria-modal="true" aria-label=name.clone() class="modal artifact-modal expanded-table"
+                    on:click=|ev| ev.stop_propagation()>
+                    <div class="am-head"><strong class="am-name">{name.clone()}</strong><div class="spacer"></div>
+                        <button type="button" class="icon-btn" aria-label=t(locale.get(), "right.close_preview")
+                            on:click=move |_| expanded_table.set(None)>{compose_icon("close")}</button></div>
+                    {table_view(&table, locale.get())}
+                </section>
+            </div>
+        })}
         {move || modal_artifact.get().map(|(path, name, kind)| {
             let session = active_session.get();
             view! {

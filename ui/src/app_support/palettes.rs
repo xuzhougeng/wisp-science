@@ -182,7 +182,7 @@ pub(crate) fn CommandPalette(
     open: RwSignal<bool>,
     current_project_id: Signal<Option<String>>,
     can_search_project: Signal<bool>,
-    on_search_project: Callback<()>,
+    on_search_project: Callback<String>,
     privacy_ready: RwSignal<bool>,
     privacy_mode_active: RwSignal<bool>,
     privacy_hidden_project_ids: RwSignal<HashSet<String>>,
@@ -410,8 +410,9 @@ pub(crate) fn CommandPalette(
                     </div>
                     <Show when=move || can_search_project.get()>
                         <button type="button" class="project-chat-search-entry" on:click=move |_| {
+                            let keyword = query.get_untracked();
                             open.set(false);
-                            on_search_project.call(());
+                            on_search_project.call(keyword);
                         }>{compose_icon("chat")}
                             <span>{move || t(locale.get(), "chat_search.entry")}</span>
                             <kbd>{if is_mac() { "⌘⇧F" } else { "Ctrl+Shift+F" }}</kbd>

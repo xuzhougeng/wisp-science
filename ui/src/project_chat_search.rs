@@ -52,6 +52,91 @@ pub(crate) fn covered_by_dialog() -> bool {
     })
 }
 
+/// Resolve within the verified turn. Visual replay can omit or transform saved
+/// messages, so repeated tool calls require a unique matching output excerpt.
+pub(crate) fn matching_row(
+    items: &[ChatItem],
+    user_offset: usize,
+    target: &ProjectChatSearchTarget,
+    hit: &ProjectChatSearchHit,
+) -> Option<usize> {
+    let is_user = |item: &ChatItem| matches!(item, ChatItem::User(_) | ChatItem::QueuedUser { .. });
+    let mut users = items.iter().enumerate().filter(|(_, item)| is_user(item));
+    let (start, _) = users.nth(target.user_index.checked_sub(user_offset)?)?;
+    if hit.role == "user" {
+        return Some(start);
+    }
+    let end = users.next().map_or(items.len(), |(i, _)| i);
+    let candidates: Vec<_> = items[start + 1..end]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let body = match item {
+                ChatItem::Tool { name, output, .. }
+                    if hit.role == "tool"
+                        && target.tool_name.as_ref().is_none_or(|tool| tool == name) =>
+                {
+                    output
+                }
+                ChatItem::Assistant { text, .. } if hit.role == "assistant" && !text.is_empty() => {
+                    text
+                }
+                _ => return None,
+            };
+            Some((start + 1 + i, body))
+        })
+        .collect();
+    if target
+        .peer_count
+        .is_some_and(|count| count != candidates.len())
+    {
+        return None;
+    }
+    if let [(i, body)] = candidates.as_slice() {
+        return (target.peer_count == Some(1) || body.contains(&hit.matched)).then_some(*i);
+    }
+    let context = format!(
+        "{}{}{}",
+        hit.before.strip_prefix('…').unwrap_or(&hit.before),
+        hit.matched,
+        hit.after.strip_suffix('…').unwrap_or(&hit.after)
+    );
+    let mut matches = candidates
+        .iter()
+        .filter(|(_, body)| body.starts_with(&target.body_prefix) && body.contains(&context));
+    if let (Some((index, _)), None) = (matches.next(), matches.next()) {
+        return Some(*index);
+    }
+    // The excerpt can occur beyond the WebView's output cap. Its saved
+    // prefix is still present at the beginning of the corresponding tool row.
+    if target.body_prefix.is_empty() {
+        return None;
+    }
+    let mut prefixes = candidates
+        .iter()
+        .filter(|(_, body)| body.starts_with(&target.body_prefix));
+    let (index, _) = prefixes.next()?;
+    prefixes.next().is_none().then_some(*index)
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SearchBookmark {
+    pub query: String,
+    items: Vec<ProjectChatSearchHit>,
+    cursor: Option<ProjectChatSearchCursor>,
+    active: usize,
+    scroll_top: i32,
+}
+
+impl SearchBookmark {
+    pub fn from_query(query: String) -> Self {
+        Self {
+            query,
+            ..Self::default()
+        }
+    }
+}
+
 /// Escape is owned by the app stack. Each mounted instance belongs to exactly
 /// one project; cleanup invalidates both the debounce and in-flight replies.
 #[component]
@@ -59,15 +144,31 @@ pub(crate) fn ProjectChatSearch(
     project_id: String,
     project_name: String,
     locale: RwSignal<Locale>,
+    bookmark: StoredValue<Option<SearchBookmark>>,
     on_close: Callback<()>,
     on_open: Callback<ProjectChatSearchHit>,
 ) -> impl IntoView {
-    let query = create_rw_signal(String::new());
-    let items = create_rw_signal(Vec::<ProjectChatSearchHit>::new());
-    let cursor = create_rw_signal(None::<ProjectChatSearchCursor>);
+    let saved = bookmark.get_value().unwrap_or_default();
+    let restore_page = Cell::new(!saved.items.is_empty());
+    let query = create_rw_signal(saved.query);
+    let items = create_rw_signal(saved.items);
+    let cursor = create_rw_signal(saved.cursor);
     let loading = create_rw_signal(false);
     let error = create_rw_signal(None::<String>);
-    let active = create_rw_signal(0usize);
+    let active = create_rw_signal(saved.active);
+    let results = create_node_ref::<html::Div>();
+    let open_hit = Callback::new(move |index: usize| {
+        if let Some(hit) = items.with_untracked(|rows| rows.get(index).cloned()) {
+            bookmark.set_value(Some(SearchBookmark {
+                query: query.get_untracked(),
+                items: items.get_untracked(),
+                cursor: cursor.get_untracked(),
+                active: index,
+                scroll_top: results.get_untracked().map_or(0, |el| el.scroll_top()),
+            }));
+            on_open.call(hit);
+        }
+    });
     let generation = Rc::new(Cell::new(0u64));
     let alive = Rc::new(Cell::new(true));
     let timer = Rc::new(Cell::new(None::<TimeoutHandle>));
@@ -120,6 +221,12 @@ pub(crate) fn ProjectChatSearch(
     });
     create_effect(move |_| {
         let q = query.get();
+        if restore_page.replace(false) {
+            if let Some(el) = results.get_untracked() {
+                request_animation_frame(move || el.set_scroll_top(saved.scroll_top));
+            }
+            return;
+        }
         generation.set(generation.get().wrapping_add(1));
         if let Some(timer) = timer.take() {
             timer.clear();
@@ -168,25 +275,22 @@ pub(crate) fn ProjectChatSearch(
                                 }
                                 "Enter" if n > 0 => {
                                     ev.prevent_default();
-                                    if let Some(hit) = items.with_untracked(|rows| rows.get(active.get_untracked()).cloned()) {
-                                        on_open.call(hit);
-                                    }
+                                    open_hit.call(active.get_untracked());
                                 }
                                 _ => {}
                             }
                         } />
                 </div>
                 <p class="project-chat-search-hint">{move || t(locale.get(), "chat_search.scope")}</p>
-                <div class="project-chat-search-results" aria-busy=move || loading.get().to_string()>
+                <div node_ref=results class="project-chat-search-results" aria-busy=move || loading.get().to_string()>
                     {move || items.get().into_iter().enumerate().map(|(index, hit)| {
-                        let selected = hit.clone();
                         let role = match hit.role.as_str() {
                             "user" => "chat_search.user", "tool" => "chat_search.tool", _ => "chat_search.assistant",
                         };
                         view! {
                             <button type="button" class="project-chat-search-result" class:active=move || active.get() == index
                                 data-session-id=hit.session_id data-message-seq=hit.message_seq
-                                on:mousemove=move |_| active.set(index) on:click=move |_| on_open.call(selected.clone())>
+                                on:mousemove=move |_| active.set(index) on:click=move |_| open_hit.call(index)>
                                 <span class="project-chat-search-meta"><strong>{hit.session_title}</strong>
                                     <span>{t(locale.get(), role)}</span><time>{format_message_datetime(hit.ts, locale.get())}</time></span>
                                 <span class="project-chat-search-snippet">{hit.before}<mark>{hit.matched}</mark>{hit.after}</span>

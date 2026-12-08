@@ -32,4 +32,12 @@ pub struct ProjectChatSearchPage {
 pub struct ProjectChatSearchTarget {
     pub user_index: usize,
     pub before_seq: Option<i64>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    /// Saved messages with this role and tool name in the owning turn.
+    #[serde(default)]
+    pub peer_count: Option<usize>,
+    /// Bounded source text to identify truncated visual tool output.
+    #[serde(default)]
+    pub body_prefix: String,
 }

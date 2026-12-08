@@ -14,6 +14,7 @@ test.beforeEach(async ({ page }) => {
     w.__TAURI__.core.invoke = async (cmd: string, args: any) => {
       const arg = (key: string) => args instanceof Map ? args.get(key) : args?.[key];
       if (cmd === "locate_project_chat_match") {
+        if (arg("messageSeq") === 74) return { user_index: 0, before_seq: 101, tool_name: "read", peer_count: 2, body_prefix: "Appendix:" };
         return { user_index: 0, before_seq: 101 };
       }
       if (cmd === "search_project_chats") {
@@ -23,6 +24,10 @@ test.beforeEach(async ({ page }) => {
         w.__chatSearchCalls.push({ query, projectId: arg("projectId"), cursor });
         if (w.__chatSearchFail) throw new Error("Search database unavailable");
         if (query === "slow") await new Promise<void>(resolve => { w.__releaseSlowSearch = resolve; });
+        if (query === "参考文献") return { items: [{
+          session_id: "old-history", session_title: "Saved research discussion",
+          message_seq: 74, role: "tool", ts: 100, before: "Appendix: ", matched: query, after: " [2]",
+        }], next_cursor: null };
         if (!["needle", "slow", "%_"].includes(query)) return { items: [], next_cursor: null };
         const literal = query === "%_";
         const count = literal || query === "slow" ? 1 : 51;
@@ -44,6 +49,10 @@ test.beforeEach(async ({ page }) => {
         return {
           items: [
             { role: "user", text: before ? "Original research question" : "Latest unrelated question" },
+            ...(before ? [
+              { role: "tool", tool_name: "read", ok: true, text: "Introduction: 参考文献 [1]" },
+              { role: "tool", tool_name: "read", ok: true, text: w.__shortenedTool ? "Appendix: … output truncated …" : "Appendix: 参考文献 [2]" },
+            ] : []),
             { role: "assistant", text: before ? "Needle in the saved older reply" : "Latest unrelated answer" },
           ],
           next_before_seq: before ? null : 101,
@@ -75,11 +84,50 @@ test("Search entry finds project-wide message snippets, pages results and opens 
   await dialog(page).getByRole("button", { name: "Load more matches" }).click();
   await expect(dialog(page).locator(".project-chat-search-result")).toHaveCount(51);
   await expect(dialog(page).getByRole("button", { name: "Load more matches" })).toHaveCount(0);
-  await dialog(page).locator(".project-chat-search-result").first().click();
+  const last = dialog(page).locator(".project-chat-search-result").last();
+  await last.scrollIntoViewIfNeeded();
+  const list = dialog(page).locator(".project-chat-search-results");
+  const scroll = await list.evaluate(el => el.scrollTop);
+  expect(scroll).toBeGreaterThan(0);
+  await last.click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(page.locator(".center-tabs > .center-tab").first()).toContainText("Saved research discussion");
   await expect(page.getByText("Needle in the saved older reply", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).__chatSearchLoads)).toEqual([null, 101]);
+  await page.getByRole("button", { name: "Back to search results" }).click();
+  await expect(search(page)).toHaveValue("NEEDLE");
+  await expect(dialog(page).locator(".project-chat-search-result")).toHaveCount(51);
+  await expect(dialog(page).locator(".project-chat-search-result.active")).toContainText("Historical result 51");
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(scroll);
+  expect(await page.evaluate(() => (window as any).__chatSearchCalls.length)).toBe(2);
+});
+
+test("palette carries its query and a tool hit opens only the matching output", async ({ page }) => {
+  await page.keyboard.press("Control+k");
+  await page.locator("#command-palette-input").fill("参考文献");
+  await page.getByRole("button", { name: /Search this project's chat history/ }).click();
+  await expect(search(page)).toHaveValue("参考文献");
+  await dialog(page).locator(".project-chat-search-result").click();
+  await expect(page.locator(".steps .tool-output")).toHaveText("Appendix: 参考文献 [2]");
+  await expect.poll(() => page.evaluate(() => {
+    const ranges = (CSS as any).highlights.get("wisp-project-match");
+    const [match] = ranges ? [...ranges] : [];
+    return [match?.toString(), match?.startContainer.parentElement.closest(".tool-output")?.textContent];
+  })).toEqual(["参考文献", "Appendix: 参考文献 [2]"]);
+  await page.keyboard.press("Control+Shift+f");
+  await expect(search(page)).toHaveValue("参考文献");
+  await expect(dialog(page).locator(".project-chat-search-result.active")).toHaveCount(1);
+});
+
+test("a saved match outside the tool preview stays on its own step", async ({ page }) => {
+  await page.evaluate(() => { (window as any).__shortenedTool = true; });
+  await page.keyboard.press("Control+Shift+f");
+  await search(page).fill("参考文献");
+  await dialog(page).locator(".project-chat-search-result").click();
+  const step = page.locator(".step").filter({ hasText: "Appendix: … output truncated …" });
+  await expect(step.locator("#project-match-excerpt mark")).toHaveText("参考文献");
+  await expect(step.locator(".tool-output")).toBeVisible();
+  await expect(page.locator(".tool-output")).toHaveCount(1);
 });
 
 test("literal snippets are safe text; empty results and failed searches can be retried", async ({ page }) => {

@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResearchJourney {
     pub entries: Vec<ResearchJourneyEntry>,
+    /// Latest visible entry when the desktop requests a shortcut from an empty month.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_entry_at: Option<i64>,
     pub truncated: bool,
     /// Mainline daily recaps in range; never part of `entries`.
     #[serde(default)]

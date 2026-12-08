@@ -20,8 +20,13 @@ keywords are limited to 256 characters. Results show one excerpt per matching
 message, highlighting its first match, with the conversation title, author and
 time. The newest 50 matches appear first; **Load more matches** continues through
 the remaining history. Select a result (or use arrows and Enter) to open its
-conversation and jump to the corresponding question/response turn. Search
-failures offer **Retry search**. Escape closes the topmost open surface first.
+conversation. The sidebar passes your keyword into history search. Opening a match
+reveals its text and expands the matching tool step when needed. If the displayed
+output was shortened or an older record cannot be mapped uniquely, the saved
+excerpt shows the match. **Back to search results** or **Ctrl/Command+Shift+F**
+restores the keyword, loaded pages, selection and scroll position for that project.
+Search failures offer **Retry search**. Escape closes the topmost open surface first.
+
 The searched text is kept in its own table (`message_search_text`): database
 triggers write a message's decoded text there whenever the message is saved,
 rewritten, renumbered or deleted, so a query reads plain strings instead of

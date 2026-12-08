@@ -2194,7 +2194,9 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             const available = mode === "many" ? [...journeyEntries, ...Array.from({length:5},(_,index)=>journeyEntry(`extra-${index}`,"artifact",`additional_${index}.csv`,0,{source_id:`journey-data-extra-${index}`,content_type:"text/csv",version_number:1}))] : journeyEntries;
             const entries = mode === "empty" ? [] : available.filter(e => e.occurred_at >= Number(arg("from")) && e.occurred_at < Number(arg("until")));
             if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-            return {entries, truncated: false, recaps: recapsIn(Number(arg("from")), Number(arg("until")))};
+            const latest = arg("includeLatest") && !entries.length && mode !== "empty" && available.length
+              ? Math.max(...available.map(entry => entry.occurred_at)) : null;
+            return {entries, truncated: false, latest_entry_at: latest, recaps: recapsIn(Number(arg("from")), Number(arg("until")))};
           }
           case "get_daily_recap_automation": return {...automation.daily};
           case "set_daily_recap_automation":
@@ -7443,7 +7445,11 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
               return fid;
             }
             if (String(arg("message") ?? "").includes("MDTABLE")) {
-              const md = [
+              const md = String(arg("message")).includes("MDTABLE-WIDE") ? [
+                "| Sample | Gene | Count | TPM | Tissue |",
+                "|---|---|---:|---:|---|",
+                "| A | Actin | 28 | 2.62 | Root |",
+              ].join("\n") : [
                 "| Tissue | TPM |",
                 "|---|---:|",
                 "| Veg 0DAF | 2.62 |",

@@ -179,7 +179,7 @@ pub(super) fn ResearchJourneyView(
             };
             call::<ResearchJourney>(
                 "get_research_journey",
-                serde_json::json!({"from":from,"until":until}),
+                serde_json::json!({"from":from,"until":until,"includeLatest":day.is_none()}),
             )
             .await
         },
@@ -287,7 +287,20 @@ pub(super) fn ResearchJourneyView(
                             Some(Err(error)) => view!{<div class="journey-empty" role="alert"><h2>{crate::i18n::tr(locale.get(), "journey.could_not_load_research_records")}</h2><p>{error}</p><button class="btn-ghost" on:click=move |_| refresh.update(|n|*n+=1)>{crate::i18n::tr(locale.get(), "journey.try_again")}</button></div>}.into_view(),
                             Some(Ok(data)) => {
                                 let groups=days(&data.entries,&query.get());
-                                if groups.is_empty() { return view!{<div class="journey-empty"><h2>{crate::i18n::tr(locale.get(), "journey.no_records_in_this_view")}</h2><p>{crate::i18n::tr(locale.get(), "journey.choose_another_month_clear_the_search_or_add_a_research_note_conv")}</p></div>}.into_view(); }
+                                if groups.is_empty() {
+                                    let filtered = !query.get().trim().is_empty();
+                                    let latest = data.latest_entry_at.filter(|_| !filtered && focus_day.get().is_none());
+                                    return view! { <div class="journey-empty">
+                                        <h2>{crate::i18n::tr(locale.get(), if filtered { "journey.no_search_results" } else { "journey.no_records_in_this_view" })}</h2>
+                                        {latest.map(|ts| view! {
+                                            <button class="journey-link" on:click=move |_| {
+                                                month.set(month_of(ts));
+                                                selected_date.set(day_key(ts));
+                                            }>{crate::i18n::tf(locale.get(), "journey.latest_record", &[("date", &day_key(ts))])}</button>
+                                        })}
+                                        <p>{crate::i18n::tr(locale.get(), "journey.choose_another_month_clear_the_search_or_add_a_research_note_conv")}</p>
+                                    </div> }.into_view();
+                                }
                                 let first=groups[0].0.clone();
                                 let recaps=data.recaps.into_iter().map(|r|(day_key(r.day_start),r)).collect::<HashMap<_,_>>();
                                 view!{
