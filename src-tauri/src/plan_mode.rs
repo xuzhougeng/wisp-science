@@ -74,10 +74,16 @@ pub(crate) async fn get_session_plan_mode(
 ) -> Result<Option<bool>, String> {
     let project = state.require_active(window.label())?;
     ensure_project_frame(&state.store, &project.id, &session_id).await?;
-    if matches!(state.store.get_acp_session(&session_id).await, Ok(Some(_))) {
-        return Ok(None);
+    Ok(session_plan_mode_toggle(&state.store, &session_id).await)
+}
+
+/// What `get_session_plan_mode` reports for a conversation already checked to
+/// belong to the window's project: `None` when it is ACP-bound.
+pub(crate) async fn session_plan_mode_toggle(store: &Store, session_id: &str) -> Option<bool> {
+    if matches!(store.get_acp_session(session_id).await, Ok(Some(_))) {
+        return None;
     }
-    Ok(Some(session_plan_mode(&state.store, &session_id).await))
+    Some(session_plan_mode(store, session_id).await)
 }
 
 #[tauri::command]

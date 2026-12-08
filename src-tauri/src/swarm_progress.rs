@@ -178,8 +178,22 @@ async fn latest_progress(
     if let Some(progress) = state.swarm_progress.get(session_id) {
         return Ok(Some(progress));
     }
-    let event = state
-        .store
+    saved_progress(&state.store, session_id).await
+}
+
+/// The cached live progress of a conversation, if a batch reported any since
+/// startup.
+pub(crate) fn cached_progress(state: &AppState, session_id: &str) -> Option<SwarmProgress> {
+    state.swarm_progress.get(session_id)
+}
+
+/// The last saved progress snapshot. A batch that was still running when it
+/// was saved reads as paused: nothing drives it after a restart.
+pub(crate) async fn saved_progress(
+    store: &wisp_store::Store,
+    session_id: &str,
+) -> Result<Option<SwarmProgress>, String> {
+    let event = store
         .load_latest_session_presentation(session_id, SWARM_PRESENTATION)
         .await
         .map_err(|e| e.to_string())?;

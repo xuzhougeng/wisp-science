@@ -2162,16 +2162,25 @@ pub async fn get_session_model(
     {
         return Err("Session not found".into());
     }
+    session_model_label(&state.store, &session_id).await
+}
+
+/// What `get_session_model` reports for a conversation already checked to
+/// belong to the window's project.
+pub(crate) async fn session_model_label(
+    store: &wisp_store::Store,
+    session_id: &str,
+) -> Result<String, String> {
     // ACP-bound frames run through the agent, not an HTTP model. Return the
     // agent's label under an `acp:` marker so message badges don't fall back
     // to the active HTTP model.
-    if let Some(agent) = crate::acp::session_agent_id(&state.store, &session_id).await? {
-        let label = crate::acp::profile_label(&state.store, &agent)
+    if let Some(agent) = crate::acp::session_agent_id(store, session_id).await? {
+        let label = crate::acp::profile_label(store, &agent)
             .await
             .unwrap_or(agent);
         return Ok(format!("acp:{label}"));
     }
-    Ok(session_profile_id(&state.store, &session_id).await)
+    Ok(session_profile_id(store, session_id).await)
 }
 
 #[tauri::command]
@@ -2665,16 +2674,24 @@ pub async fn get_session_subagent_model(
     {
         return Err("Session not found".into());
     }
-    let value = state
-        .store
-        .frame_subagent_model(&session_id)
+    session_subagent_model_override(&state.store, &session_id).await
+}
+
+/// What `get_session_subagent_model` reports for a conversation already
+/// checked to belong to the window's project.
+pub(crate) async fn session_subagent_model_override(
+    store: &wisp_store::Store,
+    session_id: &str,
+) -> Result<Option<String>, String> {
+    let value = store
+        .frame_subagent_model(session_id)
         .await
         .map_err(|error| error.to_string())?;
     // A deleted profile reads as "no override" so the menu does not show a
     // choice the backend will not honour.
     match value.as_deref() {
         Some("") | None => Ok(value),
-        Some(id) => Ok(ensure_chat_profile(&state.store, id)
+        Some(id) => Ok(ensure_chat_profile(store, id)
             .await
             .is_ok()
             .then(|| id.to_string())),

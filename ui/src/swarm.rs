@@ -200,19 +200,6 @@ fn RetryButton(
     }
 }
 
-pub fn refresh(state: SwarmViewState, session_id: String) {
-    spawn_local(async move {
-        let args = to_value(&serde_json::json!({ "sessionId": session_id })).unwrap();
-        if let Ok(value) = invoke_checked("get_swarm_progress", args).await {
-            if let Ok(Some(progress)) =
-                serde_wasm_bindgen::from_value::<Option<SwarmProgress>>(value)
-            {
-                state.accept(&session_id, progress);
-            }
-        }
-    });
-}
-
 fn phase_index(phase: SwarmPhase) -> usize {
     match phase {
         SwarmPhase::Starting => 0,

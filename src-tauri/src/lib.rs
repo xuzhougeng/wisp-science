@@ -150,6 +150,7 @@ mod scheduler;
 mod seed;
 mod session_commands;
 mod session_context_tool;
+mod session_controls;
 mod session_export;
 mod session_import;
 mod settings_commands;
@@ -8238,6 +8239,7 @@ pub fn run() {
             delegation_runtime::list_agent_workflows,
             subagent_activity::list_subagent_activity,
             swarm_progress::get_swarm_progress,
+            session_controls::get_session_controls,
             swarm_progress::retry_swarm_tasks,
             plan_mode::get_session_plan_mode,
             plan_mode::set_session_plan_mode,

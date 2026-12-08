@@ -677,9 +677,12 @@ fn App() -> impl IntoView {
         timer_load_version.update_value(|n| *n = n.wrapping_add(1));
         let version = timer_load_version.get_value();
         if timer_session.get_untracked() != id {
+            // A newly opened conversation's timer arrives with
+            // `get_session_controls`; only later refreshes list schedules.
             timer_session.set(id.clone());
             session_timer.set(None);
             timer_open.set(false);
+            return;
         }
         if let Some(id) = id {
             spawn_local(async move {
@@ -791,24 +794,8 @@ fn App() -> impl IntoView {
             .get()
             .is_some_and(|id| archived_sessions.with(|s| s.contains(&id)))
     });
-    create_effect(move |_| {
-        if let Some(id) = active_session.get() {
-            spawn_local(async move {
-                if let Ok(Some(a)) = research_journey::call::<Option<ResearchArchive>>(
-                    "get_research_archive",
-                    serde_json::json!({"frameId":id}),
-                )
-                .await
-                {
-                    if a.frozen_at.is_some() {
-                        archived_sessions.update(|s| {
-                            s.insert(a.frame_id);
-                        });
-                    }
-                }
-            });
-        }
-    });
+    // A frozen archive is reported by `load_session` (`page.archived`), so
+    // opening a conversation needs no separate `get_research_archive` read.
     // The displayed conversation can be shelved or opened from search. Its
     // title and branch controls must not depend on membership in the sidebar.
     let opened_shelved_metadata =
@@ -2080,197 +2067,24 @@ fn App() -> impl IntoView {
     let session_execution_contexts = create_rw_signal::<HashSet<String>>(HashSet::new());
     let default_execution_context = create_rw_signal::<Option<String>>(None);
     let session_default_execution_context = create_rw_signal::<Option<String>>(None);
+    // The per-conversation settings below are read in one
+    // `get_session_controls` call when the conversation changes (see the
+    // effect next to the plan-mode toggle); these effects only clear what a
+    // conversation must not inherit from the previous one.
     create_effect(move |_| {
-        let Some(session_id) = active_session.get() else {
-            return;
-        };
-        spawn_local(async move {
-            let args = to_value(&serde_json::json!({ "sessionId": session_id.clone() })).unwrap();
-            if let Ok(value) = invoke_checked("get_session_model", args).await {
-                if let Some(model_id) = value.as_string() {
-                    if active_session.get_untracked().as_deref() == Some(session_id.as_str()) {
-                        session_model_ids.update(|models| {
-                            models.insert(session_id.clone(), model_id);
-                        });
-                    }
-                }
-            }
-        });
-    });
-    create_effect(move |_| {
-        let Some(session_id) = active_session.get() else {
-            return;
-        };
-        spawn_local(async move {
-            let args = to_value(&serde_json::json!({ "sessionId": session_id.clone() })).unwrap();
-            match invoke_checked("get_session_service_tier", args).await {
-                Ok(value) => {
-                    let tier = value.as_string();
-                    session_service_tiers.update(|values| {
-                        values.insert(session_id, tier);
-                    });
-                }
-                Err(error) => {
-                    session_service_tiers.update(|values| {
-                        values.insert(session_id, None);
-                    });
-                    web_sys::console::warn_1(
-                        &format!("get_session_service_tier failed: {:?}", error).into(),
-                    );
-                }
-            }
-        });
-    });
-    create_effect(move |_| {
-        let Some(session_id) = active_session.get() else {
-            return;
-        };
-        if magpie_model.with(Option::is_none) {
-            return;
-        }
-        spawn_local(async move {
-            let args = to_value(&serde_json::json!({ "sessionId": session_id.clone() })).unwrap();
-            let effort = match invoke_checked("get_session_reasoning_effort", args).await {
-                // Older builds stored "" for the provider default.
-                Ok(value) => value.as_string().filter(|effort| !effort.is_empty()),
-                Err(error) => {
-                    web_sys::console::warn_1(
-                        &format!("get_session_reasoning_effort failed: {:?}", error).into(),
-                    );
-                    None
-                }
-            };
-            session_reasoning_efforts.update(|values| {
-                values.insert(session_id, effort);
-            });
-        });
-    });
-    create_effect(move |_| {
-        let Some(session_id) = active_session.get() else {
-            return;
-        };
-        spawn_local(async move {
-            let args = to_value(&serde_json::json!({ "sessionId": session_id.clone() })).unwrap();
-            match invoke_checked("get_session_subagent_model", args).await {
-                Ok(value) => {
-                    let model = value.as_string();
-                    session_subagent_models.update(|values| {
-                        values.insert(session_id, model);
-                    });
-                }
-                Err(error) => {
-                    session_subagent_models.update(|values| {
-                        values.insert(session_id, None);
-                    });
-                    web_sys::console::warn_1(
-                        &format!("get_session_subagent_model failed: {:?}", error).into(),
-                    );
-                }
-            }
-        });
-    });
-    create_effect(move |_| {
-        let Some(session_id) = active_session.get() else {
-            if !session_execution_contexts.get_untracked().is_empty() {
-                session_execution_contexts.set(HashSet::new());
-            }
-            if session_default_execution_context.get_untracked().is_some() {
-                session_default_execution_context.set(None);
-            }
-            return;
-        };
+        let has_session = active_session.with(Option::is_some);
         if !session_execution_contexts.get_untracked().is_empty() {
             session_execution_contexts.set(HashSet::new());
         }
-        refresh_session_execution_contexts(
-            session_execution_contexts,
-            active_session,
-            session_id.clone(),
-        );
-        refresh_session_default_execution_context(
-            session_default_execution_context,
-            active_session,
-            session_id,
-        );
+        if !has_session && session_default_execution_context.get_untracked().is_some() {
+            session_default_execution_context.set(None);
+        }
     });
     create_effect(move |_| {
-        let Some(session_id) = active_session.get() else {
+        if active_session.with(Option::is_none) {
             active_acp_agent_id.set(None);
             provisional_acp_selection.set(None);
-            return;
-        };
-        spawn_local(async move {
-            let args = to_value(&serde_json::json!({ "frameId": session_id.clone() })).unwrap();
-            let Ok(value) = invoke_checked("get_acp_session_agent", args).await else {
-                return;
-            };
-            let Ok(agent_id) = serde_wasm_bindgen::from_value::<Option<String>>(value) else {
-                return;
-            };
-            if active_session.get_untracked().as_deref() != Some(session_id.as_str()) {
-                return;
-            }
-            let next = acp_agent_selection_after_fetch(
-                agent_id,
-                &session_id,
-                &pending_turns.get_untracked(),
-                &running.get_untracked(),
-                provisional_acp_selection.get_untracked().as_ref(),
-            );
-            let Some(mut next) = next else {
-                return;
-            };
-            // A fetch started before the first ACP bind can still return None after
-            // send_message finishes. Confirm before clearing a live selection.
-            if next.is_none() && active_acp_agent_id.get_untracked().is_some() {
-                let args = to_value(&serde_json::json!({ "frameId": session_id.clone() })).unwrap();
-                let Ok(value) = invoke_checked("get_acp_session_agent", args).await else {
-                    return;
-                };
-                let Ok(confirmed) = serde_wasm_bindgen::from_value::<Option<String>>(value) else {
-                    return;
-                };
-                if active_session.get_untracked().as_deref() != Some(session_id.as_str()) {
-                    return;
-                }
-                next = confirmed;
-            }
-            active_acp_agent_id.set(next);
-        });
-    });
-    // `acp-session-state` only fires while a turn runs, so after an app restart
-    // the mode controls would stay hidden until the user sent a message. Seed
-    // the cached `availableModes` on open instead — `or_insert` so a session
-    // that already has live state (including `currentModeId`) is left alone.
-    create_effect(move |_| {
-        let Some(session_id) = active_session.get() else {
-            return;
-        };
-        if acp_session_modes.with_untracked(|all| all.contains_key(&session_id))
-            && acp_session_configs.with_untracked(|all| all.contains_key(&session_id))
-        {
-            return;
         }
-        spawn_local(async move {
-            let args = to_value(&serde_json::json!({ "frameId": session_id.clone() })).unwrap();
-            let Ok(value) = invoke_checked("get_acp_session_state", args).await else {
-                return;
-            };
-            let Ok(Some(state)) = serde_wasm_bindgen::from_value::<Option<AcpSessionState>>(value)
-            else {
-                return;
-            };
-            if let Some(modes) = state.modes {
-                acp_session_modes.update(|all| {
-                    all.entry(session_id.clone()).or_insert(modes);
-                });
-            }
-            if let Some(options) = state.config_options {
-                acp_session_configs.update(|all| {
-                    all.entry(session_id).or_insert(options);
-                });
-            }
-        });
     });
 
     refresh_session_history();
@@ -2311,24 +2125,12 @@ fn App() -> impl IntoView {
         });
     });
 
-    // Refresh the session's specialist whenever the active session changes
-    // (including on load and on "no session").
+    // The session's specialist arrives with `get_session_controls`; with no
+    // session there is none.
     create_effect(move |_| {
-        let Some(sid) = active_session.get() else {
+        if active_session.with(Option::is_none) {
             session_specialist.set(None);
-            return;
-        };
-        spawn_local(async move {
-            let arg = to_value(&serde_json::json!({ "frameId": sid })).unwrap();
-            let v = invoke("get_session_specialist", arg).await;
-            if active_session.get_untracked().as_deref() == Some(sid.as_str()) {
-                session_specialist.set(
-                    serde_wasm_bindgen::from_value::<Option<Specialist>>(v)
-                        .ok()
-                        .flatten(),
-                );
-            }
-        });
+        }
     });
     let pick_specialist = move |id: String| {
         let Some(sid) = active_session.get() else {
@@ -2720,12 +2522,8 @@ fn App() -> impl IntoView {
         }
     });
     let agent_panel = AgentPanelState::new(active_session);
+    // Saved batch progress arrives with `get_session_controls`.
     let swarm_state = swarm::SwarmViewState::new();
-    create_effect(move |_| {
-        if let Some(id) = active_session.get() {
-            swarm::refresh(swarm_state, id);
-        }
-    });
     let workflow_studio_state = AgentPanelState::new(active_session);
     let workflow_conversion = workflow_conversion::ConversionState::new(project_info);
     provide_context(workflow_conversion);
@@ -9462,6 +9260,11 @@ fn App() -> impl IntoView {
     let specialist_menu_open = create_rw_signal(false);
     let auto_review_enabled = create_rw_signal(false);
     let auto_failure_analysis = create_rw_signal(AutoFailureAnalysisSettings::default());
+    // One `get_session_controls` call per conversation switch reads every
+    // per-conversation setting the composer and panels show. It replaced a
+    // dozen single getters whose replies each cost an IPC round trip and a
+    // reactive update while the transcript was being laid out. A failed read
+    // applies the same fallbacks the failed single getters did.
     create_effect(move |_| {
         full_permission_enabled.set(false);
         full_permission_busy.set(false);
@@ -9475,23 +9278,114 @@ fn App() -> impl IntoView {
         };
         spawn_local(async move {
             let args = to_value(&serde_json::json!({ "sessionId": session_id.clone() })).unwrap();
-            let plan = invoke_checked("get_session_plan_mode", args.clone())
-                .await
-                .ok()
-                .map(|value| value.as_bool());
-            let full_permission = invoke_checked("get_session_full_permission", args.clone())
-                .await
-                .ok()
-                .and_then(|value| value.as_bool());
-            let auto_review = invoke_checked("get_auto_review_enabled", args)
-                .await
-                .ok()
-                .and_then(|value| value.as_bool());
-            if active_session.get_untracked().as_deref() == Some(session_id.as_str()) {
-                full_permission_enabled.set(full_permission.unwrap_or(false));
-                local_plan_mode.set(plan.unwrap_or(None));
-                auto_review_enabled.set(auto_review.unwrap_or(false));
+            let controls = match invoke_checked("get_session_controls", args).await {
+                Ok(value) => serde_wasm_bindgen::from_value::<SessionControls>(value).ok(),
+                Err(error) => {
+                    web_sys::console::warn_1(
+                        &format!("get_session_controls failed: {:?}", error).into(),
+                    );
+                    None
+                }
+            };
+            if active_session.get_untracked().as_deref() != Some(session_id.as_str()) {
+                return;
             }
+            let scoped = controls.as_ref().and_then(|c| c.scoped.clone());
+            if let Some(scoped) = &scoped {
+                session_model_ids.update(|models| {
+                    models.insert(session_id.clone(), scoped.model_id.clone());
+                });
+            }
+            session_service_tiers.update(|values| {
+                values.insert(
+                    session_id.clone(),
+                    scoped.as_ref().and_then(|s| s.service_tier.clone()),
+                );
+            });
+            session_reasoning_efforts.update(|values| {
+                // Older builds stored "" for the provider default.
+                let effort = scoped
+                    .as_ref()
+                    .and_then(|s| s.reasoning_effort.clone())
+                    .filter(|effort| !effort.is_empty());
+                values.insert(session_id.clone(), effort);
+            });
+            session_subagent_models.update(|values| {
+                values.insert(
+                    session_id.clone(),
+                    scoped.as_ref().and_then(|s| s.subagent_model.clone()),
+                );
+            });
+            full_permission_enabled.set(scoped.as_ref().is_some_and(|s| s.full_permission));
+            local_plan_mode.set(scoped.as_ref().and_then(|s| s.plan_mode));
+            auto_review_enabled.set(controls.as_ref().is_some_and(|c| c.auto_review_enabled));
+            session_specialist.set(controls.as_ref().and_then(|c| c.specialist.clone()));
+            if let Some(controls) = &controls {
+                let ids = controls
+                    .execution_context_ids
+                    .iter()
+                    .cloned()
+                    .collect::<HashSet<_>>();
+                if session_execution_contexts.with_untracked(|current| current != &ids) {
+                    session_execution_contexts.set(ids);
+                }
+                if session_default_execution_context
+                    .with_untracked(|current| current != &controls.default_execution_context)
+                {
+                    session_default_execution_context
+                        .set(controls.default_execution_context.clone());
+                }
+            }
+            timer_load_version.update_value(|n| *n = n.wrapping_add(1));
+            session_timer.set(scoped.as_ref().and_then(|s| s.conversation_timer.clone()));
+            let Some(scoped) = scoped else {
+                return;
+            };
+            if let Some(progress) = scoped.swarm_progress {
+                swarm_state.accept(&session_id, progress);
+            }
+            // `acp-session-state` only fires while a turn runs, so after an app
+            // restart the mode controls would stay hidden until the user sent a
+            // message. Seed the cached `availableModes` on open instead —
+            // `or_insert` so a session that already has live state (including
+            // `currentModeId`) is left alone.
+            if let Some(state) = scoped.acp_state {
+                if let Some(modes) = state.modes {
+                    acp_session_modes.update(|all| {
+                        all.entry(session_id.clone()).or_insert(modes);
+                    });
+                }
+                if let Some(options) = state.config_options {
+                    acp_session_configs.update(|all| {
+                        all.entry(session_id.clone()).or_insert(options);
+                    });
+                }
+            }
+            let Some(mut next) = acp_agent_selection_after_fetch(
+                scoped.acp_agent_id,
+                &session_id,
+                &pending_turns.get_untracked(),
+                &running.get_untracked(),
+                provisional_acp_selection.get_untracked().as_ref(),
+            ) else {
+                return;
+            };
+            // A fetch started before the first ACP bind can still return None after
+            // send_message finishes. Confirm before clearing a live selection.
+            if next.is_none() && active_acp_agent_id.get_untracked().is_some() {
+                let args = to_value(&serde_json::json!({ "frameId": session_id.clone() })).unwrap();
+                let Ok(value) = invoke_checked("get_acp_session_agent", args).await else {
+                    return;
+                };
+                let Ok(confirmed) = serde_wasm_bindgen::from_value::<Option<String>>(value) else {
+                    return;
+                };
+                if active_session.get_untracked().as_deref() != Some(session_id.as_str()) {
+                    return;
+                }
+                next = confirmed;
+            }
+            active_acp_agent_id.set(next);
         });
     });
     let run_quick_action = {
