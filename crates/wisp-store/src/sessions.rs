@@ -188,6 +188,46 @@ pub struct MessageLogDelta {
     pub cursor: Option<MessageLogCursor>,
 }
 
+/// How much one transcript page may carry besides its turn count. A few
+/// agentic turns can hold thousands of visual events, so a turn limit alone
+/// does not bound what a page costs to read, encode and render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranscriptPageBudget {
+    /// Visual events the page may span, counted by event sequence distance.
+    pub max_events: usize,
+    /// Live-log messages the page may span.
+    pub max_messages: usize,
+}
+
+impl TranscriptPageBudget {
+    /// Exactly `turn_limit` turns, whatever they weigh.
+    pub const UNBOUNDED: Self = Self {
+        max_events: usize::MAX,
+        max_messages: usize::MAX,
+    };
+}
+
+/// One pass over a frame's turn-shaping visual events: the outline and where
+/// each saved message boundary sits in the event log.
+struct SessionEventIndex {
+    outline: Vec<(Option<i64>, wisp_dto::SessionOutlineItem)>,
+    /// `(event seq, message seq)` of every `MessageBoundary`, in event order.
+    boundaries: Vec<(i64, i64)>,
+}
+
+impl SessionEventIndex {
+    /// Event seq of the newest boundary whose message precedes `message_seq`,
+    /// or 0 when the events before it were never recorded.
+    fn boundary_before(&self, message_seq: i64) -> i64 {
+        self.boundaries
+            .iter()
+            .filter(|(_, seq)| *seq < message_seq)
+            .map(|(event_seq, _)| *event_seq)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
 /// One bounded, turn-aligned slice of a saved conversation.
 pub struct SessionTranscriptPage {
     pub messages: Vec<(i64, Message)>,
@@ -1901,9 +1941,34 @@ impl Store {
         before_seq: Option<i64>,
         turn_limit: usize,
     ) -> Result<SessionTranscriptPage> {
+        Ok(self
+            .load_session_transcript_page_with_outline(
+                frame_id,
+                before_seq,
+                turn_limit,
+                TranscriptPageBudget::UNBOUNDED,
+            )
+            .await?
+            .0)
+    }
+
+    /// `load_session_transcript_page` for an interactive view: the page stops
+    /// growing once another turn would exceed `budget` (it always holds at
+    /// least one turn, and `next_before_seq` continues from where it stopped),
+    /// and the full visual outline the page was aligned against comes back
+    /// with it, so the caller does not scan the event log a second time.
+    pub async fn load_session_transcript_page_with_outline(
+        &self,
+        frame_id: &str,
+        before_seq: Option<i64>,
+        turn_limit: usize,
+        budget: TranscriptPageBudget,
+    ) -> Result<(SessionTranscriptPage, Vec<wisp_dto::SessionOutlineItem>)> {
         if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
-            return Box::pin(store.load_session_transcript_page(frame_id, before_seq, turn_limit))
-                .await;
+            return Box::pin(store.load_session_transcript_page_with_outline(
+                frame_id, before_seq, turn_limit, budget,
+            ))
+            .await;
         }
         let limit = turn_limit.max(1);
         // Paging walks the live log: compaction copies (checkpoint, retained
@@ -1923,8 +1988,29 @@ impl Store {
             .into_iter()
             .map(|row| row.try_get::<i64, _>("seq"))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let has_more = user_seqs.len() > limit;
-        let selected = &user_seqs[..user_seqs.len().min(limit)];
+        let mut has_more = user_seqs.len() > limit;
+        let mut selected = &user_seqs[..user_seqs.len().min(limit)];
+        // Visual indices must use the same history as the outline. Model
+        // sequence numbers are reused after compaction, while event sequence
+        // numbers remain monotonic.
+        let index = self.session_event_index(frame_id).await?;
+        let end_event_seq = before_seq.map_or(i64::MAX, |before| index.boundary_before(before));
+        if budget != TranscriptPageBudget::UNBOUNDED && selected.len() > 1 {
+            let keep = self
+                .transcript_turns_within_budget(
+                    frame_id,
+                    before_seq,
+                    selected,
+                    &index,
+                    end_event_seq,
+                    budget,
+                )
+                .await?;
+            if keep < selected.len() {
+                selected = &selected[..keep];
+                has_more = true;
+            }
+        }
         let oldest_available: Option<i64> = sqlx::query_scalar(&format!(
             "SELECT MIN(seq) FROM messages m WHERE m.frame_id=? AND {LIVE_LOG_ROWS} \
              AND (? IS NULL OR seq < ?)"
@@ -1981,19 +2067,9 @@ impl Store {
 
         let latest_seq = self.max_message_seq(frame_id).await?;
 
-        let start_event_seq: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(seq),0) FROM session_ui_events WHERE frame_id=? \
-             AND json_extract(event_json,'$.kind')='MessageBoundary' \
-             AND CAST(json_extract(event_json,'$.seq') AS INTEGER) < ?",
-        )
-        .bind(frame_id)
-        .bind(start_seq)
-        .fetch_one(&self.pool)
-        .await?;
-        // Visual indices must use the same history as the outline. Model
-        // sequence numbers are reused after compaction, while event sequence
-        // numbers remain monotonic. Include any legacy message-only prefix.
-        let outline = self.session_outline_records(frame_id).await?;
+        let start_event_seq = index.boundary_before(start_seq);
+        // Include any legacy message-only prefix.
+        let outline = &index.outline;
         let user_offset = outline
             .iter()
             .filter(|(event_seq, item)| {
@@ -2019,19 +2095,6 @@ impl Store {
                 })
                 .count()
         });
-        let end_event_seq = if let Some(before) = before_seq {
-            sqlx::query_scalar(
-                "SELECT COALESCE(MAX(seq),0) FROM session_ui_events WHERE frame_id=? \
-                 AND json_extract(event_json,'$.kind')='MessageBoundary' \
-                 AND CAST(json_extract(event_json,'$.seq') AS INTEGER) < ?",
-            )
-            .bind(frame_id)
-            .bind(before)
-            .fetch_one(&self.pool)
-            .await?
-        } else {
-            i64::MAX
-        };
         let event_rows = sqlx::query(
             "WITH page_events AS (\
                  SELECT seq,event_json,json_extract(event_json,'$.kind') AS kind \
@@ -2127,17 +2190,67 @@ impl Store {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        Ok(SessionTranscriptPage {
-            messages,
-            branch_merges,
-            reviews,
-            ui_events,
-            resources,
-            next_before_seq,
-            user_offset,
-            latest_seq,
-            event_message_prefix_len,
-        })
+        Ok((
+            SessionTranscriptPage {
+                messages,
+                branch_merges,
+                reviews,
+                ui_events,
+                resources,
+                next_before_seq,
+                user_offset,
+                latest_seq,
+                event_message_prefix_len,
+            },
+            index.outline.into_iter().map(|(_, item)| item).collect(),
+        ))
+    }
+
+    /// How many of `selected` (newest first) fit in `budget`. Weight only
+    /// grows towards older turns, so this stops at the first one that does
+    /// not fit; the newest turn always stays, however heavy.
+    async fn transcript_turns_within_budget(
+        &self,
+        frame_id: &str,
+        before_seq: Option<i64>,
+        selected: &[i64],
+        index: &SessionEventIndex,
+        end_event_seq: i64,
+        budget: TranscriptPageBudget,
+    ) -> Result<usize> {
+        let last_event_seq: i64 = if end_event_seq == i64::MAX {
+            sqlx::query_scalar(
+                "SELECT COALESCE(MAX(seq),0) FROM session_ui_events WHERE frame_id=?",
+            )
+            .bind(frame_id)
+            .fetch_one(&self.pool)
+            .await?
+        } else {
+            end_event_seq
+        };
+        let oldest = *selected.last().expect("a budgeted page has turns");
+        let message_seqs: Vec<i64> = sqlx::query_scalar(&format!(
+            "SELECT seq FROM messages m WHERE m.frame_id=? AND {LIVE_LOG_ROWS} \
+             AND seq>=? AND (? IS NULL OR seq < ?) ORDER BY seq"
+        ))
+        .bind(frame_id)
+        .bind(oldest)
+        .bind(before_seq)
+        .bind(before_seq)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut keep = 1;
+        for (position, start) in selected.iter().enumerate().skip(1) {
+            let events = last_event_seq.saturating_sub(index.boundary_before(*start));
+            let messages = message_seqs.len() - message_seqs.partition_point(|seq| seq < start);
+            if usize::try_from(events).unwrap_or(0) > budget.max_events
+                || messages > budget.max_messages
+            {
+                break;
+            }
+            keep = position + 1;
+        }
+        Ok(keep)
     }
 
     pub async fn upsert_session_review(
@@ -2256,8 +2369,9 @@ impl Store {
             return Box::pin(store.load_session_outline(frame_id)).await;
         }
         Ok(self
-            .session_outline_records(frame_id)
+            .session_event_index(frame_id)
             .await?
+            .outline
             .into_iter()
             .map(|(_, item)| item)
             .collect())
@@ -2266,23 +2380,25 @@ impl Store {
     /// The private event sequence anchors offsets; it must never be passed to
     /// the public message-sequence paging cursor. Event-backed entries expose
     /// no cursor: navigation walks pages until it finds their visual index.
-    async fn session_outline_records(
-        &self,
-        frame_id: &str,
-    ) -> Result<Vec<(Option<i64>, wisp_dto::SessionOutlineItem)>> {
+    ///
+    /// Message boundaries are collected in the same pass. Every `json_extract`
+    /// over this table parses whole event rows, so the page reader must not
+    /// scan a long session's event log once per question it asks of it.
+    async fn session_event_index(&self, frame_id: &str) -> Result<SessionEventIndex> {
         let current = self.load_session_user_messages(frame_id).await?;
         // Do not load tool dumps or assistant text just to build the index.
         let rows = sqlx::query(
             "SELECT seq,created_at,json_extract(event_json,'$.kind') AS kind, \
              CASE WHEN json_extract(event_json,'$.kind')='User' \
                   THEN json_extract(event_json,'$.text') END AS text, \
-             json_extract(event_json,'$.seq') AS message_seq \
+             CAST(json_extract(event_json,'$.seq') AS INTEGER) AS message_seq \
              FROM session_ui_events WHERE frame_id=? \
              AND json_extract(event_json,'$.kind') IN ('User','Text','MessageBoundary') ORDER BY seq",
         ).bind(frame_id).fetch_all(&self.pool).await?;
         let mut records = Vec::<(Option<i64>, wisp_dto::SessionOutlineItem)>::new();
         let mut pending_user = false;
         let mut first_boundary = None;
+        let mut boundaries = Vec::new();
         for row in rows {
             let kind: String = row.try_get("kind")?;
             let timestamp = row
@@ -2309,11 +2425,17 @@ impl Store {
                     ));
                     pending_user = true;
                 }
-                "MessageBoundary" if pending_user => {
-                    if records.len() == 1 {
-                        first_boundary = row.try_get::<Option<i64>, _>("message_seq")?;
+                "MessageBoundary" => {
+                    let message_seq = row.try_get::<Option<i64>, _>("message_seq")?;
+                    if let Some(message_seq) = message_seq {
+                        boundaries.push((row.try_get("seq")?, message_seq));
                     }
-                    pending_user = false;
+                    if pending_user {
+                        if records.len() == 1 {
+                            first_boundary = message_seq;
+                        }
+                        pending_user = false;
+                    }
                 }
                 "Text" => {
                     if let Some((_, item)) = records.last_mut() {
@@ -2359,7 +2481,10 @@ impl Store {
             item.user_index = outline.len();
             outline.push((event_seq, item));
         }
-        Ok(outline)
+        Ok(SessionEventIndex {
+            outline,
+            boundaries,
+        })
     }
 
     /// Load the persisted visual transcript with per-event wall-clock stamps

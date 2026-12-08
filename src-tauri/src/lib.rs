@@ -1104,6 +1104,15 @@ use wisp_dto::{SessionCursor, SessionInfo, SessionPage};
 
 const SESSION_HISTORY_PAGE_SIZE: usize = 100;
 const SESSION_TRANSCRIPT_PAGE_TURNS: usize = 20;
+/// A page also stops growing once it would span this much. Twenty agentic
+/// turns can hold tens of thousands of visual events (megabytes of rows the
+/// thread folds into a few dozen), which made opening such a session take
+/// about a second; "Load earlier messages" continues from where a page stops.
+const SESSION_TRANSCRIPT_PAGE_BUDGET: wisp_store::TranscriptPageBudget =
+    wisp_store::TranscriptPageBudget {
+        max_events: 4_000,
+        max_messages: 800,
+    };
 /// Follow-up suggestions only need the conversational tail. Reading the full
 /// history here used to duplicate every saved tool dump immediately after a
 /// turn completed, exactly when the WebView was settling its projections.
