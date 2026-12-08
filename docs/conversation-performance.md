@@ -205,6 +205,45 @@ The path-check frames got worse in this run: its reply re-renders every
 Markdown block, and that can now land during the fill. The final row count of
 the last conversation was the same before and after.
 
+## Event-log reads by kind (2026-12)
+
+With the stage timings in place, a load of a 24,974-event conversation on
+Windows took 143 ms in the backend command, and about 90 ms of that was four
+walks over the conversation's whole event log, each parsing every event's JSON
+to read its kind:
+
+| Read | Stage it shows up in | Measured |
+| --- | --- | ---: |
+| Turns, reply times and message boundaries, for the outline | `outline_events_ms` | 33.5 ms |
+| The latest MCP presentation (none in that conversation) | `state_ms` | about 20 ms |
+| Undone compactions (none) | `context_ms` | about 18 ms |
+| Turns and boundaries again, for the in-context marker | `context_ms` | the rest of 42 ms |
+
+`session_ui_events` was only keyed by conversation and event sequence. It now
+has five partial indexes, one per kind those reads ask for (user turns, reply
+text, message boundaries, presentations, undone compactions). The combined
+`kind IN (...)` reads became one read per kind (`Store::turn_events`), because
+only a read that names a single kind as a literal can use a partial index. The
+reply-time and boundary indexes carry everything their reads return, so those
+rows are not fetched at all.
+
+On a copy of a 545 MiB project, for its 7,708-event conversation, with the
+SQLite the app bundles (medians of 11 runs after warm-up):
+
+| Read | Before | After |
+| --- | ---: | ---: |
+| Outline: turns, replies, boundaries | 7.62 ms | 1.49 ms (0.14 + 0.53 + 0.82) |
+| In-context marker: turns and boundaries | 6.29 ms | 0.96 ms |
+| Latest presentation (none) | 6.10 ms | 0.05 ms |
+| Undone compactions (none) | 4.31 ms | 0.05 ms |
+
+Building the indexes took 0.64 s on that database (97,000 events) and added
+2.4 MiB. It happens once per project database, on its first open after the
+upgrade, after the chat-search backfill. If an event row is not valid JSON the
+indexes are skipped with a warning, the reads walk the log as before, and the
+next open tries again. The effect on the 24,974-event conversation itself has
+not been measured.
+
 ## Diagnostics and regression checks
 
 The application log has two lines per conversation load. All times are whole

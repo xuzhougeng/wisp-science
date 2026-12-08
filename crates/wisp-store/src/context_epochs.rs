@@ -689,24 +689,12 @@ impl Store {
         else {
             return Ok(None);
         };
-        let rows = sqlx::query(
-            "SELECT json_extract(event_json,'$.kind') AS kind, \
-             json_extract(event_json,'$.text') AS text, \
-             json_extract(event_json,'$.seq') AS message_seq \
-             FROM session_ui_events WHERE frame_id=? \
-             AND json_extract(event_json,'$.kind') IN ('User','MessageBoundary') \
-             ORDER BY seq",
-        )
-        .bind(frame_id)
-        .fetch_all(&self.pool)
-        .await?;
         let mut seen = 0usize;
         let mut current: Option<usize> = None;
-        for row in rows {
-            let kind: String = row.try_get("kind")?;
-            match kind.as_str() {
-                "User" => {
-                    let Some(text) = row.try_get::<Option<String>, _>("text")? else {
+        for (_, event) in self.turn_events(frame_id, false).await? {
+            match event {
+                super::sessions::TurnEvent::User { text, .. } => {
+                    let Some(text) = text else {
                         continue;
                     };
                     if crate::is_compaction_checkpoint(&text) {
@@ -715,16 +703,14 @@ impl Store {
                     current = Some(seen);
                     seen += 1;
                 }
-                "MessageBoundary" => {
-                    if let (Some(index), Some(message_seq)) =
-                        (current, row.try_get::<Option<i64>, _>("message_seq")?)
-                    {
+                super::sessions::TurnEvent::Boundary { message_seq } => {
+                    if let (Some(index), Some(message_seq)) = (current, message_seq) {
                         if message_seq >= kept_seq {
                             return Ok(Some(index));
                         }
                     }
                 }
-                _ => {}
+                super::sessions::TurnEvent::Text { .. } => {}
             }
         }
         Ok(None)
@@ -861,14 +847,10 @@ impl Store {
         if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
             return Box::pin(store.undone_context_epochs(frame_id)).await;
         }
-        let rows: Vec<Option<i64>> = sqlx::query_scalar(
-            "SELECT json_extract(event_json,'$.epoch') FROM session_ui_events \
-             WHERE frame_id=? AND json_extract(event_json,'$.kind')='CompactionUndone' \
-             ORDER BY seq",
-        )
-        .bind(frame_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows: Vec<Option<i64>> = sqlx::query_scalar(super::sessions::UNDONE_EPOCHS_SQL)
+            .bind(frame_id)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.into_iter().flatten().collect())
     }
 

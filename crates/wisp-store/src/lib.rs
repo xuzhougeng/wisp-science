@@ -230,6 +230,9 @@ const PROJECT_DATABASE_RECOVERIES_MIGRATION_SQL: &str =
 const MESSAGE_SEARCH_TEXT_MIGRATION: &str = "0071_message_search_text";
 const MESSAGE_SEARCH_TEXT_MIGRATION_SQL: &str =
     include_str!("../migrations/0071_message_search_text.sql");
+const SESSION_EVENT_KIND_INDEXES_MIGRATION: &str = "0072_session_event_kind_indexes";
+const SESSION_EVENT_KIND_INDEXES_MIGRATION_SQL: &str =
+    include_str!("../migrations/0072_session_event_kind_indexes.sql");
 
 #[derive(Clone)]
 pub struct Store {
@@ -1152,6 +1155,30 @@ impl Store {
         .await?;
         Self::add_columns_if_missing(pool, "session_ui_events", &[("created_at", "INTEGER")])
             .await?;
+        // After `created_at` exists: one of the indexes carries it. They only
+        // speed reads up, so a database they cannot be built on (an event row
+        // that is not JSON) still opens; the queries walk the log as before
+        // and the next open tries again.
+        if !Self::migration_applied(pool, SESSION_EVENT_KIND_INDEXES_MIGRATION).await? {
+            let has_events: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_ui_events')",
+            )
+            .fetch_one(pool)
+            .await?;
+            if has_events {
+                match sqlx::raw_sql(SESSION_EVENT_KIND_INDEXES_MIGRATION_SQL)
+                    .execute(pool)
+                    .await
+                {
+                    Ok(_) => {
+                        Self::record_migration(pool, SESSION_EVENT_KIND_INDEXES_MIGRATION).await?
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "session event kind indexes were not built")
+                    }
+                }
+            }
+        }
         Self::apply_context_epochs(pool).await?;
         Ok(())
     }
