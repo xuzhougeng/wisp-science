@@ -13,7 +13,23 @@
 - Toolbar rows that already own chrome (modal/settings `.row`, settings toolbar, plan/approval actions, file retry) use `button.primary` for the filled clay look; do not redefine clay fills per surface.
 - Keep form confirmation buttons in their action row, after secondary actions. Outside a styled row, use the complete `.btn-primary` primitive, including for plugin installation, manual sign-in submission, and method-search start/resume. `.primary` alone does not supply standalone button chrome.
 - Do not use bare `button.primary` for sidebar nav — `.side-btn.primary` is a soft affordance, not a filled CTA.
-- Toggle switches use the shared softened clay track and light thumb; keep the full accent fill for primary actions instead of making settings switches visually compete with them.
+- Toggle switches use the shared softened clay track and light thumb; keep the full accent fill for primary actions instead of making settings switches visually compete with them. Softened has a floor: the "on" track keeps 3:1 against the card or canvas it sits on, so it never reads as disabled.
+- One filled button per screen. A notice that sits beside a primary action (the home screen's missing-model notice next to New project) uses `.btn-ghost`.
+
+## Dividers
+
+- One hairline per boundary. Between resizable panes the resize handle draws it (`.sidebar-resizer`, `.resizer`, `.center-split-resizer`): a 1px `--border` rule that turns `--clay` on hover. The pane itself carries no border on that edge; a border plus the handle's line stacks two translucent rules into a darker, two-tone 2px edge.
+- Where a pane has no handle (the compact sidebar rail), the pane draws the border itself.
+- A header's bottom rule spans the content it heads, not a wider box (see the settings header in [settings-layout.md](settings-layout.md)).
+
+## Sidebar
+
+- The sidebar shows one current place. An open project page (Research journey, Paper organizer) covers the conversation, so its nav entry is the filled row and the active conversation row keeps its ink but drops its fill. A right-pane tool such as Memos lights its entry only while its pane is on screen.
+- Nav rows are places. An action on the session list (New group) lives in the list header with Select, Shelved and Sort; the compact rail hides that header, so the rail keeps the action in its nav.
+
+## Project pages
+
+- Research journey, Paper organizer and the starred Library share one title style (Source Serif, 600, 30px/1.2) and one close control: `.page-close`, a 32px borderless × at the top right. The serif is the display face of these pages only; Settings, dialogs and the welcome screen stay on `--font-ui`.
 
 ## Spacing, type, and radius
 
@@ -41,6 +57,11 @@
 - A recent-session row shows the title, its project and its age. Only Running and Needs-you rows carry a status badge; Complete is the resting state.
 - Project card actions other than the star appear on hover or keyboard focus (always visible where the pointer cannot hover). Delete is spaced apart from the other actions and turns the error colour on hover.
 - Compact ages switch from a day count to a calendar date after 30 days.
+
+## Notices
+
+- The missing-model notice is a boxed banner on the home screen and a one-line status row above the composer: a tinted box on every conversation outweighed the composer it annotates.
+- A file preview with no recorded provenance shows one line instead of an empty Code / Log / Inputs / Environment tab strip. A preview that fails to load centres its message in the figure area, and a path that resolves outside the project says so in the user's language rather than quoting the backend error.
 
 ## Menus
 

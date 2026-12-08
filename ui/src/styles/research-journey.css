@@ -10,6 +10,7 @@ body:has(.window-titlebar) .research-journey { top: 38px; }
 .journey-breadcrumb { color: var(--text-faint); font-size: calc(12px * var(--ui-font-scale, 1)); margin-bottom: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .journey-breadcrumb span { margin: 0 10px; }
 .journey-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+/* Project page title: keep in step with the Paper organizer and library heads. */
 .journey-title-row h1 { font: 600 calc(30px * var(--ui-font-scale, 1))/1.2 var(--font-serif); margin: 0 0 8px; }
 .journey-title-row p { margin: 0; color: var(--text-muted); }
 .journey-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }

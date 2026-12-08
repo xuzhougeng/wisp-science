@@ -196,7 +196,7 @@ button.proj-card { width: 100%; padding: 16px 18px; color: var(--text); font: in
 body:has(.window-titlebar) .library-screen { top: 38px; }
 .library-head, .library-toolbar, .library-list { width: min(100%, 1040px); margin-inline: auto; }
 .library-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 26px; }
-.library-head h1 { margin: 0; font: calc(34px * var(--ui-font-scale, 1))/1.1 var(--font-serif); }
+.library-head h1 { margin: 0; font: 600 calc(30px * var(--ui-font-scale, 1))/1.2 var(--font-serif); }
 .library-head p { margin: 7px 0 0; color: var(--text-faint); font-size: calc(13px * var(--ui-font-scale, 1)); }
 .library-close { flex: 0 0 auto; }
 .library-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }

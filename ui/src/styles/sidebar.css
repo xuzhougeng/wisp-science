@@ -3,7 +3,9 @@
   position: relative;
   flex: 0 0 var(--sidebar-width, 248px); width: var(--sidebar-width, 248px);
   background: var(--bg-sunken);
-  border-right: 1px solid var(--border);
+  /* No border here: .sidebar-resizer draws the one divider, as .resizer does
+     for the right pane. A border plus the handle's line stacked into a
+     two-tone 2px edge. */
   display: flex; flex-direction: column;
   /* No top padding: .sidebar-head is var(--toolbar-h) tall, matching the
      chat topbar and right-pane tabs. */
@@ -15,7 +17,7 @@
     width var(--motion-duration-medium) var(--motion-ease-decelerate),
     padding var(--motion-duration-medium) var(--motion-ease-decelerate);
 }
-.sidebar.collapsed { flex-basis: 0; width: 0; padding: 12px 0; border-right: none; }
+.sidebar.collapsed { flex-basis: 0; width: 0; padding: 12px 0; }
 .sidebar-resizer {
   position: relative;
   z-index: 2;
@@ -31,8 +33,7 @@
   top: 0;
   bottom: 0;
   left: 4px;
-  width: 2px;
-  border-radius: 2px;
+  width: 1px;
   background: var(--border);
   transition: background .12s ease;
 }
@@ -75,6 +76,9 @@
    ponytail: px tiers ignore --ui-font-size; measure the nav with a
    ResizeObserver if very large UI fonts still crowd the session list. */
 .nav-more, .nav-more-menu .side-btn { display: none; }
+/* Shown only in the compact rail, where the session list header that
+   normally carries the action is hidden. */
+.nav > .nav-rail-only { display: none; }
 .nav-more.open { background: var(--bg-elev); color: var(--text); }
 .nav-more-caret { display: inline-flex; margin-left: auto; opacity: .35; transition: opacity .12s ease; }
 .nav-more:hover .nav-more-caret,
@@ -149,9 +153,9 @@
 }
 .side-select-btn:hover, .side-select-btn[aria-pressed="true"] { background: var(--bg-elev); color: var(--text); }
 .side-select-btn:disabled { cursor: default; opacity: .45; }
-.side-sort-btn { width: 26px; height: 26px; color: var(--text-faint); }
-.side-sort-btn svg { width: 16px; height: 16px; }
-.side-sort-btn:hover, .side-sort-btn.active { color: var(--text); background: var(--bg-elev); }
+.side-sort-btn, .side-new-folder-btn { width: 26px; height: 26px; color: var(--text-faint); }
+.side-sort-btn svg, .side-new-folder-btn svg { width: 16px; height: 16px; }
+.side-sort-btn:hover, .side-sort-btn.active, .side-new-folder-btn:hover { color: var(--text); background: var(--bg-elev); }
 .side-sort-backdrop { position: fixed; inset: 0; z-index: 40; }
 .side-sort-menu {
   position: absolute; z-index: 41; top: 34px; right: 8px; min-width: 184px;
@@ -325,6 +329,11 @@ button.session-select-mark:disabled { cursor: default; opacity: .4; }
 /* A flat fill, not a raised white card, so the current item belongs to the
    sunken sidebar surface instead of floating above it. */
 .side-item.active { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); box-shadow: none; }
+/* A project page (Research journey, Paper organizer) covers the conversation:
+   its nav entry is the current place, so the conversation row keeps its ink
+   but drops the filled background. Two filled rows read as two locations. */
+.sidebar.page-open .side-item.active,
+.sidebar.page-open .side-nest .side-item.active { background: transparent; }
 @keyframes ses-spin { to { transform: rotate(360deg); } }
 @keyframes ses-breathe {
   0%, 100% { transform: scale(.92); opacity: .82; }
@@ -466,7 +475,10 @@ button.session-select-mark:disabled { cursor: default; opacity: .4; }
     width: 56px;
     padding: 10px 6px;
     overflow: visible;
+    /* The rail has no resize handle to draw its divider. */
+    border-right: 1px solid var(--border);
   }
+  .sidebar .nav > .nav-rail-only { display: flex; }
   /* A reserved scrollbar gutter would push every row left of the icon column;
      the 56px rail scrolls by wheel/trackpad instead. */
   .sidebar .side-list { overflow-x: hidden; scrollbar-gutter: auto; scrollbar-width: none; }

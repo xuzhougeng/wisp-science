@@ -429,7 +429,10 @@ pub(super) fn Sidebar(
         (
             "folder-plus",
             "sidebar.new_folder",
-            "nav-tier-2",
+            // An action on the session list, not a place: the list header
+            // carries it. The compact rail hides that header, so the rail
+            // keeps this entry.
+            "nav-rail-only",
             never,
             new_folder,
         ),
@@ -466,6 +469,9 @@ pub(super) fn Sidebar(
 
     view! {
         <aside class="sidebar" class:collapsed=move || !show_sidebar.get()
+            // A project page covers the conversation, so the nav entry is the
+            // one current place and the conversation row steps back.
+            class:page-open=move || research_journey_open.get() || publication_open.get()
             style=move || format!("--sidebar-width:{}px", sidebar_w.get())>
             <div class="sidebar-head">
                 <button class="side-back" title=move || t(locale.get(), "sidebar.back_projects")
@@ -652,6 +658,13 @@ pub(super) fn Sidebar(
                                             sort_menu_open.set(false);
                                         }>
                                         {t(loc, "sidebar.select_sessions")}
+                                    </button>
+                                    <button type="button" class="icon-btn side-new-folder-btn"
+                                        data-testid="sidebar-new-folder"
+                                        title=move || t(locale.get(), "sidebar.new_folder")
+                                        aria-label=move || t(locale.get(), "sidebar.new_folder")
+                                        on:click=move |ev| { sort_menu_open.set(false); new_folder.call(ev); }>
+                                        {compose_icon("folder-plus")}
                                     </button>
                                     <button type="button" class="icon-btn side-shelved-btn"
                                         title=move || t(locale.get(), "session.shelved")

@@ -156,6 +156,138 @@ test("settings toggles use a softened active track and light thumb", async ({ pa
 
   expect(colors.track).not.toBe(colors.accent);
   expect(colors.thumb).toBe(colors.thumbToken);
+
+  // Softened, but "on" must not read as disabled: 3:1 against its surface.
+  const ratio = await track.evaluate((el) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    const luminance = (color: string) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      const channel = (value: number) => {
+        const c = value / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    };
+    let surface = "rgba(0, 0, 0, 0)";
+    for (let host = el.parentElement; host && surface === "rgba(0, 0, 0, 0)"; host = host.parentElement) {
+      surface = getComputedStyle(host).backgroundColor;
+    }
+    const [a, b] = [luminance(getComputedStyle(el).backgroundColor), luminance(surface)];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  });
+  expect(ratio).toBeGreaterThanOrEqual(3);
+});
+
+test("the sidebar divider is one hairline drawn by the resize handle", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await enterApp(page);
+  // A sidebar border under the handle's own line used to stack into a
+  // two-tone 2px edge; the right pane has always drawn a single 1px rule.
+  const line = await page.evaluate(() => {
+    const sidebar = document.querySelector(".sidebar")!;
+    const handle = document.querySelector(".sidebar-resizer")!;
+    const rule = getComputedStyle(handle, "::after");
+    const right = handle.getBoundingClientRect().left + parseFloat(rule.left) + parseFloat(rule.width);
+    return {
+      border: getComputedStyle(sidebar).borderRightWidth,
+      width: rule.width,
+      // The rule ends exactly on the sidebar's edge.
+      offset: Math.round(right - sidebar.getBoundingClientRect().right),
+    };
+  });
+  expect(line).toEqual({ border: "0px", width: "1px", offset: 0 });
+  const rightPaneRule = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.className = "resizer";
+    document.body.appendChild(probe);
+    const width = getComputedStyle(probe, "::after").width;
+    probe.remove();
+    return width;
+  });
+  expect(rightPaneRule).toBe(line.width);
+
+  // The compact rail has no handle, so the sidebar draws the divider itself.
+  await page.setViewportSize({ width: 800, height: 800 });
+  await expect(page.locator(".sidebar-resizer")).toBeHidden();
+  await expect(page.locator(".sidebar")).toHaveCSS("border-right-width", "1px");
+});
+
+test("New group sits in the session list header and stays in the compact rail's nav", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await enterApp(page);
+  const nav = page.locator(".sidebar .nav");
+  const inHeader = page.getByTestId("sidebar-new-folder");
+  await expect(inHeader).toBeVisible();
+  await expect(inHeader).toHaveAccessibleName("New group");
+  // It is an action on the list, so it no longer takes a row among the places.
+  await expect(nav.getByRole("button", { name: "New group", exact: true })).toBeHidden();
+  await inHeader.click();
+  await expect(page.locator("#folder-modal-input")).toBeVisible();
+  await page.locator("#folder-modal-input").fill("From header");
+  await page.locator(".modal", { has: page.locator("#folder-modal-input") }).getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".side-folder", { hasText: "From header" })).toBeVisible();
+
+  // The rail hides the list header, so the entry returns to the nav there.
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(inHeader).toBeHidden();
+  await expect(nav.getByRole("button", { name: "New group", exact: true })).toBeVisible();
+});
+
+test("project pages share one title style and one close control", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await enterApp(page);
+  const look = (title: string, close: string) => page.evaluate(([titleSelector, closeId]) => {
+    const heading = getComputedStyle(document.querySelector(titleSelector)!);
+    const button = document.querySelector(`[data-testid="${closeId}"]`)!;
+    const box = button.getBoundingClientRect();
+    return {
+      size: heading.fontSize,
+      weight: heading.fontWeight,
+      serif: /Serif|Songti|STSong|Georgia/.test(heading.fontFamily),
+      closeSize: `${Math.round(box.width)}x${Math.round(box.height)}`,
+      closeBorder: getComputedStyle(button).borderTopWidth,
+      // Lucide "x": two crossing strokes, not the old back arrow.
+      closeGlyph: button.querySelectorAll("svg path").length,
+    };
+  }, [title, close]);
+  const expected = { size: "30px", weight: "600", serif: true, closeSize: "32x32", closeBorder: "0px", closeGlyph: 2 };
+
+  const nav = page.locator(".sidebar .nav");
+  await nav.getByRole("button", { name: "Research journey", exact: true }).click();
+  await expect(page.getByTestId("research-journey")).toBeVisible();
+  expect(await look(".journey-title-row h1", "journey-close")).toEqual(expected);
+  await page.getByTestId("journey-close").click();
+  await expect(page.getByTestId("research-journey")).toHaveCount(0);
+
+  await nav.getByRole("button", { name: "Publication", exact: true }).click();
+  await expect(page.getByTestId("publication-workspace")).toBeVisible();
+  expect(await look("#publication-workspace-title", "publication-close")).toEqual(expected);
+  await page.getByTestId("publication-close").click();
+  await expect(page.getByTestId("publication-workspace")).toHaveCount(0);
+
+  await nav.getByRole("button", { name: "Library", exact: true }).click();
+  await expect(page.getByTestId("library-screen")).toBeVisible();
+  expect(await look(".library-head h1", "library-close")).toEqual(expected);
+  await page.getByTestId("library-close").click();
+  await expect(page.getByTestId("library-screen")).toHaveCount(0);
+});
+
+test("a file with no recorded provenance shows one line instead of an empty tab strip", async ({ page }) => {
+  await page.addInitScript(() => { (window as any).__mockNoProvenance = true; });
+  await enterApp(page);
+  await page.locator(".composer-inner textarea").first().fill("ARTIFACTATTRIBUTION");
+  await page.getByRole("button", { name: "Send" }).click();
+  const tile = page.getByTestId("generated-image-gallery").locator('.message-artifact-image[data-artifact-name="new.png"]');
+  await expect(tile).toBeVisible({ timeout: 10_000 });
+  await tile.click();
+  const modal = page.locator(".artifact-modal");
+  await expect(modal).toBeVisible();
+  await expect(modal.locator(".am-empty")).toBeVisible();
+  await expect(modal.locator(".am-tabs")).toBeHidden();
+  await expect(modal.locator(".am-tab")).toHaveCount(4);
 });
 
 test("dark theme keeps a light toggle thumb while accent fills carry dark ink", async ({ page }) => {

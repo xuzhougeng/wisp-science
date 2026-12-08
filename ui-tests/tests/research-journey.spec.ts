@@ -256,6 +256,39 @@ test("read and save errors stay recoverable without losing entry text", async ({
   await expect(page.getByRole("dialog",{name:"Add research entry",exact:true})).toHaveCount(0);
 });
 
+test("an open project page is the sidebar's one current place", async ({ page }) => {
+  await page.setViewportSize({ width: 1488, height: 1058 });
+  await page.goto("/?mockLongSession=1");
+  await page.locator(".proj-card-main").first().click();
+  const sidebar = page.locator(".sidebar");
+  await sidebar.locator(".side-item.ses", { hasText: "Long transcript" }).click();
+  const row = sidebar.locator(".side-item.ses.active", { hasText: "Long transcript" });
+  await expect(row).toBeVisible();
+  const filled = () => row.evaluate((el) => getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)");
+  await expect.poll(filled).toBe(true);
+  const current = sidebar.locator(".nav .side-btn.active");
+
+  // Memos opens beside the conversation and lights its entry while it shows.
+  await openSidebarEntry(page, "Memos");
+  await expect(page.getByTestId("memos-pane")).toBeVisible();
+  await expect(current).toHaveText("Memos");
+
+  // A project page covers both, so it becomes the only filled row: the hidden
+  // Memos pane lets go of its entry and the conversation row drops its fill.
+  await openSidebarEntry(page, "Research journey");
+  await expect(page.getByTestId("research-journey")).toBeVisible();
+  await expect(sidebar).toHaveClass(/page-open/);
+  await expect(current).toHaveText("Research journey");
+  await expect(row).toBeVisible();
+  await expect.poll(filled).toBe(false);
+
+  await page.getByTestId("journey-close").click();
+  await expect(page.getByTestId("research-journey")).toHaveCount(0);
+  await expect(sidebar).not.toHaveClass(/page-open/);
+  await expect.poll(filled).toBe(true);
+  await expect(current).toHaveText("Memos");
+});
+
 test("research journey design matches the selected desktop layout and fits narrow screens", async ({ page }) => {
   const errors: string[]=[]; page.on("pageerror",e=>errors.push(e.message));
   await page.setViewportSize({width:1488,height:1058});

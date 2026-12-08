@@ -793,7 +793,8 @@ pub(crate) fn ProjectsScreen(
                 <div class="model-missing-notice projects-model-missing" role="status"
                     data-testid="home-model-missing" prop:inert=move || calendar_open.get()>
                     <span>{move || t(locale.get(), "projects.model_missing")}</span>
-                    <button type="button" class="btn-primary"
+                    // Ghost: "New project" stays the screen's one filled button.
+                    <button type="button" class="btn-ghost"
                         on:click=move |_| on_open_model_settings.call(())>
                         {move || t(locale.get(), "projects.model_missing_action")}
                     </button>

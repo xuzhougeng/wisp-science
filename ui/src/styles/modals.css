@@ -1074,6 +1074,15 @@ textarea.host-input { min-height:64px; resize:vertical; }
   flex: 0 0 1200px; width: 1200px; min-width: 1200px; max-width: none;
 }
 .artifact-modal .am-tabs { display: flex; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+/* A file with no recorded provenance: no tab strip, one quiet line. */
+.artifact-modal .am-tabs[hidden] { display: none; }
+.artifact-modal .am-tabs[hidden] + .am-panel .am-empty { padding: 2px 2px 0; }
+/* A failed preview is the figure's whole content: centre it as a message
+   instead of leaving one red line at the top of an empty canvas. */
+.artifact-modal .am-figure .rp-error {
+  display: grid; place-items: center; align-self: stretch; box-sizing: border-box;
+  width: 100%; min-height: 180px; padding: 24px; text-align: center; line-height: 1.6;
+}
 .artifact-modal .am-tab { padding: 6px 10px; border: 1px solid transparent; background: transparent; color: var(--text-faint); font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); font-weight: 500; cursor: pointer; border-radius: var(--radius-xs); }
 .artifact-modal .am-tab:hover:not(.active) { background: var(--surface-hover); color: var(--text); }
 .artifact-modal .am-tab.active { background: var(--bg-elev); border-color: var(--border-active); color: var(--text); box-shadow: var(--shadow-sm); }

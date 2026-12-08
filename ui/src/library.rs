@@ -171,7 +171,8 @@ pub(super) fn LibraryScreen(
                     <h1>{move || t(locale.get(), "library.title")}</h1>
                     <p>{move || t(locale.get(), "library.subtitle")}</p>
                 </div>
-                <button type="button" class="icon-btn library-close"
+                <button type="button" class="icon-btn library-close page-close"
+                    data-testid="library-close"
                     title=move || t(locale.get(), "library.close")
                     aria-label=move || t(locale.get(), "library.close")
                     on:click=move |_| on_close.call(())>{compose_icon("close")}</button>
