@@ -1,6 +1,6 @@
 # SSH through jump hosts
 
-In **Settings → Servers → Add SSH host** (or **Edit server**), fill in the
+In **Settings → Environments → Add SSH host** (or **Edit server**), fill in the
 destination server's address, user, port, and authentication, then set
 **Jump host (ProxyJump, optional)**. The jump route is saved with the host and
 its execution context. Connection tests, probes, Runs, Python/R runtimes,

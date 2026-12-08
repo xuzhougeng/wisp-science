@@ -11,7 +11,7 @@ The sidebar groups the pages by purpose:
 | Preferences / 通用 | General, Appearance, Session |
 | Agent / 智能体 | Models, Specialists, Memory, Permissions, Hooks |
 | Extensions / 能力扩展 | Skills, Workflows, Quick actions, Plugins, Browser, Connections, Credentials |
-| Runtime & data / 运行与数据 | Environments, Servers, Storage, Sync & Remote, Network, Usage |
+| Runtime & data / 运行与数据 | Environments (运行环境), Storage, Sync & Remote, Network, Usage |
 
 Each page owns one concern, and a setting lives on the page that names it:
 
@@ -23,11 +23,13 @@ Each page owns one concern, and a setting lives on the page that names it:
 - **Permissions** and **Hooks** sit with the agent because both constrain what
   it does; **Credentials** (literature and data service keys) sits beside the
   tools that use them.
-- **Environments** holds the default analysis environment, this computer's
-  contexts (local, WSL) and the local tool paths. **Servers** holds SSH hosts:
-  add, import from `~/.ssh/config`, probe, edit, remove, and trusted host
-  pairs. SSH shortcuts elsewhere in the app (connectivity checks, editing a
-  host) land on Servers.
+- **Environments / 运行环境** holds everything about where analyses run, top to
+  bottom: the default analysis environment; **This computer / 本机** (local
+  and, on Windows, imported WSL distributions); **SSH servers / SSH 服务器**
+  (add, import from `~/.ssh/config`, probe, edit, remove, and trusted host
+  pairs); and the local tool paths. There is no separate Servers page: an old
+  `servers` deep link, and SSH shortcuts elsewhere in the app (connectivity
+  checks, editing a host), open Environments.
 - **Storage** holds the workspace folder and decentralized project storage
   above the disk usage breakdown.
 - **Sync & Remote** (formerly Remote Access) holds manual project sync and the

@@ -7347,19 +7347,34 @@ test("settings sets the default analysis environment", async ({ page }) => {
   await expect(page.getByTestId("compute-default-analysis")).toHaveValue("ssh:gpu-server");
 });
 
-test("environments and servers split local contexts from SSH hosts", async ({ page }) => {
+test("runtime environments page lists local contexts and SSH servers together", async ({ page }) => {
   await enterApp(page);
   await openSettingsSection(page, "Environments");
+  await expect(page.locator(".settings-content > .settings-head h2")).toHaveText("Environments");
 
-  const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
-  const local = page.locator('.environment-settings-row[data-context-id="local"]');
+  const localGroup = page.getByTestId("environment-local-group");
+  const serverGroup = page.getByTestId("server-settings-group");
+  const server = serverGroup.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
+  const local = localGroup.locator('.environment-settings-row[data-context-id="local"]');
+  await expect(localGroup.getByRole("heading", { name: "This computer" })).toBeVisible();
+  await expect(serverGroup.getByRole("heading", { name: "SSH servers" })).toBeVisible();
   await expect(local).toBeVisible();
-  await expect(server).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Add SSH host" })).toHaveCount(0);
+  await expect(server).toBeVisible();
+  // Each block lists only its own kind of context.
+  await expect(localGroup.locator('[data-context-id="ssh:gpu-server"]')).toHaveCount(0);
+  await expect(serverGroup.locator('[data-context-id="local"]')).toHaveCount(0);
+  await expect(serverGroup.getByRole("button", { name: "Add SSH host" })).toBeVisible();
   await expect(page.getByTestId("local-environment")).toBeVisible();
   await expect(page.locator(".environment-resource-toggle")).toHaveCount(0);
+  await expect(page.getByTestId("settings-nav-servers")).toHaveCount(0);
+
+  // Both blocks share one row layout, so rows and their actions line up.
   const localRow = await local.boundingBox();
   const localConfigure = await local.getByRole("button", { name: "Configure runtime interpreters" }).boundingBox();
+  const serverRow = await server.boundingBox();
+  const serverConfigure = await server.getByRole("button", { name: "Configure runtime interpreters" }).boundingBox();
+  expect(Math.abs(serverRow!.height - localRow!.height)).toBeLessThanOrEqual(1);
+  expect(serverConfigure?.x).toBe(localConfigure?.x);
 
   await local.getByRole("button", { name: "Configure runtime interpreters" }).click();
   await expect(page.getByRole("heading", { name: "Runtime interpreters" })).toBeVisible();
@@ -7367,18 +7382,6 @@ test("environments and servers split local contexts from SSH hosts", async ({ pa
   await expect(page.locator("#runtime-rscript-executable")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".settings-page")).toBeVisible();
-
-  await page.getByTestId("settings-nav-servers").click();
-  await expect(page.locator(".settings-content > .settings-head h2")).toHaveText("Servers");
-  await expect(server).toBeVisible();
-  await expect(local).toHaveCount(0);
-  await expect(page.getByTestId("local-environment")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Add SSH host" })).toBeVisible();
-  // Both pages share one row layout, so rows and their actions line up.
-  const serverRow = await server.boundingBox();
-  const serverConfigure = await server.getByRole("button", { name: "Configure runtime interpreters" }).boundingBox();
-  expect(Math.abs(serverRow!.height - localRow!.height)).toBeLessThanOrEqual(1);
-  expect(serverConfigure?.x).toBe(localConfigure?.x);
 
   await server.getByRole("button", { name: "Probe context" }).click();
   await expect.poll(() => lastInvokeArgs(page, "probe_execution_context")).toMatchObject({
@@ -7416,7 +7419,6 @@ test("runtime interpreter dialog prefills probed paths and picks files (#651)", 
   await page.keyboard.press("Escape");
 
   // Remote contexts have no local file picker, but still prefill probed paths.
-  await page.getByTestId("settings-nav-servers").click();
   const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
   await server.getByRole("button", { name: "Configure runtime interpreters" }).click();
   await expect(page.locator("#runtime-rscript-executable")).toHaveValue("/opt/R/bin/Rscript");
@@ -7425,7 +7427,7 @@ test("runtime interpreter dialog prefills probed paths and picks files (#651)", 
 
 test("environment probe shows progress and classifies password authentication failure", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
   await page.evaluate(() => {
     (window as any).__delayNextProbe(350);
     const context = (window as any).__mockExecutionContexts.find(
@@ -7452,7 +7454,7 @@ test("environment probe shows progress and classifies password authentication fa
 
 test("environment probe classifies an old local OpenSSH client", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
   await page.evaluate(() => {
     const context = (window as any).__mockExecutionContexts.find(
       (item: any) => item.id === "ssh:gpu-server",
@@ -7474,7 +7476,7 @@ test("environment probe classifies an old local OpenSSH client", async ({ page }
 
 test("missing optional uname output does not fail an otherwise usable SSH probe", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
   await page.evaluate(() => {
     const context = (window as any).__mockExecutionContexts.find(
       (item: any) => item.id === "ssh:gpu-server",
@@ -7495,7 +7497,7 @@ test("missing optional uname output does not fail an otherwise usable SSH probe"
 
 test("settings edits an existing SSH server with its saved values", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
 
   const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
   await server.getByRole("button", { name: "Edit server" }).click();
@@ -7517,7 +7519,7 @@ test("settings edits an existing SSH server with its saved values", async ({ pag
 
 test("SSH ProxyJump is tested, saved, restored, cleared, and reset for new hosts", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
   const edit = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]')
     .getByRole("button", { name: "Edit server" });
   await edit.click();
@@ -7557,7 +7559,7 @@ test("SSH ProxyJump is tested, saved, restored, cleared, and reset for new hosts
 
 test("SSH jump authentication errors keep the route available for correction", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
   await page.getByRole("button", { name: "Add SSH host", exact: true }).click();
   const modal = page.locator(".host-modal");
   await modal.locator("#add-host-alias").fill("private-gpu");
@@ -7576,7 +7578,7 @@ test("SSH jump authentication errors keep the route available for correction", a
 
 test("Escape closes the topmost environment modal before settings", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
   await expectPrimaryButton(page.getByRole("button", { name: "Add SSH host" }));
   await expectPrimaryButton(page.getByRole("button", { name: "Add SSH host" }), true);
   await page.getByRole("button", { name: "Add SSH host" }).click();
@@ -8008,7 +8010,7 @@ test("run review modal browses the workspace and downloads or deletes selections
 
 test("dropping a server audits abandoned remote files before removal", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Servers");
+  await openSettingsSection(page, "Environments");
 
   const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
   await server.locator(".settings-list-remove").click();
@@ -16943,7 +16945,7 @@ test("each settings group lists the pages that match its concern", async ({ page
     "Skills", "Workflows", "Quick Actions", "Plugins", "Browser", "Connections", "Credentials",
   ]);
   await expect(groups.nth(3).locator("button")).toHaveText([
-    "Environments", "Servers", "Storage", "Sync & Remote", "Network", "Usage",
+    "Environments", "Storage", "Sync & Remote", "Network", "Usage",
   ]);
   await expect(page.getByTestId("settings-nav-pet")).toHaveCount(0);
 
@@ -16967,13 +16969,13 @@ test("each settings group lists the pages that match its concern", async ({ page
   await expect(page.getByTestId("models-category-http")).toBeVisible();
 });
 
-test("settings search finds SSH on Servers and the pet on Appearance", async ({ page }) => {
+test("settings search finds SSH on Environments and the pet on Appearance", async ({ page }) => {
   await page.goto("/");
   await openSettingsSection(page, "General");
   const search = page.locator("input.settings-nav-search");
   await search.fill("ssh");
-  await expect(page.locator(".settings-nav").getByRole("button", { name: "Servers", exact: true })).toBeVisible();
-  await expect(page.locator(".settings-nav").getByRole("button", { name: "Environments", exact: true })).toHaveCount(0);
+  await expect(page.locator(".settings-nav").getByRole("button", { name: "Environments", exact: true })).toBeVisible();
+  await expect(page.locator(".settings-nav").getByRole("button", { name: "Servers", exact: true })).toHaveCount(0);
   await search.fill("pet");
   await expect(page.locator(".settings-nav").getByRole("button", { name: "Appearance", exact: true })).toBeVisible();
 });

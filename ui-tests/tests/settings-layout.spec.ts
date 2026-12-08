@@ -46,7 +46,7 @@ for (const locale of ["en", "zh"]) {
       ["general", "appearance", "session"],
       ["models", "specialists", "memory", "permissions", "hooks"],
       ["skills", "workflows", "quick-actions", "plugins", "browser", "connections", "credentials"],
-      ["environments", "servers", "storage", "channels", "network", "usage"],
+      ["environments", "storage", "channels", "network", "usage"],
     ];
     for (const [i, sections] of routes.entries()) {
       expect(await nav.getByRole("group").nth(i).locator("button").evaluateAll(

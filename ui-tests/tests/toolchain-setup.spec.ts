@@ -196,7 +196,7 @@ test("a failed install explains itself in Chinese and keeps settings dismissible
   await page.goto("/?mockLocale=zh");
   await page.locator(".proj-card-main").first().click();
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.locator(".settings-nav").getByRole("button", { name: "环境", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "运行环境", exact: true }).click();
   const setup = page.getByTestId("toolchain-setup");
   await expect(setup).toContainText("安装到 Wisp");
   await expect(setup.getByRole("alert")).toContainText("无法从 GitHub 下载 pixi（connection refused）");

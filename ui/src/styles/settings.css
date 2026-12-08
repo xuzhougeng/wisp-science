@@ -2109,11 +2109,16 @@ button.workflow-graph-port.output {
   overscroll-behavior: contain;
 }
 .settings-pane-list .settings-list-main { gap: 4px; }
-.environment-settings-actions { grid-template-columns: auto 1fr auto; flex-shrink: 0; }
-/* Environments also holds the local tool paths below its list, so the page
-   scrolls as a whole instead of pinning the list to the remaining height. */
+/* Environments (运行环境) stacks this computer's contexts, the SSH servers and
+   the local tool paths, so the page scrolls as a whole instead of pinning one
+   list to the remaining height. */
 .settings-pane-list.local-environment-pane { overflow-y: auto; }
-.settings-pane-list.local-environment-pane > .settings-list { flex: none; min-height: auto; overflow: visible; }
+.settings-pane-list.local-environment-pane .environment-group > .settings-list { flex: none; min-height: auto; overflow: visible; }
+.environment-group { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; min-width: 0; }
+.environment-group + .environment-group { margin-top: 8px; }
+.environment-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; flex-wrap: wrap; }
+.environment-group-head h3 { margin: 0; font-size: calc(14px * var(--ui-font-scale, 1)); font-weight: 600; }
+.environment-settings-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .storage-settings-pane { gap: 16px; }
 .storage-preferences { flex-shrink: 0; }
 .storage-workspace-field { display: flex; flex-direction: column; gap: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }

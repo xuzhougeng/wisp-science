@@ -1237,8 +1237,10 @@ pub(crate) const SETTINGS_NAV_GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "settings.nav.system",
         &[
-            ("environments", "python rscript wsl runtime local 环境 运行时 本地"),
-            ("servers", "ssh server host remote gpu cluster 服务器 主机 远程 集群"),
+            (
+                "environments",
+                "python rscript wsl runtime local ssh server host remote gpu cluster 环境 运行环境 运行时 本地 服务器 主机 远程 集群",
+            ),
             ("storage", "disk cache workspace folder decentralized 磁盘 缓存 工作区 目录 去中心化"),
             ("channels", "sync feishu weixin device remote 同步 飞书 微信 设备 远程"),
             ("network", "network proxy mirror 网络 代理 镜像"),
@@ -1252,6 +1254,7 @@ pub(crate) const SETTINGS_NAV_GROUPS: &[(&str, &[(&str, &str)])] = &[
 pub(crate) fn canonical_settings_section(section: &str) -> &str {
     match section {
         "pet" => "appearance",
+        "servers" => "environments",
         other => other,
     }
 }
@@ -1284,7 +1287,6 @@ pub(crate) fn settings_section_label(loc: Locale, section: &str) -> String {
         "session" => t(loc, "settings.nav.session"),
         "appearance" => t(loc, "settings.nav.appearance"),
         "environments" => t(loc, "settings.nav.environments"),
-        "servers" => t(loc, "settings.nav.servers"),
         "models" => t(loc, "settings.nav.models"),
         "subscriptions" => t(loc, "settings.nav.subscriptions"),
         "quick-actions" => t(loc, "settings.nav.quick_actions"),
@@ -1355,36 +1357,50 @@ mod settings_section_label_tests {
         assert_eq!(group_of("quick-actions"), "settings.nav.tools");
         assert_eq!(group_of("credentials"), "settings.nav.tools");
         assert_eq!(group_of("network"), "settings.nav.system");
-        assert_eq!(group_of("servers"), "settings.nav.system");
         assert_eq!(group_of("environments"), "settings.nav.system");
     }
 
     #[test]
-    fn servers_page_has_its_own_label_and_ssh_matches_it_not_environments() {
-        assert_eq!(settings_section_label(Locale::En, "servers"), "Servers");
-        assert_eq!(settings_section_label(Locale::Zh, "servers"), "服务器");
-        for query in ["ssh", "服务器"] {
-            assert!(settings_nav_entry_matches(
-                query,
-                "settings.nav.system",
-                "servers",
-                aliases("servers"),
-                Locale::Zh
-            ));
-            assert!(!settings_nav_entry_matches(
-                query,
-                "settings.nav.system",
-                "environments",
-                aliases("environments"),
-                Locale::Zh
-            ));
+    fn runtime_page_holds_local_environments_and_ssh_servers() {
+        assert_eq!(
+            settings_section_label(Locale::En, "environments"),
+            "Environments"
+        );
+        assert_eq!(
+            settings_section_label(Locale::Zh, "environments"),
+            "运行环境"
+        );
+        for query in ["ssh", "服务器", "wsl", "运行环境", "python"] {
+            assert!(
+                settings_nav_entry_matches(
+                    query,
+                    "settings.nav.system",
+                    "environments",
+                    aliases("environments"),
+                    Locale::Zh
+                ),
+                "{query} should match the runtime page"
+            );
         }
+        let ids: Vec<&str> = SETTINGS_NAV_GROUPS
+            .iter()
+            .flat_map(|(_, entries)| entries.iter().map(|(id, _)| *id))
+            .collect();
+        assert!(
+            !ids.contains(&"servers"),
+            "servers live on the runtime page"
+        );
     }
 
     #[test]
     fn retired_pet_section_lands_on_appearance() {
         assert_eq!(canonical_settings_section("pet"), "appearance");
-        assert_eq!(canonical_settings_section("servers"), "servers");
+        assert_eq!(canonical_settings_section("environments"), "environments");
+    }
+
+    #[test]
+    fn retired_servers_section_lands_on_runtime_environments() {
+        assert_eq!(canonical_settings_section("servers"), "environments");
     }
 
     #[test]
