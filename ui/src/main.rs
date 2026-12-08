@@ -7223,7 +7223,10 @@ fn App() -> impl IntoView {
 
     let go_settings_section = move |sec: &str| {
         close_settings_subpage();
+        let sec = canonical_settings_section(sec);
         settings_section.set(sec.into());
+        // The autosave confirmation belongs to the page it was made on.
+        settings_message.set(None);
         match sec {
             "models" => refresh_models(),
             "specialists" => {
@@ -7270,7 +7273,7 @@ fn App() -> impl IntoView {
         needs_api_key.set(false);
         close_settings_subpage();
         if let Some(sec) = section {
-            settings_section.set(sec);
+            settings_section.set(canonical_settings_section(&sec).to_string());
         }
         let s = settings;
         let msg = settings_message;
@@ -7311,53 +7314,91 @@ fn App() -> impl IntoView {
         open_settings_fn(Some(section));
     });
 
-    let save_settings = move |_| {
-        if settings_busy.get() {
-            return;
-        }
-        let mut cfg = normalized_settings(settings.get());
-        cfg.locale = locale.get().code().into();
-        let s = settings;
-        let show = show_settings;
-        let busy = settings_busy;
-        let msg = settings_message;
-        let status_msg = status;
-        let loc = locale;
-        let refresh_pet = refresh_pet;
-        busy.set(true);
-        let saving = t(loc.get(), "status.saving_settings").to_string();
-        msg.set(Some((true, saving.clone())));
-        status_msg.set(saving);
-        spawn_local(async move {
-            let settings_result = invoke_checked(
-                "set_settings",
-                to_value(&serde_json::json!({ "settings": cfg.clone() })).unwrap(),
-            )
-            .await;
-            if let Err(err) = settings_result {
-                let l = loc.get();
-                let text = tf(
-                    l,
-                    "status.save_failed",
-                    &[("msg", &localize_backend(l, &js_error_text(err)))],
-                );
-                msg.set(Some((false, text.clone())));
-                status_msg.set(text);
-                busy.set(false);
+    // Preferences save as soon as a control commits (a toggle or select
+    // changes, a text or number field loses focus). A commit made while a
+    // save is in flight is coalesced into one follow-up save of the latest
+    // values, so saves never race and the last change always lands.
+    let settings_save_inflight = create_rw_signal(false);
+    let settings_save_again = create_rw_signal(false);
+    let autosave_settings = Callback::new(move |_: ()| {
+        fn run(
+            settings: RwSignal<Settings>,
+            locale: RwSignal<Locale>,
+            msg: RwSignal<Option<(bool, String)>>,
+            status_msg: RwSignal<String>,
+            inflight: RwSignal<bool>,
+            again: RwSignal<bool>,
+            sync_actions_available: RwSignal<bool>,
+            refresh_pet: Callback<()>,
+        ) {
+            if inflight.get_untracked() {
+                again.set(true);
                 return;
             }
-            if !cfg.sync_relay_token.trim().is_empty() {
-                cfg.has_sync_relay_token = true;
-                cfg.sync_relay_token.clear();
-            }
-            sync_actions_available.set(project_sync_backend_configured(&cfg));
-            busy.set(false);
-            show.set(false);
-            flash_status(status_msg, t(loc.get(), "status.settings_saved"));
-            s.set(cfg);
-            refresh_pet.call(());
-        });
-    };
+            let mut cfg = normalized_settings(settings.get_untracked());
+            cfg.locale = locale.get_untracked().code().into();
+            inflight.set(true);
+            again.set(false);
+            spawn_local(async move {
+                let result = invoke_checked(
+                    "set_settings",
+                    to_value(&serde_json::json!({ "settings": cfg.clone() })).unwrap(),
+                )
+                .await;
+                inflight.set(false);
+                let loc = locale.get_untracked();
+                match result {
+                    Err(err) => {
+                        let text = tf(
+                            loc,
+                            "status.save_failed",
+                            &[("msg", &localize_backend(loc, &js_error_text(err)))],
+                        );
+                        msg.set(Some((false, text.clone())));
+                        status_msg.set(text);
+                    }
+                    Ok(_) => {
+                        let sent_token = cfg.sync_relay_token.trim().to_string();
+                        if !sent_token.is_empty() {
+                            cfg.has_sync_relay_token = true;
+                            settings.update(|current| {
+                                current.has_sync_relay_token = true;
+                                if current.sync_relay_token.trim() == sent_token {
+                                    current.sync_relay_token.clear();
+                                }
+                            });
+                        }
+                        sync_actions_available.set(project_sync_backend_configured(&cfg));
+                        msg.set(Some((true, t(loc, "settings.autosaved").into())));
+                        flash_status(status_msg, t(loc, "status.settings_saved"));
+                        refresh_pet.call(());
+                    }
+                }
+                if again.get_untracked() {
+                    run(
+                        settings,
+                        locale,
+                        msg,
+                        status_msg,
+                        inflight,
+                        again,
+                        sync_actions_available,
+                        refresh_pet,
+                    );
+                }
+            });
+        }
+        run(
+            settings,
+            locale,
+            settings_message,
+            status,
+            settings_save_inflight,
+            settings_save_again,
+            sync_actions_available,
+            refresh_pet,
+        );
+    });
 
     let save_model_form = move |_| model_settings.save_model_form();
 
@@ -9895,7 +9936,7 @@ fn App() -> impl IntoView {
         editing_host_alias.set(Some(alias));
         ssh_connectivity_modal.set(None);
         ssh_connectivity_busy.set(false);
-        open_settings_fn(Some("environments".into()));
+        open_settings_fn(Some("servers".into()));
         show_add_host.set(true);
     });
 
@@ -18710,9 +18751,9 @@ fn App() -> impl IntoView {
                                                                                 let detail = ctx.as_ref()
                                                                                     .and_then(|c| ssh_connectivity_gap(c))
                                                                                     .unwrap_or_else(|| "not probed yet".into());
-                                                                                // Land in Settings → Environments so the user can fix
+                                                                                // Land in Settings → Servers so the user can fix
                                                                                 // identity/host config, and open the probe dialog.
-                                                                                open_settings_fn(Some("environments".into()));
+                                                                                open_settings_fn(Some("servers".into()));
                                                                                 ssh_connectivity_modal.set(Some(
                                                                                     SshConnectivityModal::from_gap(
                                                                                         context_id,
@@ -20028,7 +20069,7 @@ fn App() -> impl IntoView {
             go_settings_section=Callback::new(move |section: String| go_settings_section(&section))
             close_settings_subpage=Callback::new(move |_: ()| close_settings_subpage())
             check_updates=Callback::new(check_updates)
-            save_settings=Callback::new(save_settings)
+            autosave_settings=autosave_settings
             save_model_form=Callback::new(save_model_form)
             save_specialist_form=Callback::new(save_specialist_form)
             test_reviewer_form=Callback::new(test_reviewer_form)

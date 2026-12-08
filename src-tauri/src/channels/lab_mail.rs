@@ -417,7 +417,7 @@ fn clip(text: &str) -> String {
     format!("{cut}\n… (truncated; the full answer is on the sender's computer)")
 }
 
-const NOT_ACCEPTING: &str = "(This member's computer does not answer lab messages: no project has been chosen for them under Settings → Remote Access → Wisp Lab → Agent mail. Tell your user, who can ask the member directly.)";
+const NOT_ACCEPTING: &str = "(This member's computer does not answer lab messages: no project has been chosen for them under Settings → Sync & Remote → Wisp Lab → Agent mail. Tell your user, who can ask the member directly.)";
 
 /// One mail: open it, run its turn, and for a question mail the answer back.
 async fn handle(

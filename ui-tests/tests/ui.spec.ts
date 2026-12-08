@@ -614,20 +614,19 @@ test("undo returns the latest prompt and keeps unsupported Word files", async ({
   await expect(composer(page)).toHaveValue("revise my notes");
 });
 
-test("general settings can use Ctrl+Enter to send and Enter for newline", async ({ page }) => {
+test("session settings can use Ctrl+Enter to send and Enter for newline", async ({ page }) => {
   await pinNonMacPlatform(page);
   await enterApp(page);
-  await openSettingsSection(page, "General");
+  await openSettingsSection(page, "Session");
   const shortcut = page.getByTestId("send-shortcut");
   await expect(shortcut).toHaveValue("enter");
   await shortcut.selectOption("modifier_enter");
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
 
   await page.reload();
   await page.locator(".proj-card-main").first().click();
   await expect(page.locator(".composer-hint")).toContainText("Ctrl+Enter to send · Enter for newline");
 
-  await openSettingsSection(page, "General");
+  await openSettingsSection(page, "Session");
   await expect(page.getByTestId("send-shortcut")).toHaveValue("modifier_enter");
   await page.keyboard.press("Escape");
   await expect(page.locator(".settings-page")).toHaveCount(0);
@@ -706,13 +705,15 @@ test("language select shows the saved locale so Chinese can switch to English di
   await expect(language).toHaveValue("zh");
 
   await language.selectOption("en");
-  // Selecting a language re-renders the UI in that language immediately.
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
+  // Selecting a language re-renders the UI in that language immediately and
+  // saves it without a Save button.
   await expect.poll(() =>
     page.evaluate(() => (window as any).__lastSetSettings?.locale)
   ).toBe("en");
 
   // The app stays in English and the select stays on English after reopening.
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".settings-page")).toHaveCount(0);
   await globalSettingsButton(page).click();
   await expect(page.getByTestId("settings-language")).toHaveValue("en");
 });
@@ -7317,24 +7318,19 @@ test("settings sets the default analysis environment", async ({ page }) => {
   await expect(page.getByTestId("compute-default-analysis")).toHaveValue("ssh:gpu-server");
 });
 
-test("settings manages servers and probes them with the default environment skill", async ({ page }) => {
+test("environments and servers split local contexts from SSH hosts", async ({ page }) => {
   await enterApp(page);
   await openSettingsSection(page, "Environments");
 
   const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
   const local = page.locator('.environment-settings-row[data-context-id="local"]');
-  await expect(server).toBeVisible();
   await expect(local).toBeVisible();
+  await expect(server).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add SSH host" })).toHaveCount(0);
+  await expect(page.getByTestId("local-environment")).toBeVisible();
   await expect(page.locator(".environment-resource-toggle")).toHaveCount(0);
-  const rowHeights = await page.locator(".environment-settings-row").evaluateAll((rows) =>
-    rows.map((row) => row.getBoundingClientRect().height),
-  );
-  expect(Math.max(...rowHeights) - Math.min(...rowHeights)).toBeLessThanOrEqual(1);
-  const [localConfigure, serverConfigure] = await Promise.all([
-    local.getByRole("button", { name: "Configure runtime interpreters" }).boundingBox(),
-    server.getByRole("button", { name: "Configure runtime interpreters" }).boundingBox(),
-  ]);
-  expect(localConfigure?.x).toBe(serverConfigure?.x);
+  const localRow = await local.boundingBox();
+  const localConfigure = await local.getByRole("button", { name: "Configure runtime interpreters" }).boundingBox();
 
   await local.getByRole("button", { name: "Configure runtime interpreters" }).click();
   await expect(page.getByRole("heading", { name: "Runtime interpreters" })).toBeVisible();
@@ -7342,6 +7338,18 @@ test("settings manages servers and probes them with the default environment skil
   await expect(page.locator("#runtime-rscript-executable")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".settings-page")).toBeVisible();
+
+  await page.getByTestId("settings-nav-servers").click();
+  await expect(page.locator(".settings-content > .settings-head h2")).toHaveText("Servers");
+  await expect(server).toBeVisible();
+  await expect(local).toHaveCount(0);
+  await expect(page.getByTestId("local-environment")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add SSH host" })).toBeVisible();
+  // Both pages share one row layout, so rows and their actions line up.
+  const serverRow = await server.boundingBox();
+  const serverConfigure = await server.getByRole("button", { name: "Configure runtime interpreters" }).boundingBox();
+  expect(Math.abs(serverRow!.height - localRow!.height)).toBeLessThanOrEqual(1);
+  expect(serverConfigure?.x).toBe(localConfigure?.x);
 
   await server.getByRole("button", { name: "Probe context" }).click();
   await expect.poll(() => lastInvokeArgs(page, "probe_execution_context")).toMatchObject({
@@ -7379,6 +7387,7 @@ test("runtime interpreter dialog prefills probed paths and picks files (#651)", 
   await page.keyboard.press("Escape");
 
   // Remote contexts have no local file picker, but still prefill probed paths.
+  await page.getByTestId("settings-nav-servers").click();
   const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
   await server.getByRole("button", { name: "Configure runtime interpreters" }).click();
   await expect(page.locator("#runtime-rscript-executable")).toHaveValue("/opt/R/bin/Rscript");
@@ -7387,7 +7396,7 @@ test("runtime interpreter dialog prefills probed paths and picks files (#651)", 
 
 test("environment probe shows progress and classifies password authentication failure", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
   await page.evaluate(() => {
     (window as any).__delayNextProbe(350);
     const context = (window as any).__mockExecutionContexts.find(
@@ -7414,7 +7423,7 @@ test("environment probe shows progress and classifies password authentication fa
 
 test("environment probe classifies an old local OpenSSH client", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
   await page.evaluate(() => {
     const context = (window as any).__mockExecutionContexts.find(
       (item: any) => item.id === "ssh:gpu-server",
@@ -7436,7 +7445,7 @@ test("environment probe classifies an old local OpenSSH client", async ({ page }
 
 test("missing optional uname output does not fail an otherwise usable SSH probe", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
   await page.evaluate(() => {
     const context = (window as any).__mockExecutionContexts.find(
       (item: any) => item.id === "ssh:gpu-server",
@@ -7457,7 +7466,7 @@ test("missing optional uname output does not fail an otherwise usable SSH probe"
 
 test("settings edits an existing SSH server with its saved values", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
 
   const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
   await server.getByRole("button", { name: "Edit server" }).click();
@@ -7479,7 +7488,7 @@ test("settings edits an existing SSH server with its saved values", async ({ pag
 
 test("SSH ProxyJump is tested, saved, restored, cleared, and reset for new hosts", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
   const edit = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]')
     .getByRole("button", { name: "Edit server" });
   await edit.click();
@@ -7519,7 +7528,7 @@ test("SSH ProxyJump is tested, saved, restored, cleared, and reset for new hosts
 
 test("SSH jump authentication errors keep the route available for correction", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
   await page.getByRole("button", { name: "Add SSH host", exact: true }).click();
   const modal = page.locator(".host-modal");
   await modal.locator("#add-host-alias").fill("private-gpu");
@@ -7538,7 +7547,7 @@ test("SSH jump authentication errors keep the route available for correction", a
 
 test("Escape closes the topmost environment modal before settings", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
   await expectPrimaryButton(page.getByRole("button", { name: "Add SSH host" }));
   await expectPrimaryButton(page.getByRole("button", { name: "Add SSH host" }), true);
   await page.getByRole("button", { name: "Add SSH host" }).click();
@@ -7970,7 +7979,7 @@ test("run review modal browses the workspace and downloads or deletes selections
 
 test("dropping a server audits abandoned remote files before removal", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Environments");
+  await openSettingsSection(page, "Servers");
 
   const server = page.locator('.environment-settings-row[data-context-id="ssh:gpu-server"]');
   await server.locator(".settings-list-remove").click();
@@ -16668,7 +16677,7 @@ test("projects sync manually, copy a device code, and join on another device", a
 
   await expect(page.getByRole("button", { name: "Join synced project" })).toHaveCount(0);
   await globalSettingsButton(page).click();
-  await page.getByRole("button", { name: "Remote Access", exact: true }).click();
+  await page.getByRole("button", { name: "Sync & Remote", exact: true }).click();
   await page.getByRole("button", { name: "Join synced project" }).click();
   const joinDialog = page.getByRole("dialog", { name: "Join a synced project" });
   const deviceCode = page.getByTestId("sync-device-code");
@@ -16704,10 +16713,16 @@ test("project sync actions appear only after a sync backend is configured", asyn
   await expect(projectCard.getByRole("button", { name: "Sync now" })).toHaveCount(0);
   await expect(projectCard.getByRole("button", { name: "Copy device code" })).toHaveCount(0);
 
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
   await page.getByTestId("sync-relay-url").fill("https://relay.example.test");
   await page.getByTestId("sync-relay-token").fill("secret-token");
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
+  // No Save button: leaving the field commits it.
+  await page.getByTestId("sync-relay-token").press("Tab");
+  await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
+    settings: { sync_relay_url: "https://relay.example.test", sync_relay_token: "secret-token" },
+  });
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".settings-page")).toHaveCount(0);
 
   await expect(projectCard.getByRole("button", { name: "Sync now" })).toBeVisible();
   await expect(projectCard.getByRole("button", { name: "Copy device code" })).toBeVisible();
@@ -16715,11 +16730,10 @@ test("project sync actions appear only after a sync backend is configured", asyn
 
 test("remote access settings configure a cloud-drive sync folder", async ({ page }) => {
   await page.goto("/");
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
   await page.getByTestId("sync-backend").selectOption("folder");
   await page.locator(".settings-path-row").getByRole("button", { name: "Choose folder" }).click();
   await expect(page.getByTestId("sync-folder")).toHaveValue("/mock/root/new-project");
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { sync_backend: "folder", sync_folder: "/mock/root/new-project" },
   });
@@ -16729,7 +16743,9 @@ test("the Settings saved status clears itself from the title bar", async ({ page
   await enterApp(page);
   await openSettingsSection(page, "Session");
   await expect(page.getByTestId("session-settings-pane")).toBeVisible();
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
+  await page.getByTestId("auto-compact-enabled").locator("..").click();
+  await expect(page.getByTestId("settings-autosave-status")).toHaveText("Changes are saved automatically.");
+  await page.keyboard.press("Escape");
   const status = page.locator(".topbar .hint", { hasText: "Settings saved" });
   await expect(status).toBeVisible();
   // A success message is transient; it must not linger after leaving Settings.
@@ -16741,7 +16757,7 @@ test("session settings save the maximum agent iterations", async ({ page }) => {
   await openSettingsSection(page, "Session");
   await expect(page.getByTestId("session-settings-pane")).toBeVisible();
   await page.getByTestId("max-iter").fill("0");
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
+  await page.getByTestId("max-iter").press("Tab");
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { max_iter: 0 },
   });
@@ -16754,7 +16770,6 @@ test("session settings enable automatic context compaction by default", async ({
   await expect(toggle).toBeChecked();
   await toggle.locator("..").click();
   await expect(toggle).not.toBeChecked();
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { auto_compact: false },
   });
@@ -16766,7 +16781,7 @@ test("session settings set the auto-compact threshold percent", async ({ page })
   const percent = page.getByTestId("auto-compact-percent");
   await expect(percent).toHaveValue("80");
   await percent.fill("60");
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
+  await percent.press("Enter");
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { auto_compact_percent: 60 },
   });
@@ -16780,7 +16795,7 @@ test("session settings include model-switch semantic compact and idle hours", as
   await expect(page.getByTestId("semantic-compact-idle-hours")).toHaveValue("24");
   await toggle.locator("..").click();
   await page.getByTestId("semantic-compact-idle-hours").fill("12");
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
+  await page.getByTestId("semantic-compact-idle-hours").press("Tab");
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { semantic_compact_on_model_switch: true, semantic_compact_idle_hours: 12 },
   });
@@ -16795,7 +16810,7 @@ test("session settings configure truncated-output auto-continue", async ({ page 
   await toggle.locator("..").click();
   await expect(page.getByTestId("auto-continue-limit")).toBeEnabled();
   await page.getByTestId("auto-continue-limit").fill("4");
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
+  await page.getByTestId("auto-continue-limit").press("Tab");
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { auto_continue: true, auto_continue_limit: 4 },
   });
@@ -16815,7 +16830,6 @@ test("usage tip shows on the empty conversation and can be closed or disabled", 
   const toggle = page.getByTestId("show-tips-enabled");
   await expect(toggle).toBeChecked();
   await toggle.locator("..").click();
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { show_tips: false },
   });
@@ -16834,55 +16848,81 @@ test("session settings enable follow-up question suggestions by default", async 
   await expect(toggle).toBeChecked();
   await toggle.locator("..").click();
   await expect(toggle).not.toBeChecked();
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { follow_up_questions: false },
   });
 });
 
 for (const locale of ["en", "zh"]) {
-  test(`general settings cards align and fit in ${locale}`, async ({ page }, testInfo) => {
+  test(`general settings stack their groups and fit in ${locale}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`/?mockLocale=${locale}`);
     await page.getByRole("button", { name: locale === "zh" ? "设置" : "Settings", exact: true }).click();
     await page.locator(".settings-nav").getByRole("button", { name: locale === "zh" ? "常规" : "General", exact: true }).click();
     const pane = page.getByTestId("general-settings-pane");
     const groups = pane.locator(".general-group");
+    await expect(groups).toHaveCount(2);
     const first = await groups.nth(0).boundingBox();
     const second = await groups.nth(1).boundingBox();
-    expect(Math.abs(first!.y - second!.y)).toBeLessThan(2);
-    expect(second!.x).toBeGreaterThan(first!.x + first!.width);
+    expect(second!.y).toBeGreaterThanOrEqual(first!.y + first!.height);
     const language = await page.getByTestId("settings-language").boundingBox();
     expect(language!.width).toBeLessThan(200);
-    await expect(pane.locator(".general-preferences-footer")).toContainText(locale === "zh" ? "分别保存" : "saved separately");
+    // Preferences save on change: no Save/Cancel footer, and nothing from
+    // other pages (storage, conversation, environment, diagnostics) lives here.
+    await expect(pane.getByRole("button", { name: locale === "zh" ? "保存" : "Save", exact: true })).toHaveCount(0);
+    await expect(pane.getByTestId("workspace-dir")).toHaveCount(0);
+    await expect(pane.getByTestId("send-shortcut")).toHaveCount(0);
+    await expect(pane.getByTestId("local-environment")).toHaveCount(0);
+    await expect(pane.locator(".perf-diagnostics")).toHaveCount(0);
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`general-${locale}-desktop.png`) });
+
     await page.setViewportSize({ width: 820, height: 740 });
-    const narrowFirst = await groups.nth(0).boundingBox();
-    const narrowSecond = await groups.nth(1).boundingBox();
-    expect(narrowSecond!.y).toBeGreaterThanOrEqual(narrowFirst!.y + narrowFirst!.height);
+    await page.getByTestId("settings-nav-environments").click();
+    const environmentPane = page.getByTestId("environment-settings-pane");
     const environment = page.getByTestId("local-environment");
     await environment.getByRole("button", { name: locale === "zh" ? "编辑路径" : "Edit paths", exact: true }).click();
     const python = environment.getByRole("textbox", { name: "Python", exact: true });
     await python.fill("C:/Users/Researcher/" + "long-environment-directory/".repeat(12) + "python.exe");
     await python.scrollIntoViewIfNeeded();
     await expectInsideViewport(python, 820, 740);
-    expect(await pane.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`general-${locale}-narrow.png`) });
+    expect(await environmentPane.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`environments-${locale}-narrow.png`) });
   });
 }
 
-test("general keeps workspace prefs and local environment, and network is the next preferences item", async ({ page }) => {
+test("each settings group lists the pages that match its concern", async ({ page }) => {
   await page.goto("/");
   await openSettingsSection(page, "General");
   await expect(page.locator(".settings-content > .settings-head h2")).toHaveText("General");
   await expect(page.getByTestId("settings-language")).toBeVisible();
-  await expect(page.getByTestId("resume-last-session-enabled")).toBeAttached();
+  await expect(page.getByTestId("resume-last-session-enabled")).toHaveCount(0);
   await expect(page.getByTestId("max-iter")).toHaveCount(0);
   await expect(page.getByTestId("proxy-url")).toHaveCount(0);
-  await expect(page.getByTestId("local-environment")).toBeVisible();
+  await expect(page.getByTestId("local-environment")).toHaveCount(0);
   await expect(page.locator(".network-settings")).toHaveCount(0);
-  const preferences = page.locator(".settings-nav").getByRole("group").first();
-  await expect(preferences.locator("button")).toHaveText(["General", "Network", "Session", "Appearance", "Pet"]);
+  const groups = page.locator(".settings-nav").getByRole("group");
+  await expect(groups).toHaveCount(4);
+  await expect(groups.nth(0).locator("button")).toHaveText(["General", "Appearance", "Session"]);
+  await expect(groups.nth(1).locator("button")).toHaveText(["Models", "Specialists", "Memory", "Permissions", "Hooks"]);
+  await expect(groups.nth(2).locator("button")).toHaveText([
+    "Skills", "Workflows", "Quick Actions", "Plugins", "Browser", "Connections", "Credentials",
+  ]);
+  await expect(groups.nth(3).locator("button")).toHaveText([
+    "Environments", "Servers", "Storage", "Sync & Remote", "Network", "Usage",
+  ]);
+  await expect(page.getByTestId("settings-nav-pet")).toHaveCount(0);
+
+  await page.getByTestId("settings-nav-session").click();
+  await expect(page.getByTestId("resume-last-session-enabled")).toBeAttached();
+  await expect(page.getByTestId("send-shortcut")).toBeVisible();
+  await expect(page.getByTestId("selection-popup-enabled")).toBeAttached();
+
+  await page.getByTestId("settings-nav-appearance").click();
+  await expect(page.getByTestId("pet-settings")).toBeVisible();
+
+  await page.getByTestId("settings-nav-usage").click();
+  await expect(page.getByTestId("usage-pane").locator(".perf-diagnostics")).toBeVisible();
+
   await page.getByTestId("settings-nav-network").click();
   await expect(page.locator(".settings-content > .settings-head h2")).toHaveText("Network");
   await expect(page.getByTestId("network-proxy-model")).toBeVisible();
@@ -16890,6 +16930,47 @@ test("general keeps workspace prefs and local environment, and network is the ne
   await page.locator(".settings-nav").getByRole("button", { name: "Models", exact: true }).click();
   await expect(page.locator(".network-settings")).toHaveCount(0);
   await expect(page.getByTestId("models-category-http")).toBeVisible();
+});
+
+test("settings search finds SSH on Servers and the pet on Appearance", async ({ page }) => {
+  await page.goto("/");
+  await openSettingsSection(page, "General");
+  const search = page.locator("input.settings-nav-search");
+  await search.fill("ssh");
+  await expect(page.locator(".settings-nav").getByRole("button", { name: "Servers", exact: true })).toBeVisible();
+  await expect(page.locator(".settings-nav").getByRole("button", { name: "Environments", exact: true })).toHaveCount(0);
+  await search.fill("pet");
+  await expect(page.locator(".settings-nav").getByRole("button", { name: "Appearance", exact: true })).toBeVisible();
+});
+
+test("storage settings save the workspace folder when the field is left and show backend errors", async ({ page }) => {
+  await page.goto("/");
+  await openSettingsSection(page, "Storage");
+  const folder = page.getByTestId("workspace-dir");
+  await folder.fill("/research/workspace");
+  await folder.press("Tab");
+  await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
+    settings: { workspace_dir: "/research/workspace" },
+  });
+  const status = page.getByTestId("settings-autosave-status");
+  await expect(status).toHaveText("Changes are saved automatically.");
+
+  // A rejected value shows the backend's reason and stays editable; fixing it
+  // saves again and clears the error.
+  await folder.fill("relative/workspace");
+  await folder.press("Tab");
+  await expect(status).toHaveClass(/fail/);
+  await expect(status).toContainText("absolute path");
+  await expect(folder).toHaveValue("relative/workspace");
+  await folder.fill("/research/other");
+  await folder.press("Enter");
+  await expect(status).toHaveText("Changes are saved automatically.");
+  await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
+    settings: { workspace_dir: "/research/other" },
+  });
+  // Leaving Settings needs no Save step.
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".settings-page")).toHaveCount(0);
 });
 
 test("network saves each proxy independently and preserves the legacy model proxy", async ({ page }) => {
@@ -16921,7 +17002,7 @@ test("network saves each proxy independently and preserves the legacy model prox
     settings: { model_proxy_url: "", mcp_proxy_url: "none", command_proxy_url: "http://127.0.0.1:8080" },
   });
   await page.getByTestId("settings-nav-general").click();
-  await page.locator(".settings-footer").getByRole("button", { name: "Save", exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(page.locator(".settings-page")).toHaveCount(0);
   await openSettingsSection(page, "Network");
   await expect(page.getByTestId("proxy-mode-model")).toHaveValue("system");
@@ -17066,14 +17147,13 @@ test("network shows validation errors without discarding the draft", async ({ pa
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-test("general settings resume the last workspace conversation by default", async ({ page }) => {
+test("session settings resume the last workspace conversation by default", async ({ page }) => {
   await page.goto("/");
-  await openSettingsSection(page, "General");
+  await openSettingsSection(page, "Session");
   const toggle = page.getByTestId("resume-last-session-enabled");
   await expect(toggle).toBeChecked();
   await toggle.locator("..").click();
   await expect(toggle).not.toBeChecked();
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { resume_last_session: false },
   });
@@ -17110,7 +17190,6 @@ test("general settings switch the notification sound separately and preview the 
   await sound.locator("..").click();
   await expect(banner).not.toBeChecked();
   await expect(sound).toBeChecked();
-  await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: { notifications_enabled: false, notification_sound_enabled: true, notification_sound: "Ping" },
   });
@@ -17387,13 +17466,12 @@ test("a failed send shows the plain summary in the status bar", async ({ page })
 
 test("pet stays off until the user explicitly configures its directory", async ({ page }) => {
   await page.goto("/");
-  await openSettingsSection(page, "Pet");
+  await openSettingsSection(page, "Appearance");
 
   await expect(page.getByTestId("pet-enabled")).not.toBeChecked();
   await expect(page.getByTestId("pet-directory")).toHaveValue("");
   await page.getByTestId("pet-directory").fill("C:\\Users\\tester\\.codex\\pets\\wispy");
   await page.locator(".pet-settings-pane .toggle").click();
-  await page.locator(".pet-settings-pane .settings-footer").getByRole("button", { name: "Save" }).click();
 
   await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
     settings: {
@@ -18989,7 +19067,7 @@ test("chat-with-claude creation opens a new session with the interview prompt", 
 
 test("remote access settings: Feishu, WeChat, and StickS3 setup", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
 
   // List page: routing note plus one row per bot, toggles disabled until bound.
   await expect(page.getByTestId("channel-routing-help")).toBeVisible();
@@ -19096,7 +19174,7 @@ test("remote access settings: Feishu, WeChat, and StickS3 setup", async ({ page 
 
 test("StickS3 listener errors remain visible without breaking settings", async ({ page }) => {
   await enterApp(page, "/?mockDeviceBridgeError=1");
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
   await page.getByTestId("sticks3-channel-row").click();
   await page.getByTestId("sticks3-bind-ipv4").fill("127.0.0.1");
   await page.getByTestId("sticks3-port").fill("18766");
@@ -19109,7 +19187,7 @@ test("StickS3 listener errors remain visible without breaking settings", async (
 
 test("remote web access needs a relay, then shows the connection link and resets the code", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
   // The overview toggle stays disabled until a relay URL and token are saved.
   await expect(page.getByTestId("remote-enabled")).toBeDisabled();
   await page.getByTestId("remote-channel-row").click();
@@ -19152,7 +19230,7 @@ test("remote web access needs a relay, then shows the connection link and resets
 
 test("the first computer founds a lab, then reviews members, invites and publishes the knowledge base", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
   await page.getByTestId("lab-channel-row").click();
   await expect(page.getByTestId("lab-channel-card")).toBeVisible();
   await expect(page.getByTestId("lab-state")).toHaveText("Not joined");
@@ -19226,7 +19304,7 @@ test("founding a lab on an intranet relay makes Sync now available without a res
   const projectCard = page.locator(".proj-card:not(.proj-example)").first();
   await expect(projectCard.getByRole("button", { name: "Sync now" })).toHaveCount(0);
 
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
   await expect(page.getByTestId("sync-relay-url")).toHaveValue("");
   await page.getByTestId("lab-channel-row").click();
   await page.getByTestId("lab-relay-url").fill("http://10.10.3.27:8787");
@@ -19246,7 +19324,7 @@ test("founding a lab on an intranet relay makes Sync now available without a res
 
 test("a member joins a lab with an invite code, waits for approval and downloads the knowledge base", async ({ page }) => {
   await enterApp(page, "/?mockLabFounded=1");
-  await openSettingsSection(page, "Remote Access");
+  await openSettingsSection(page, "Sync & Remote");
   await page.getByTestId("lab-channel-row").click();
   await page.getByTestId("lab-relay-url").fill("https://relay.example.test");
   await page.getByTestId("lab-relay-token").fill("relay-secret");
@@ -19543,7 +19621,7 @@ test("optional environment detection does not block first-run model setup", asyn
   // The guide lists only the everyday tools; the rest live in Settings.
   await expect(environment.locator("dt")).toHaveText(["Python", "Rscript", "uv", "Node"]);
   await expect(environment.locator("dd").first()).toContainText("Not found · optional");
-  await expect(environment.getByTestId("env-more-tools")).toContainText("Settings → General → Local environment");
+  await expect(environment.getByTestId("env-more-tools")).toContainText("Settings → Environments → Local environment");
   await expect(onboard.getByRole("button", { name: "Get started" })).toBeEnabled();
   const viewport = page.viewportSize()!;
   await expectInsideViewport(onboard.getByRole("button", { name: "Get started" }), viewport.width, viewport.height);
@@ -19552,9 +19630,9 @@ test("optional environment detection does not block first-run model setup", asyn
   expect(await lastInvokeArgs(page, "send_message")).toBeNull();
 });
 
-test("general settings show discovered paths and can recheck without installing", async ({ page }) => {
+test("environment settings show discovered paths and can recheck without installing", async ({ page }) => {
   await enterApp(page);
-  await openSettingsSection(page, "General");
+  await openSettingsSection(page, "Environments");
   const environment = page.getByTestId("local-environment");
   await expect(environment.locator("dt")).toHaveCount(8);
   await expect(environment.getByTestId("env-more-tools")).toHaveCount(0);
@@ -19575,36 +19653,28 @@ test("general settings show discovered paths and can recheck without installing"
   await expect(page.locator(".settings-page")).toBeHidden();
 });
 
-test("general field captions keep focus and drafts through a pending path check", async ({ page }) => {
+test("settings field captions focus their controls and keep drafts", async ({ page }) => {
   await enterApp(page);
   await openSettingsSection(page, "General");
-  const pane = page.getByTestId("general-settings-pane");
-  for (const [caption, id] of [["Language", "settings-language"], ["Send and newline shortcuts", "send-shortcut"]]) {
-    await pane.getByText(caption, { exact: true }).click();
-    await expect(pane.getByTestId(id)).toBeFocused();
-  }
-  await page.evaluate(() => {
-    const w = window as any;
-    const core = w.__TAURI__.core, original = core.invoke.bind(core);
-    const gate = new Promise<void>(resolve => { w.__finishPathCheck = resolve; });
-    core.invoke = async (cmd: string, args: unknown) => {
-      if (cmd === "detect_local_environment") await gate;
-      return original(cmd, args);
-    };
-  });
-  const check = pane.getByRole("button", { name: "Check paths again" });
-  await check.click();
-  await expect(check).toBeDisabled();
-  const path = pane.getByRole("textbox", { name: /^Workspace folder/ });
-  await pane.getByText(/^Workspace folder/).click({ position: { x: 12, y: 8 } });
+  const general = page.getByTestId("general-settings-pane");
+  await general.getByText("Language", { exact: true }).click();
+  await expect(general.getByTestId("settings-language")).toBeFocused();
+
+  await page.getByTestId("settings-nav-session").click();
+  const session = page.getByTestId("session-settings-pane");
+  await session.getByText("Send and newline shortcuts", { exact: true }).click();
+  await expect(session.getByTestId("send-shortcut")).toBeFocused();
+
+  await page.getByTestId("settings-nav-storage").click();
+  const storage = page.getByTestId("storage-settings-pane");
+  const path = storage.getByRole("textbox", { name: /^Workspace folder/ });
+  await storage.getByText("Workspace folder", { exact: true }).click();
   await expect(path).toBeFocused();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("D:/Research/one");
   await page.keyboard.press("ArrowLeft");
-  await page.evaluate(() => (window as any).__finishPathCheck());
-  await expect(check).toBeEnabled();
-  await expect(path).toBeFocused();
   await page.keyboard.type("X");
+  await expect(path).toBeFocused();
   await expect(path).toHaveValue("D:/Research/onXe");
 });
 
@@ -19641,12 +19711,13 @@ for (const platform of ["Linux x86_64", "MacIntel"]) {
   });
 }
 
-test("quick setup above General follows the preview language and preserves its draft", async ({ page }) => {
+test("quick setup above Settings follows the preview language and preserves its draft", async ({ page }) => {
   await enterApp(page);
   await openSettingsSection(page, "General");
-  const folder = page.locator(".general-field .settings-path-input");
-  await folder.fill("draft-workspace");
   await page.getByTestId("settings-language").selectOption("zh");
+  await page.getByTestId("settings-nav-storage").click();
+  const folder = page.getByTestId("workspace-dir");
+  await folder.fill("draft-workspace");
   await page.keyboard.press("Control+p");
   const search = page.locator("#action-palette-input");
   await expect(search).toHaveAttribute("placeholder", "搜索命令...");
@@ -19657,6 +19728,7 @@ test("quick setup above General follows the preview language and preserves its d
   await page.keyboard.press("Escape");
   await expect(setup).toBeHidden();
   await expect(folder).toHaveValue("draft-workspace");
+  await page.getByTestId("settings-nav-general").click();
   await expect(page.getByTestId("settings-language")).toHaveValue("zh");
 });
 
@@ -20346,13 +20418,12 @@ test("project star save failure leaves ordering and state unchanged", async ({ p
 });
 
 for (const initial of [false, true]) {
-  test(`general project storage preserves and saves ${initial ? "v1.15" : "centralized"} preference`, async ({ page }) => {
+  test(`storage settings preserve and save the ${initial ? "v1.15" : "centralized"} project storage preference`, async ({ page }) => {
     await page.goto(`/?mockDecentralizedStorage=${initial ? "1" : "0"}`);
-    await openSettingsSection(page, "General");
+    await openSettingsSection(page, "Storage");
     const toggle = page.getByTestId("decentralized-project-storage");
     await expect(toggle).toBeChecked({ checked: initial });
     await toggle.locator("..").click();
-    await page.locator(".settings-footer").getByRole("button", { name: "Save" }).click();
     await expect.poll(() => lastInvokeArgs(page, "set_settings")).toMatchObject({
       settings: { decentralized_project_storage: !initial },
     });

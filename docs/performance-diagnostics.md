@@ -43,7 +43,7 @@ ids, URLs and error text never enter a label.
 
 ## Where to read it
 
-- **Settings → General → Performance diagnostics** lists the top 40 rows.
+- **Settings → Usage → Performance diagnostics** lists the top 40 rows.
   **Reset** clears the table, so the usual way to investigate is: reset, repeat
   the slow action, **Refresh**. **Copy report** puts a tab-separated copy on the
   clipboard for an issue.

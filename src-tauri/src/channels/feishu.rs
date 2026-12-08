@@ -377,7 +377,7 @@ pub enum SenderDecision {
 
 pub const NON_OWNER_REPLY: &str = "此机器人只响应已绑定的所有者。";
 pub const UNBOUND_REPLY: &str =
-    "尚未绑定所有者。请在桌面端「设置 → 远程接入 → 飞书」确认配对后，再发送消息。";
+    "尚未绑定所有者。请在桌面端「设置 → 同步与远程 → 飞书」确认配对后，再发送消息。";
 
 /// Compare an inbound sender with the desktop-confirmed owner.
 ///

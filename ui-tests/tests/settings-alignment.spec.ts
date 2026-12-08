@@ -47,7 +47,7 @@ for (const locale of ["zh", "en"]) for (const dark of [false, true]) for (const 
     await page.addInitScript({ content: `(${tauriMock.toString()})();(${settingsFixture.toString()})(${JSON.stringify({ locale, dark })});` });
     await page.goto(`/?mockLocale=${locale}`);
     await page.getByRole("button", { name: locale === "zh" ? "设置" : "Settings", exact: true }).click();
-    for (const section of ["general", "appearance", "pet", "models", "subscriptions"]) {
+    for (const section of ["general", "session", "appearance", "models", "subscriptions"]) {
       if (section === "subscriptions") await page.getByTestId("models-category-subscriptions").click();
       else await page.getByTestId(`settings-nav-${section}`).click();
       const pane = page.locator(".settings-page");
@@ -55,7 +55,7 @@ for (const locale of ["zh", "en"]) for (const dark of [false, true]) for (const 
       // the reported desktop observation of a mounted but invisible Settings.
       await expect.poll(() => pane.evaluate(el => getComputedStyle(el).opacity)).toBe("1");
       await expect.poll(() => page.locator(".settings-content").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-      if (section === "general") await expect(page.getByTestId("send-shortcut")).toHaveValue("modifier_enter");
+      if (section === "session") await expect(page.getByTestId("send-shortcut")).toHaveValue("modifier_enter");
       if (section === "models") {
         await expect(pane).toContainText("vendor/research-model-with-a-long-exact-id");
         await expect(pane.locator(".settings-model-default")).toHaveCount(1);

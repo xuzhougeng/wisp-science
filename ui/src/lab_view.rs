@@ -1,4 +1,4 @@
-//! Settings → Remote Access → Wisp Lab (docs/wisp-lab.md): found or join the
+//! Settings → Sync & Remote → Wisp Lab (docs/wisp-lab.md): found or join the
 //! research group hosted by a relay, review members as its leader, and
 //! publish or download the shared knowledge base.
 

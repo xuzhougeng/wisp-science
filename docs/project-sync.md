@@ -18,7 +18,7 @@ Each revision contains:
 - an encrypted workspace manifest using `/`-separated relative paths; and
 - encrypted content-addressed blobs for changed workspace files.
 
-**Settings → General → Decentralized project storage** controls new projects.
+**Settings → Storage → Decentralized project storage** controls new projects.
 It is off for fresh installs and direct upgrades from v1.14.0, and on for
 installations that have run v1.15.0. Saved choices survive subsequent upgrades.
 Switching it does not move existing project records: centralized projects use
@@ -108,7 +108,7 @@ known revision, preventing silent descriptor tampering or rollback.
 
 ## Choose a backend
 
-Open **Settings → Remote Access → Manual project sync**.
+Open **Settings → Sync & Remote → Manual project sync**.
 
 ### Self-hosted relay
 
@@ -169,7 +169,7 @@ compare-and-swap behavior than a cloud-synchronized folder.
 ## Additional device
 
 1. Configure the relay token, or select that device's local cloud-drive folder.
-2. Open **Settings → Remote Access → Manual project sync**, press
+2. Open **Settings → Sync & Remote → Manual project sync**, press
    **Join synced project**, and paste the device code.
 3. Choose a new local parent directory. Wisp downloads into staging, verifies
    every encrypted blob and plaintext checksum, then imports the project under

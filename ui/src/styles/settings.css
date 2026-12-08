@@ -1909,7 +1909,9 @@ button.workflow-graph-port.output {
 .appearance-diff-column.is-removed { --diff-color: var(--err); box-shadow: inset 4px 0 0 var(--err); }
 .appearance-diff-column.is-added { --diff-color: var(--ok); box-shadow: inset 4px 0 0 var(--ok); }
 .appearance-config-card { overflow: hidden; padding: 0 24px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--bg-elev) 82%, transparent); }
-.pet-settings-pane { gap: 22px; }
+.pet-settings-pane { display: flex; flex-direction: column; gap: 16px; flex-shrink: 0; }
+.pet-settings-heading { margin: 0; font-size: calc(15px * var(--ui-font-scale, 1)); font-weight: 600; }
+.pet-settings-pane > .pet-config-card { padding: 0; border: 0; background: none; }
 .pet-settings-hero { display: flex; align-items: center; gap: 24px; min-height: 150px; padding: 18px 24px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--clay) 28%, var(--border)); border-radius: var(--radius); background: radial-gradient(circle at 16% 20%, color-mix(in srgb, var(--clay) 16%, transparent), transparent 36%), linear-gradient(135deg, color-mix(in srgb, var(--bg-elev) 90%, var(--clay-soft)), var(--bg-app)); }
 .pet-settings-preview { display: grid; place-items: center; width: 116px; height: 126px; flex: 0 0 auto; border-radius: 24px; background: color-mix(in srgb, var(--bg-sunken) 76%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 75%, transparent); }
 .pet-settings-preview > svg { width: 38px; height: 38px; color: var(--text-faint); }
@@ -1919,7 +1921,6 @@ button.workflow-graph-port.output {
 .pet-settings-copy p { max-width: 560px; margin: 0; color: var(--text-muted); font-size: calc(13px * var(--ui-font-scale, 1)); line-height: 1.6; }
 .pet-settings-meta { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 12px; color: var(--text-faint); font-size: calc(11px * var(--ui-font-scale, 1)); }
 .pet-settings-meta code { overflow: hidden; max-width: min(360px, 42vw); padding: 3px 7px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--bg-sunken) 70%, transparent); color: var(--text-muted); font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.pet-config-card { padding: 0 24px 18px; }
 .pet-directory-row { padding-top: 18px; }
 .pet-directory-row > label { display: flex; flex-direction: column; gap: 8px; font-weight: 600; }
 .pet-directory-row .settings-field-hint { font-weight: 400; }
@@ -2093,6 +2094,15 @@ button.workflow-graph-port.output {
 }
 .settings-pane-list .settings-list-main { gap: 4px; }
 .environment-settings-actions { grid-template-columns: auto 1fr auto; flex-shrink: 0; }
+/* Environments also holds the local tool paths below its list, so the page
+   scrolls as a whole instead of pinning the list to the remaining height. */
+.settings-pane-list.local-environment-pane { overflow-y: auto; }
+.settings-pane-list.local-environment-pane > .settings-list { flex: none; min-height: auto; overflow: visible; }
+.storage-settings-pane { gap: 16px; }
+.storage-preferences { flex-shrink: 0; }
+.storage-workspace-field { display: flex; flex-direction: column; gap: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.storage-workspace-field .settings-path-input { width: 100%; min-width: 0; }
+.session-inline-select { width: auto; max-width: 60%; min-width: 0; flex-shrink: 0; }
 .environment-settings-actions button { display: inline-flex; align-items: center; gap: 7px; }
 .environment-settings-row { display: flex !important; grid-template-columns: none !important; grid-template-rows: none !important; align-items: center; gap: 12px; }
 .environment-settings-row .settings-list-main { display: flex !important; flex: 1 1 auto; min-width: 0; }
@@ -2535,7 +2545,7 @@ button.workflow-graph-port.output {
   line-height: 1.45;
 }
 
-/* Remote Access — list rows reuse the shared settings-list styles; per-access
+/* Sync & Remote — list rows reuse the shared settings-list styles; per-access
    setup surfaces (IM QR flows and StickS3 transport) live here. */
 .channels-command-list { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 6px; vertical-align: middle; }
 .channels-command-list code {
@@ -3508,17 +3518,17 @@ body { font-size: var(--ui-font-size, 14px); }
 .general-settings-pane { gap: 20px; padding-top: 24px; padding-bottom: 32px; }
 .general-settings-pane > * { flex-shrink: 0; }
 .general-preferences,
-.general-settings-pane > .local-environment,
-.general-settings-pane > .perf-diagnostics,
+.environment-settings-pane > .local-environment,
+.settings-usage-pane > .perf-diagnostics,
 .network-settings-pane > .network-settings {
   min-width: 0; margin: 0; padding: 22px 24px;
   border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev);
 }
-.general-preference-groups { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 28px; }
+.general-preference-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .general-group { min-width: 0; }
-.general-group + .general-group { border-left: 1px solid var(--border); padding-left: 28px; }
+.general-group + .general-group { border-top: 1px solid var(--border); padding-top: 20px; }
 .general-group h3,
-.general-settings-pane .local-environment h3,
+.environment-settings-pane .local-environment h3,
 .network-settings-pane .network-heading h3 { margin: 0 0 16px; font-size: calc(15px * var(--ui-font-scale, 1)); font-weight: 600; }
 .general-fields { display: flex; flex-direction: column; gap: 0; }
 .general-settings-pane label.general-field { padding: 12px 0; gap: 8px; color: var(--text); font-size: calc(13px * var(--ui-font-scale, 1)); }
@@ -3537,9 +3547,9 @@ body { font-size: var(--ui-font-size, 14px); }
 .general-settings-pane .notification-sound-picker button { flex-shrink: 0; padding: 7px 12px; font-size: calc(12px * var(--ui-font-scale, 1)); }
 .general-settings-pane .row.general-update-actions { align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
 .general-settings-pane .row.general-update-actions button { padding: 7px 12px; font-size: calc(12px * var(--ui-font-scale, 1)); }
-.general-settings-pane .row.general-preferences-footer { align-items: center; margin-top: 20px; padding-top: 16px; }
-.general-preferences-footer > .settings-field-hint { flex: 1; margin-right: auto; min-width: 160px; }
-.general-settings-pane .local-environment > .hint { margin: -4px 0 16px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.6; }
+.settings-autosave-status { margin-top: 16px; }
+.environment-settings-pane > .local-environment { flex-shrink: 0; }
+.environment-settings-pane .local-environment > .hint { margin: -4px 0 16px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.6; }
 /* General → Performance diagnostics: the attributed table from ui/src/perf.js. */
 .perf-diagnostics .perf-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
 .perf-diagnostics h3 { margin: 0; font-size: calc(15px * var(--ui-font-scale, 1)); font-weight: 600; }
@@ -3556,13 +3566,13 @@ body { font-size: var(--ui-font-size, 14px); }
 .perf-diagnostics .num { text-align: right; font-variant-numeric: tabular-nums; }
 .perf-diagnostics .perf-label { font-family: var(--font-mono); }
 .perf-diagnostics tr.slow .perf-label { color: var(--warn); }
-.general-settings-pane .environment-paths { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.general-settings-pane .environment-paths > div { padding: 9px 12px; grid-template-columns: 70px minmax(0, 1fr); border-bottom: 1px solid var(--border); }
-.general-settings-pane .environment-paths > div:last-child { border-bottom: 0; }
-.general-settings-pane .environment-paths dt { color: var(--text-muted); font-weight: 500; }
-.general-settings-pane .environment-paths dd { font-family: var(--font-mono, monospace); font-size: calc(11px * var(--ui-font-scale, 1)); line-height: 1.6; }
-.general-settings-pane .environment-paths input { width: 100%; min-width: 0; }
-.general-settings-pane .environment-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.environment-settings-pane .environment-paths { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.environment-settings-pane .environment-paths > div { padding: 9px 12px; grid-template-columns: 70px minmax(0, 1fr); border-bottom: 1px solid var(--border); }
+.environment-settings-pane .environment-paths > div:last-child { border-bottom: 0; }
+.environment-settings-pane .environment-paths dt { color: var(--text-muted); font-weight: 500; }
+.environment-settings-pane .environment-paths dd { font-family: var(--font-mono, monospace); font-size: calc(11px * var(--ui-font-scale, 1)); line-height: 1.6; }
+.environment-settings-pane .environment-paths input { width: 100%; min-width: 0; }
+.environment-settings-pane .environment-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .network-settings-pane { gap: 20px; padding-top: 24px; padding-bottom: 32px; }
 .network-settings-pane > * { flex-shrink: 0; }
 .network-settings-pane .network-heading { margin-bottom: 0; }
@@ -3583,12 +3593,10 @@ body { font-size: var(--ui-font-size, 14px); }
 .network-settings-pane .network-mirror-summary h3 { font-size: calc(13px * var(--ui-font-scale, 1)); }
 .network-settings-pane .network-mirror-summary .network-description { margin-bottom: 0; }
 @media (max-width: 1100px) {
-  .general-preference-groups { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .general-group + .general-group { border-left: 0; border-top: 1px solid var(--border); padding: 20px 0 0; }
 }
 @media (max-width: 850px) {
   .general-settings-pane { padding: 16px; gap: 16px; }
-  .general-preferences, .general-settings-pane > .local-environment, .general-settings-pane > .perf-diagnostics, .network-settings-pane > .network-settings { padding: 18px 16px; }
+  .general-preferences, .environment-settings-pane > .local-environment, .settings-usage-pane > .perf-diagnostics, .network-settings-pane > .network-settings { padding: 18px 16px; }
   .network-settings-pane { padding: 16px; gap: 16px; }
   .network-settings-pane .network-proxy { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .network-settings-pane .network-proxy > .settings-field-hint { margin-top: 0; }

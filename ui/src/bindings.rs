@@ -41,7 +41,7 @@ pub(crate) struct PerfScope(Option<(&'static str, f64)>);
 
 /// Record how long the rest of the enclosing block keeps the main thread, under
 /// a code-defined `label` (`area.action`, never text that came from content).
-/// The time shows up in Settings → General → Performance diagnostics, and a
+/// The time shows up in Settings → Usage → Performance diagnostics, and a
 /// slow frame that contains it is attributed to it. Bind the result
 /// (`let _perf = perf_scope(..)`); a bare `let _ =` drops it at once. Does
 /// nothing in native unit tests, which have no JS side.

@@ -206,11 +206,11 @@ test("heartbeat and feedback carry only the work that was over budget", async ({
   }
 });
 
-test("General settings show the attributed table and can reset it", async ({ page }) => {
+test("Usage settings show the attributed table and can reset it", async ({ page }) => {
   await page.addInitScript(tauriMock);
   await page.goto("/?mockLocale=en");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-nav").getByRole("button", { name: "General", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Usage", exact: true }).click();
   const panel = page.getByTestId("perf-diagnostics");
   await expect(panel.getByRole("heading", { name: "Performance diagnostics" })).toBeVisible();
   // Starting the app already awaited backend commands.
@@ -226,5 +226,5 @@ test("General settings show the attributed table and can reset it", async ({ pag
   const rowsBefore = await table.locator("tbody tr").count();
   await panel.getByTestId("perf-reset").click();
   await expect.poll(async () => panel.locator("tbody tr").count()).toBeLessThan(rowsBefore);
-  expect(await page.getByTestId("general-settings-pane").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.getByTestId("usage-pane").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

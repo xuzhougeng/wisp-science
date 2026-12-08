@@ -2234,6 +2234,20 @@ fn specialist_transfer_dialog(
     }
 }
 
+/// The confirmation or error from the last autosave, shown on the page whose
+/// control made the change. Preferences have no Save button: each control
+/// commits on change, so this line is the only feedback that it landed.
+fn autosave_status(message: RwSignal<Option<(bool, String)>>) -> impl IntoView {
+    move || {
+        message.get().map(|(ok, text)| {
+            view! {
+                <div class="settings-status settings-autosave-status" data-testid="settings-autosave-status"
+                    role="status" class:ok=ok class:fail=!ok>{text}</div>
+            }
+        })
+    }
+}
+
 #[component]
 pub(super) fn SettingsView(
     state: SettingsViewState,
@@ -2242,7 +2256,7 @@ pub(super) fn SettingsView(
     go_settings_section: Callback<String>,
     close_settings_subpage: Callback<()>,
     check_updates: Callback<web_sys::MouseEvent>,
-    save_settings: Callback<web_sys::MouseEvent>,
+    autosave_settings: Callback<()>,
     save_model_form: Callback<web_sys::MouseEvent>,
     save_specialist_form: Callback<web_sys::MouseEvent>,
     test_reviewer_form: Callback<web_sys::MouseEvent>,
@@ -3013,7 +3027,7 @@ pub(super) fn SettingsView(
         false
     });
     create_effect(move |_| {
-        if show_settings.get() && settings_section.get() == "environments" {
+        if show_settings.get() && settings_section.get() == "servers" {
             spawn_local(async move {
                 if let Ok(value) = invoke_checked("list_ssh_trust_edges", JsValue::UNDEFINED).await
                 {
@@ -3112,6 +3126,7 @@ pub(super) fn SettingsView(
             let value = invoke("pick_directory", JsValue::UNDEFINED).await;
             if let Ok(path) = serde_wasm_bindgen::from_value::<String>(value) {
                 settings.update(|current| current.sync_folder = path);
+                autosave_settings.call(());
             }
         });
     };
@@ -3120,6 +3135,7 @@ pub(super) fn SettingsView(
             let value = invoke("pick_directory", JsValue::UNDEFINED).await;
             if let Ok(path) = serde_wasm_bindgen::from_value::<String>(value) {
                 settings.update(|current| current.pet_directory = path);
+                autosave_settings.call(());
             }
         });
     };
@@ -3207,408 +3223,19 @@ pub(super) fn SettingsView(
         });
     });
 
-    move || {
-        show_settings.get().then(|| view! {
-        <div class="settings-page"
-            class:workflow-studio-mode=move || settings_section.get() == "workflows"
-            class:model-list-mode=move || settings_section.get() == "models" && model_form.get().is_none() && acp_form.get().is_none() && codex_login.get().is_none()>
-            <SettingsNavigation locale settings_section go_settings_section show_settings />
-            <div class="settings-content">
-                {move || {
-                    let sec = settings_section.get();
-                    let loc = locale.get();
-                    let parent = settings_section_label(loc, &sec);
-                    let open_conn_name = open_conn_key.get().and_then(|k| {
-                        connectors.get().and_then(|v| {
-                            v.connectors.into_iter().find(|c| c.key == k).map(|c| c.name)
-                        })
-                    });
-                    let sub = settings_subpage_label(
-                        loc,
-                        &sec,
-                        model_form.get().as_ref(),
-                        conn_form.get().as_ref(),
-                        open_conn_name.as_deref(),
-                        memory_selected.get().as_deref(),
-                        specialist_form.get().as_ref(),
-                        acp_form.get().as_ref(),
-                        channels_open.get().as_deref(),
-                    ).or_else(|| {
-                        (sec == "credentials").then(|| credential_page.get()).flatten()
-                            .and_then(|id| CRED_GROUPS.iter().find(|group| group.id == id))
-                            .map(|group| t(loc, group.name_key).to_string())
-                    }).or_else(|| selected_skill.get())
-                    .or_else(|| codex_login.get().map(|form| t(loc, login_key(&form.provider, "codex.login.title"))));
-                    view! {
-                        <div class="settings-head">
-                            <div class="settings-head-main">
-                                {sub.is_some().then(|| view! {
-                                    <button type="button" class="settings-head-back"
-                                        title=move || t(locale.get(), "settings.back")
-                                        on:click=move |_| close_settings_subpage.call(())>{compose_icon("chevron-left")}</button>
-                                })}
-                                {move || if let Some(child) = sub.clone() {
-                                    view! {
-                                        <div class="settings-breadcrumb">
-                                            <button type="button" class="settings-crumb-link"
-                                                on:click=move |_| close_settings_subpage.call(())>{parent.clone()}</button>
-                                            <span class="settings-crumb-sep">{crate::app_support::compose_icon("chevron-right")}</span>
-                                            <span class="settings-crumb-current">{child}</span>
-                                        </div>
-                                    }.into_view()
-                                } else {
-                                    view! { <h2>{parent.clone()}</h2> }.into_view()
-                                }}
-                            </div>
-                        </div>
-                    }
-                }}
-                {move || (settings_section.get() == "general").then(|| view! {
-                    <div class="settings-pane general-settings-pane" data-testid="general-settings-pane">
-                        <section class="general-preferences" data-testid="general-preferences">
-                        <div class="general-preference-groups">
-                        <section class="general-group" aria-labelledby="general-workspace-heading">
-                        <h3 id="general-workspace-heading">{move || t(locale.get(), "settings.general.workspace")}</h3>
-                        <div class="general-fields">
-                        <label class="general-field general-field-inline"><span>{move || t(locale.get(), "settings.language")}</span>
-                            <select data-testid="settings-language"
-                                on:change=move|ev| {
-                                    let code = dom_value(&ev);
-                                    let loc = Locale::from_code(&code);
-                                    locale.set(loc);
-                                    set_document_lang(loc);
-                                    settings.update(|s| s.locale = code);
-                                }
-                                // Bind `selected` on the options instead of `value` on the
-                                // select: the select's `value` property is applied before the
-                                // option children exist, so it falls back to the first option
-                                // and shows "English" while the locale is Chinese (#431).
-                                >
-                                <option value="en" prop:selected=move || locale.get() == Locale::En>{move || t(locale.get(), "settings.language.en")}</option>
-                                <option value="zh" prop:selected=move || locale.get() == Locale::Zh>{move || t(locale.get(), "settings.language.zh")}</option>
-                            </select>
-                        </label>
-                        <label class="general-field">{move || t(locale.get(), "settings.workspace_dir")}
-                            <input class="settings-path-input" on:input=move|ev| settings.update(|s| {
-                                    s.workspace_dir = event_target_input(&ev).value();
-                                })
-                                prop:value={move || settings.get().workspace_dir}
-                                placeholder=move || bootstrap.get().map(|b| b.workspace).unwrap_or_default() />
-                        </label>
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong id="general-decentralized-storage-label">{move || t(locale.get(), "settings.decentralized_project_storage")}</strong>
-                                <span>{move || t(locale.get(), "settings.decentralized_project_storage_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="decentralized-project-storage" aria-labelledby="general-decentralized-storage-label"
-                                    prop:checked=move || settings.get().decentralized_project_storage
-                                    on:change=move |ev| settings.update(|current| current.decentralized_project_storage = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong id="general-resume-last-session-label">{move || t(locale.get(), "settings.resume_last_session")}</strong>
-                                <span>{move || t(locale.get(), "settings.resume_last_session_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="resume-last-session-enabled" aria-labelledby="general-resume-last-session-label"
-                                    prop:checked=move || settings.get().resume_last_session
-                                    on:change=move |ev| settings.update(|current| current.resume_last_session = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <label class="general-field general-field-inline"><span>{move || t(locale.get(), "settings.send_shortcut")}</span>
-                            <select data-testid="send-shortcut"
-                                prop:value=move || if send_with_modifier.get() { "modifier_enter" } else { "enter" }
-                                on:change=move |ev| send_with_modifier.set(dom_value(&ev) == "modifier_enter")>
-                                <option value="enter" prop:selected=move || !send_with_modifier.get()>{move || t(locale.get(), "settings.send_shortcut.enter")}</option>
-                                <option value="modifier_enter" prop:selected=move || send_with_modifier.get()>{move || tf(
-                                    locale.get(),
-                                    "settings.send_shortcut.modifier_enter",
-                                    &[("modifier", if is_mac() { "Cmd" } else { "Ctrl" })],
-                                )}</option>
-                            </select>
-                        </label>
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong id="general-selection-popup-label">{move || t(locale.get(), "settings.selection_popup")}</strong>
-                                <span>{move || t(locale.get(), "settings.selection_popup_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="selection-popup-enabled" aria-labelledby="general-selection-popup-label"
-                                    prop:checked=move || selection_popup_enabled.get()
-                                    on:change=move |ev| selection_popup_enabled.set(event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        </div>
-                        </section>
-                        <section class="general-group" aria-labelledby="general-notifications-heading">
-                        <h3 id="general-notifications-heading">{move || t(locale.get(), "settings.general.notifications")}</h3>
-                        <div class="general-fields">
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong id="general-notifications-label">{move || t(locale.get(), "settings.notifications")}</strong>
-                                <span>{move || t(locale.get(), "settings.notifications_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="notifications-enabled" aria-labelledby="general-notifications-label"
-                                    prop:checked=move || settings.get().notifications_enabled
-                                    on:change=move |ev| settings.update(|current| current.notifications_enabled = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <div class="appearance-config-row notification-sound-row">
-                            <div>
-                                <strong id="general-notification-sound-label">{move || t(locale.get(), "settings.notification_sound")}</strong>
-                                <span>{move || t(locale.get(), "settings.notification_sound_hint")}</span>
-                                {move || {
-                                    let sounds = notification_sounds.get();
-                                    (!sounds.is_empty()).then(|| view! {
-                                        <div class="notification-sound-picker">
-                                            // Bind `selected` on the options, not `value` on the select (#431).
-                                            <select data-testid="notification-sound"
-                                                aria-label=move || t(locale.get(), "settings.notification_sound_choice")
-                                                on:change=move |ev| settings.update(|current| current.notification_sound = dom_value(&ev))>
-                                                {sounds.into_iter().map(|sound| {
-                                                    let value = sound.id.clone();
-                                                    let id = sound.id.clone();
-                                                    view! {
-                                                        <option value=value prop:selected=move || settings.get().notification_sound == id>
-                                                            {move || notification_sound_label(locale.get(), &sound)}
-                                                        </option>
-                                                    }
-                                                }).collect_view()}
-                                            </select>
-                                            <button type="button" class="btn-ghost" data-testid="notification-sound-preview"
-                                                on:click=preview_notification_sound>{move || t(locale.get(), "settings.notification_sound_preview")}</button>
-                                        </div>
-                                    })
-                                }}
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="notification-sound-enabled" aria-labelledby="general-notification-sound-label"
-                                    prop:checked=move || settings.get().notification_sound_enabled
-                                    on:change=move |ev| settings.update(|current| current.notification_sound_enabled = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong id="general-update-check-label">{move || t(locale.get(), "settings.update_check")}</strong>
-                                <span>{move || t(locale.get(), "settings.update_check_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="update-check-enabled" aria-labelledby="general-update-check-label"
-                                    prop:checked=move || update_check_enabled.get()
-                                    on:change=move |ev| {
-                                        let on = event_target_checked(&ev);
-                                        update_check_enabled.set(on);
-                                        spawn_local(async move {
-                                            let arg = to_value(&serde_json::json!({ "enabled": on })).unwrap();
-                                            let _ = invoke("set_update_check_enabled", arg).await;
-                                        });
-                                    } />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        </div>
-                        <div class="row general-update-actions">
-                                <span class="settings-version">{concat!("Wisp Science v", env!("CARGO_PKG_VERSION"))}</span>
-                                <button type="button" disabled=move || settings_busy.get() on:click=move |ev| check_updates.call(ev)>{move || t(locale.get(), "settings.check_updates")}</button>
-                        </div>
-                        </section>
-                        </div>
-                        {move || settings_message.get().map(|(ok, text)| view! {
-                            <div class="settings-status"
-                                class:ok=move || ok
-                                class:fail=move || !ok>{text}</div>
-                        })}
-                        <div class="row settings-footer general-preferences-footer">
-                            <span class="settings-field-hint">{move || t(locale.get(), "settings.general.save_hint")}</span>
-                            <button type="button" disabled=move || settings_busy.get() on:click=move |_| show_settings.set(false)>{move || t(locale.get(), "settings.cancel")}</button>
-                                <button type="button" class="primary" disabled=move || settings_busy.get() on:click=move |ev| save_settings.call(ev)>{move || t(locale.get(), "settings.save")}</button>
-                        </div>
-                        </section>
-                        <crate::overlays::LocalEnvironmentPanel locale=locale bootstrap=bootstrap />
-                        <crate::perf_view::PerformanceDiagnosticsPanel locale=locale />
-                    </div>
-                }.into_view())}
-                {move || (settings_section.get() == "network").then(|| view! {
-                    <div class="settings-pane network-settings-pane" data-testid="network-settings-pane">
-                        <crate::network_settings::NetworkSettingsView settings=settings />
-                    </div>
-                }.into_view())}
-                {move || (settings_section.get() == "session").then(|| view! {
-                    <div class="settings-pane session-settings-pane" data-testid="session-settings-pane">
-                        <section class="settings-card session-preferences">
-                        <h3>{move || t(locale.get(), "settings.session.limits")}</h3>
-                        <div class="session-fields">
-                        <label class="session-number-field"><span>{move || t(locale.get(), "settings.max_iter")}</span>
-                            <input data-testid="max-iter" type="number" min="0" step="1"
-                                on:input=move |ev| settings.update(|s| {
-                                    if let Ok(value) = event_target_input(&ev).value().parse() {
-                                        s.max_iter = value;
-                                    }
-                                })
-                                prop:value=move || settings.get().max_iter.to_string() />
-                            <span class="settings-field-hint">{move || t(locale.get(), "settings.max_iter_hint")}</span>
-                        </label>
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong>{move || t(locale.get(), "settings.auto_continue")}</strong>
-                                <span>{move || t(locale.get(), "settings.auto_continue_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="auto-continue-enabled" aria-label=move || t(locale.get(), "settings.auto_continue")
-                                    prop:checked=move || settings.get().auto_continue
-                                    on:change=move |ev| settings.update(|current| current.auto_continue = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <label class="session-number-field session-dependent-field"><span>{move || t(locale.get(), "settings.auto_continue_limit")}</span>
-                            <input data-testid="auto-continue-limit" type="number" disabled=move || !settings.get().auto_continue min="1" step="1"
-                                on:input=move |ev| settings.update(|current| {
-                                    if let Ok(value) = event_target_input(&ev).value().parse() {
-                                        current.auto_continue_limit = value;
-                                    }
-                                })
-                                prop:value=move || settings.get().auto_continue_limit.to_string() />
-                            <span class="settings-field-hint">{move || t(locale.get(), "settings.auto_continue_limit_hint")}</span>
-                        </label>
-                        </div>
-                        <h3>{move || t(locale.get(), "settings.session.context")}</h3>
-                        <div class="session-fields">
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong>{move || t(locale.get(), "settings.auto_compact")}</strong>
-                                <span>{move || t(locale.get(), "settings.auto_compact_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="auto-compact-enabled" aria-label=move || t(locale.get(), "settings.auto_compact")
-                                    prop:checked=move || settings.get().auto_compact
-                                    on:change=move |ev| settings.update(|current| current.auto_compact = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <label class="session-number-field"><span>{move || t(locale.get(), "settings.auto_compact_percent")}</span>
-                            <input data-testid="auto-compact-percent" type="number" min="10" max="95" step="1"
-                                prop:disabled=move || !settings.get().auto_compact
-                                on:input=move |ev| settings.update(|current| {
-                                    if let Ok(value) = event_target_input(&ev).value().parse() {
-                                        current.auto_compact_percent = value;
-                                    }
-                                })
-                                prop:value=move || settings.get().auto_compact_percent.to_string() />
-                            <span class="settings-field-hint">{move || t(locale.get(), "settings.auto_compact_percent_hint")}</span>
-                        </label>
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong>{move || t(locale.get(), "settings.semantic_compact_on_model_switch")}</strong>
-                                <span>{move || t(locale.get(), "settings.semantic_compact_on_model_switch_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="semantic-compact-on-model-switch" aria-label=move || t(locale.get(), "settings.semantic_compact_on_model_switch")
-                                    prop:checked=move || settings.get().semantic_compact_on_model_switch
-                                    on:change=move |ev| settings.update(|current| current.semantic_compact_on_model_switch = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <label class="session-number-field"><span>{move || t(locale.get(), "settings.semantic_compact_idle_hours")}</span>
-                            <input data-testid="semantic-compact-idle-hours" type="number" min="0" step="1"
-                                on:input=move |ev| settings.update(|current| {
-                                    if let Ok(value) = event_target_input(&ev).value().parse() {
-                                        current.semantic_compact_idle_hours = value;
-                                    }
-                                })
-                                prop:value=move || settings.get().semantic_compact_idle_hours.to_string() />
-                            <span class="settings-field-hint">{move || t(locale.get(), "settings.semantic_compact_idle_hours_hint")}</span>
-                        </label>
-                        </div>
-                        <h3>{move || t(locale.get(), "settings.session.followup")}</h3>
-                        <div class="session-fields">
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong>{move || t(locale.get(), "settings.follow_up_questions")}</strong>
-                                <span>{move || t(locale.get(), "settings.follow_up_questions_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="follow-up-questions-enabled" aria-label=move || t(locale.get(), "settings.follow_up_questions")
-                                    prop:checked=move || settings.get().follow_up_questions
-                                    on:change=move |ev| settings.update(|current| current.follow_up_questions = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        <div class="appearance-config-row">
-                            <div>
-                                <strong>{move || t(locale.get(), "settings.show_tips")}</strong>
-                                <span>{move || t(locale.get(), "settings.show_tips_hint")}</span>
-                            </div>
-                            <label class="toggle">
-                                <input type="checkbox" data-testid="show-tips-enabled" aria-label=move || t(locale.get(), "settings.show_tips")
-                                    prop:checked=move || settings.get().show_tips
-                                    on:change=move |ev| settings.update(|current| current.show_tips = event_target_checked(&ev)) />
-                                <span class="toggle-track" aria-hidden="true"></span>
-                            </label>
-                        </div>
-                        </div>
-                        {move || settings_message.get().map(|(ok, text)| view! {
-                            <div class="settings-status"
-                                class:ok=move || ok
-                                class:fail=move || !ok>{text}</div>
-                        })}
-                        <div class="row settings-footer">
-                            <button type="button" disabled=move || settings_busy.get() on:click=move |_| show_settings.set(false)>{move || t(locale.get(), "settings.cancel")}</button>
-                            <button type="button" class="primary" disabled=move || settings_busy.get() on:click=move |ev| save_settings.call(ev)>{move || t(locale.get(), "settings.save")}</button>
-                        </div>
-                        </section>
-                    </div>
-                }.into_view())}
-                {move || (settings_section.get() == "environments").then(|| view! {
-                    <div class="settings-pane settings-pane-list environment-settings-pane">
-                        <p class="settings-note">{move || t(locale.get(), "environments.hint")}</p>
-                        <div class="environment-default-field">
-                            <label>
-                                {move || t(locale.get(), "environments.default_analysis")}
-                                <DefaultAnalysisSelect
-                                    locale=locale
-                                    execution_contexts=execution_contexts
-                                    default_execution_context=default_execution_context
-                                    on_change=set_default_compute_resource
-                                    test_id="default-analysis-environment".to_string()
-                                />
-                            </label>
-                            <p class="settings-field-hint">{move || t(locale.get(), "environments.default_analysis_hint")}</p>
-                        </div>
-                        {move || trust_cleanup_error.get().map(|error| view! {
-                            <div class="settings-status fail" role="alert">
-                                {format!("{}: {error}", t(locale.get(), "environments.trust_cleanup_failed"))}
-                            </div>
-                        })}
-                        <div class="settings-toolbar environment-settings-actions">
-                            <button type="button" class="primary" on:click=move |_| open_add_host.call(())>
-                                {compose_icon("plus")}
-                                <span>{move || t(locale.get(), "hosts.add")}</span>
-                            </button>
-                            <span></span>
-                            <button type="button" on:click=move |_| import_ssh_hosts.call(())>
-                                {move || t(locale.get(), "hosts.import")}
-                            </button>
-                            {is_windows().then(|| view! {
-                                <button type="button" on:click=move |_| import_wsl_contexts.call(())>
-                                    {move || t(locale.get(), "contexts.import_wsl")}
-                                </button>
-                            })}
-                        </div>
+    // Settings → Environments lists this computer's contexts (local, WSL);
+    // Settings → Servers lists the SSH ones with their trust edges.
+    let context_list = move |servers: bool| {
+        view! {
                         <div class="settings-list environment-settings-list">
                             {move || {
-                                let contexts = execution_contexts.get();
+                                let contexts = execution_contexts.get().into_iter()
+                                    .filter(|context| (context.kind == "ssh") == servers)
+                                    .collect::<Vec<_>>();
                                 let hosts = ssh_hosts.get();
                                 let trust_edges = ssh_trust_edges.get();
                                 if contexts.is_empty() {
-                                    return view! { <div class="settings-list-empty">{t(locale.get(), "environments.empty")}</div> }.into_view();
+                                    return view! { <div class="settings-list-empty">{t(locale.get(), if servers { "servers.empty" } else { "environments.empty" })}</div> }.into_view();
                                 }
                                 contexts.into_iter().map(|context| {
                                     // An edge involves two hosts; list it under both so it
@@ -3805,6 +3432,412 @@ pub(super) fn SettingsView(
                                 }).collect_view()
                             }}
                         </div>
+        }
+    };
+    move || {
+        show_settings.get().then(|| view! {
+        <div class="settings-page"
+            class:workflow-studio-mode=move || settings_section.get() == "workflows"
+            class:model-list-mode=move || settings_section.get() == "models" && model_form.get().is_none() && acp_form.get().is_none() && codex_login.get().is_none()>
+            <SettingsNavigation locale settings_section go_settings_section show_settings />
+            <div class="settings-content">
+                {move || {
+                    let sec = settings_section.get();
+                    let loc = locale.get();
+                    let parent = settings_section_label(loc, &sec);
+                    let open_conn_name = open_conn_key.get().and_then(|k| {
+                        connectors.get().and_then(|v| {
+                            v.connectors.into_iter().find(|c| c.key == k).map(|c| c.name)
+                        })
+                    });
+                    let sub = settings_subpage_label(
+                        loc,
+                        &sec,
+                        model_form.get().as_ref(),
+                        conn_form.get().as_ref(),
+                        open_conn_name.as_deref(),
+                        memory_selected.get().as_deref(),
+                        specialist_form.get().as_ref(),
+                        acp_form.get().as_ref(),
+                        channels_open.get().as_deref(),
+                    ).or_else(|| {
+                        (sec == "credentials").then(|| credential_page.get()).flatten()
+                            .and_then(|id| CRED_GROUPS.iter().find(|group| group.id == id))
+                            .map(|group| t(loc, group.name_key).to_string())
+                    }).or_else(|| selected_skill.get())
+                    .or_else(|| codex_login.get().map(|form| t(loc, login_key(&form.provider, "codex.login.title"))));
+                    view! {
+                        <div class="settings-head">
+                            <div class="settings-head-main">
+                                {sub.is_some().then(|| view! {
+                                    <button type="button" class="settings-head-back"
+                                        title=move || t(locale.get(), "settings.back")
+                                        on:click=move |_| close_settings_subpage.call(())>{compose_icon("chevron-left")}</button>
+                                })}
+                                {move || if let Some(child) = sub.clone() {
+                                    view! {
+                                        <div class="settings-breadcrumb">
+                                            <button type="button" class="settings-crumb-link"
+                                                on:click=move |_| close_settings_subpage.call(())>{parent.clone()}</button>
+                                            <span class="settings-crumb-sep">{crate::app_support::compose_icon("chevron-right")}</span>
+                                            <span class="settings-crumb-current">{child}</span>
+                                        </div>
+                                    }.into_view()
+                                } else {
+                                    view! { <h2>{parent.clone()}</h2> }.into_view()
+                                }}
+                            </div>
+                        </div>
+                    }
+                }}
+                {move || (settings_section.get() == "general").then(|| view! {
+                    <div class="settings-pane general-settings-pane" data-testid="general-settings-pane">
+                        <section class="general-preferences" data-testid="general-preferences">
+                        <div class="general-preference-groups">
+                        <section class="general-group general-language-group">
+                        <div class="general-fields">
+                        <label class="general-field general-field-inline"><span>{move || t(locale.get(), "settings.language")}</span>
+                            <select data-testid="settings-language"
+                                on:change=move|ev| {
+                                    let code = dom_value(&ev);
+                                    let loc = Locale::from_code(&code);
+                                    locale.set(loc);
+                                    set_document_lang(loc);
+                                    settings.update(|s| s.locale = code);
+                                    autosave_settings.call(());
+                                }
+                                // Bind `selected` on the options instead of `value` on the
+                                // select: the select's `value` property is applied before the
+                                // option children exist, so it falls back to the first option
+                                // and shows "English" while the locale is Chinese (#431).
+                                >
+                                <option value="en" prop:selected=move || locale.get() == Locale::En>{move || t(locale.get(), "settings.language.en")}</option>
+                                <option value="zh" prop:selected=move || locale.get() == Locale::Zh>{move || t(locale.get(), "settings.language.zh")}</option>
+                            </select>
+                        </label>
+                        </div>
+                        </section>
+                        <section class="general-group" aria-labelledby="general-notifications-heading">
+                        <h3 id="general-notifications-heading">{move || t(locale.get(), "settings.general.notifications")}</h3>
+                        <div class="general-fields">
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong id="general-notifications-label">{move || t(locale.get(), "settings.notifications")}</strong>
+                                <span>{move || t(locale.get(), "settings.notifications_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="notifications-enabled" aria-labelledby="general-notifications-label"
+                                    prop:checked=move || settings.get().notifications_enabled
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.notifications_enabled = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <div class="appearance-config-row notification-sound-row">
+                            <div>
+                                <strong id="general-notification-sound-label">{move || t(locale.get(), "settings.notification_sound")}</strong>
+                                <span>{move || t(locale.get(), "settings.notification_sound_hint")}</span>
+                                {move || {
+                                    let sounds = notification_sounds.get();
+                                    (!sounds.is_empty()).then(|| view! {
+                                        <div class="notification-sound-picker">
+                                            // Bind `selected` on the options, not `value` on the select (#431).
+                                            <select data-testid="notification-sound"
+                                                aria-label=move || t(locale.get(), "settings.notification_sound_choice")
+                                                on:change=move |ev| {
+                                                    settings.update(|current| current.notification_sound = dom_value(&ev));
+                                                    autosave_settings.call(());
+                                                }>
+                                                {sounds.into_iter().map(|sound| {
+                                                    let value = sound.id.clone();
+                                                    let id = sound.id.clone();
+                                                    view! {
+                                                        <option value=value prop:selected=move || settings.get().notification_sound == id>
+                                                            {move || notification_sound_label(locale.get(), &sound)}
+                                                        </option>
+                                                    }
+                                                }).collect_view()}
+                                            </select>
+                                            <button type="button" class="btn-ghost" data-testid="notification-sound-preview"
+                                                on:click=preview_notification_sound>{move || t(locale.get(), "settings.notification_sound_preview")}</button>
+                                        </div>
+                                    })
+                                }}
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="notification-sound-enabled" aria-labelledby="general-notification-sound-label"
+                                    prop:checked=move || settings.get().notification_sound_enabled
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.notification_sound_enabled = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong id="general-update-check-label">{move || t(locale.get(), "settings.update_check")}</strong>
+                                <span>{move || t(locale.get(), "settings.update_check_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="update-check-enabled" aria-labelledby="general-update-check-label"
+                                    prop:checked=move || update_check_enabled.get()
+                                    on:change=move |ev| {
+                                        let on = event_target_checked(&ev);
+                                        update_check_enabled.set(on);
+                                        spawn_local(async move {
+                                            let arg = to_value(&serde_json::json!({ "enabled": on })).unwrap();
+                                            let _ = invoke("set_update_check_enabled", arg).await;
+                                        });
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        </div>
+                        <div class="row general-update-actions">
+                                <span class="settings-version">{concat!("Wisp Science v", env!("CARGO_PKG_VERSION"))}</span>
+                                <button type="button" disabled=move || settings_busy.get() on:click=move |ev| check_updates.call(ev)>{move || t(locale.get(), "settings.check_updates")}</button>
+                        </div>
+                        </section>
+                        </div>
+                        {autosave_status(settings_message)}
+                        </section>
+                    </div>
+                }.into_view())}
+                {move || (settings_section.get() == "network").then(|| view! {
+                    <div class="settings-pane network-settings-pane" data-testid="network-settings-pane">
+                        <crate::network_settings::NetworkSettingsView settings=settings />
+                    </div>
+                }.into_view())}
+                {move || (settings_section.get() == "session").then(|| view! {
+                    <div class="settings-pane session-settings-pane" data-testid="session-settings-pane">
+                        <section class="settings-card session-preferences">
+                        <h3>{move || t(locale.get(), "settings.session.input")}</h3>
+                        <div class="session-fields">
+                        <label class="appearance-config-row session-shortcut-row">
+                            <div>
+                                <strong>{move || t(locale.get(), "settings.send_shortcut")}</strong>
+                            </div>
+                            <select data-testid="send-shortcut" class="session-inline-select"
+                                prop:value=move || if send_with_modifier.get() { "modifier_enter" } else { "enter" }
+                                on:change=move |ev| send_with_modifier.set(dom_value(&ev) == "modifier_enter")>
+                                <option value="enter" prop:selected=move || !send_with_modifier.get()>{move || t(locale.get(), "settings.send_shortcut.enter")}</option>
+                                <option value="modifier_enter" prop:selected=move || send_with_modifier.get()>{move || tf(
+                                    locale.get(),
+                                    "settings.send_shortcut.modifier_enter",
+                                    &[("modifier", if is_mac() { "Cmd" } else { "Ctrl" })],
+                                )}</option>
+                            </select>
+                        </label>
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong id="session-selection-popup-label">{move || t(locale.get(), "settings.selection_popup")}</strong>
+                                <span>{move || t(locale.get(), "settings.selection_popup_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="selection-popup-enabled" aria-labelledby="session-selection-popup-label"
+                                    prop:checked=move || selection_popup_enabled.get()
+                                    on:change=move |ev| selection_popup_enabled.set(event_target_checked(&ev)) />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong id="session-resume-last-session-label">{move || t(locale.get(), "settings.resume_last_session")}</strong>
+                                <span>{move || t(locale.get(), "settings.resume_last_session_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="resume-last-session-enabled" aria-labelledby="session-resume-last-session-label"
+                                    prop:checked=move || settings.get().resume_last_session
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.resume_last_session = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        </div>
+                        <h3>{move || t(locale.get(), "settings.session.limits")}</h3>
+                        <div class="session-fields">
+                        <label class="session-number-field"><span>{move || t(locale.get(), "settings.max_iter")}</span>
+                            <input data-testid="max-iter" type="number" min="0" step="1"
+                                on:input=move |ev| settings.update(|s| {
+                                    if let Ok(value) = event_target_input(&ev).value().parse() {
+                                        s.max_iter = value;
+                                    }
+                                })
+                                on:change=move |_| autosave_settings.call(())
+                                prop:value=move || settings.get().max_iter.to_string() />
+                            <span class="settings-field-hint">{move || t(locale.get(), "settings.max_iter_hint")}</span>
+                        </label>
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong>{move || t(locale.get(), "settings.auto_continue")}</strong>
+                                <span>{move || t(locale.get(), "settings.auto_continue_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="auto-continue-enabled" aria-label=move || t(locale.get(), "settings.auto_continue")
+                                    prop:checked=move || settings.get().auto_continue
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.auto_continue = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <label class="session-number-field session-dependent-field"><span>{move || t(locale.get(), "settings.auto_continue_limit")}</span>
+                            <input data-testid="auto-continue-limit" type="number" disabled=move || !settings.get().auto_continue min="1" step="1"
+                                on:input=move |ev| settings.update(|current| {
+                                    if let Ok(value) = event_target_input(&ev).value().parse() {
+                                        current.auto_continue_limit = value;
+                                    }
+                                })
+                                on:change=move |_| autosave_settings.call(())
+                                prop:value=move || settings.get().auto_continue_limit.to_string() />
+                            <span class="settings-field-hint">{move || t(locale.get(), "settings.auto_continue_limit_hint")}</span>
+                        </label>
+                        </div>
+                        <h3>{move || t(locale.get(), "settings.session.context")}</h3>
+                        <div class="session-fields">
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong>{move || t(locale.get(), "settings.auto_compact")}</strong>
+                                <span>{move || t(locale.get(), "settings.auto_compact_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="auto-compact-enabled" aria-label=move || t(locale.get(), "settings.auto_compact")
+                                    prop:checked=move || settings.get().auto_compact
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.auto_compact = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <label class="session-number-field"><span>{move || t(locale.get(), "settings.auto_compact_percent")}</span>
+                            <input data-testid="auto-compact-percent" type="number" min="10" max="95" step="1"
+                                prop:disabled=move || !settings.get().auto_compact
+                                on:input=move |ev| settings.update(|current| {
+                                    if let Ok(value) = event_target_input(&ev).value().parse() {
+                                        current.auto_compact_percent = value;
+                                    }
+                                })
+                                on:change=move |_| autosave_settings.call(())
+                                prop:value=move || settings.get().auto_compact_percent.to_string() />
+                            <span class="settings-field-hint">{move || t(locale.get(), "settings.auto_compact_percent_hint")}</span>
+                        </label>
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong>{move || t(locale.get(), "settings.semantic_compact_on_model_switch")}</strong>
+                                <span>{move || t(locale.get(), "settings.semantic_compact_on_model_switch_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="semantic-compact-on-model-switch" aria-label=move || t(locale.get(), "settings.semantic_compact_on_model_switch")
+                                    prop:checked=move || settings.get().semantic_compact_on_model_switch
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.semantic_compact_on_model_switch = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <label class="session-number-field"><span>{move || t(locale.get(), "settings.semantic_compact_idle_hours")}</span>
+                            <input data-testid="semantic-compact-idle-hours" type="number" min="0" step="1"
+                                on:input=move |ev| settings.update(|current| {
+                                    if let Ok(value) = event_target_input(&ev).value().parse() {
+                                        current.semantic_compact_idle_hours = value;
+                                    }
+                                })
+                                on:change=move |_| autosave_settings.call(())
+                                prop:value=move || settings.get().semantic_compact_idle_hours.to_string() />
+                            <span class="settings-field-hint">{move || t(locale.get(), "settings.semantic_compact_idle_hours_hint")}</span>
+                        </label>
+                        </div>
+                        <h3>{move || t(locale.get(), "settings.session.followup")}</h3>
+                        <div class="session-fields">
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong>{move || t(locale.get(), "settings.follow_up_questions")}</strong>
+                                <span>{move || t(locale.get(), "settings.follow_up_questions_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="follow-up-questions-enabled" aria-label=move || t(locale.get(), "settings.follow_up_questions")
+                                    prop:checked=move || settings.get().follow_up_questions
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.follow_up_questions = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong>{move || t(locale.get(), "settings.show_tips")}</strong>
+                                <span>{move || t(locale.get(), "settings.show_tips_hint")}</span>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" data-testid="show-tips-enabled" aria-label=move || t(locale.get(), "settings.show_tips")
+                                    prop:checked=move || settings.get().show_tips
+                                    on:change=move |ev| {
+                                        settings.update(|current| current.show_tips = event_target_checked(&ev));
+                                        autosave_settings.call(());
+                                    } />
+                                <span class="toggle-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        </div>
+                        {autosave_status(settings_message)}
+                        </section>
+                    </div>
+                }.into_view())}
+                {move || (settings_section.get() == "servers").then(|| view! {
+                    <div class="settings-pane settings-pane-list environment-settings-pane server-settings-pane" data-testid="server-settings-pane">
+                        <p class="settings-note">{move || t(locale.get(), "servers.hint")}</p>
+                        {move || trust_cleanup_error.get().map(|error| view! {
+                            <div class="settings-status fail" role="alert">
+                                {format!("{}: {error}", t(locale.get(), "environments.trust_cleanup_failed"))}
+                            </div>
+                        })}
+                        <div class="settings-toolbar environment-settings-actions">
+                            <button type="button" class="primary" on:click=move |_| open_add_host.call(())>
+                                {compose_icon("plus")}
+                                <span>{move || t(locale.get(), "hosts.add")}</span>
+                            </button>
+                            <span></span>
+                            <button type="button" on:click=move |_| import_ssh_hosts.call(())>
+                                {move || t(locale.get(), "hosts.import")}
+                            </button>
+                        </div>
+                        {context_list(true)}
+                    </div>
+                }.into_view())}
+                {move || (settings_section.get() == "environments").then(|| view! {
+                    <div class="settings-pane settings-pane-list environment-settings-pane local-environment-pane" data-testid="environment-settings-pane">
+                        <p class="settings-note">{move || t(locale.get(), "environments.hint")}</p>
+                        <div class="environment-default-field">
+                            <label>
+                                {move || t(locale.get(), "environments.default_analysis")}
+                                <DefaultAnalysisSelect
+                                    locale=locale
+                                    execution_contexts=execution_contexts
+                                    default_execution_context=default_execution_context
+                                    on_change=set_default_compute_resource
+                                    test_id="default-analysis-environment".to_string()
+                                />
+                            </label>
+                            <p class="settings-field-hint">{move || t(locale.get(), "environments.default_analysis_hint")}</p>
+                        </div>
+                        {is_windows().then(|| view! {
+                            <div class="settings-toolbar settings-toolbar-end">
+                                <button type="button" on:click=move |_| import_wsl_contexts.call(())>
+                                    {move || t(locale.get(), "contexts.import_wsl")}
+                                </button>
+                            </div>
+                        })}
+                        {context_list(false)}
+                        <crate::overlays::LocalEnvironmentPanel locale=locale bootstrap=bootstrap />
                     </div>
                 }.into_view())}
                 {specialist_transfer_dialog(
@@ -3859,7 +3892,34 @@ pub(super) fn SettingsView(
                     </div>
                 })}
                 {move || (settings_section.get() == "storage").then(|| view! {
-                    <div class="settings-pane">
+                    <div class="settings-pane storage-settings-pane" data-testid="storage-settings-pane">
+                        <section class="settings-card storage-preferences" data-testid="storage-preferences">
+                            <label class="storage-workspace-field">
+                                <strong>{move || t(locale.get(), "settings.workspace_dir")}</strong>
+                                <input class="settings-path-input" data-testid="workspace-dir"
+                                    on:input=move |ev| settings.update(|s| s.workspace_dir = event_target_input(&ev).value())
+                                    on:change=move |_| autosave_settings.call(())
+                                    prop:value=move || settings.get().workspace_dir
+                                    placeholder=move || bootstrap.get().map(|b| b.workspace).unwrap_or_default() />
+                                <span class="settings-field-hint">{move || t(locale.get(), "settings.workspace_dir_hint")}</span>
+                            </label>
+                            <div class="appearance-config-row">
+                                <div>
+                                    <strong id="storage-decentralized-label">{move || t(locale.get(), "settings.decentralized_project_storage")}</strong>
+                                    <span>{move || t(locale.get(), "settings.decentralized_project_storage_hint")}</span>
+                                </div>
+                                <label class="toggle">
+                                    <input type="checkbox" data-testid="decentralized-project-storage" aria-labelledby="storage-decentralized-label"
+                                        prop:checked=move || settings.get().decentralized_project_storage
+                                        on:change=move |ev| {
+                                            settings.update(|current| current.decentralized_project_storage = event_target_checked(&ev));
+                                            autosave_settings.call(());
+                                        } />
+                                    <span class="toggle-track" aria-hidden="true"></span>
+                                </label>
+                            </div>
+                            {autosave_status(settings_message)}
+                        </section>
                         <div class="settings-form-grid">
                             <div class="span-2 appearance-config-row">
                                 <div>
@@ -4340,6 +4400,7 @@ pub(super) fn SettingsView(
                                 }
                             }
                         }}
+                        <crate::perf_view::PerformanceDiagnosticsPanel locale=locale />
                     </div>
                 })}
                 {move || (settings_section.get() == "appearance").then(|| view! {
@@ -4498,6 +4559,66 @@ pub(super) fn SettingsView(
                         </div>
                         </section>
                         </div>
+                        <section class="settings-card pet-settings-pane" data-testid="pet-settings">
+                        <h3 class="pet-settings-heading">{move || t(locale.get(), "settings.nav.pet")}</h3>
+                        <div class="pet-settings-hero">
+                            <div class="pet-settings-preview" class:empty=move || pet_status.get().asset.is_none()>
+                                {move || pet_status.get().asset.is_none().then(|| compose_icon("circle-help"))}
+                                {move || pet_status.get().asset.map(|asset| {
+                                    let style = format!("background-image:url('{}')", asset.spritesheet_data_url);
+                                    view! { <span class="pet-settings-sprite" style=style aria-hidden="true"></span> }
+                                })}
+                            </div>
+                            <div class="pet-settings-copy">
+                                <h3>{move || pet_status.get().asset.map(|asset| asset.display_name).unwrap_or_else(|| t(locale.get(), "pet.not_configured").into())}</h3>
+                                <p>{move || pet_status.get().asset.map(|asset| asset.description).filter(|text| !text.is_empty()).unwrap_or_else(|| t(locale.get(), "pet.description").into())}</p>
+                                {move || pet_status.get().asset.map(|asset| view! {
+                                    <div class="pet-settings-meta">
+                                        <code>{asset.id}</code>
+                                        <span>{format!("v{}", asset.sprite_version_number)}</span>
+                                        <code title=pet_status.get().directory>{pet_status.get().directory}</code>
+                                    </div>
+                                })}
+                            </div>
+                        </div>
+                        <div class="appearance-config-card pet-config-card">
+                            <div class="appearance-config-row">
+                                <div>
+                                    <strong>{move || t(locale.get(), "pet.enabled")}</strong>
+                                    <span>{move || t(locale.get(), "pet.enabled_hint")}</span>
+                                </div>
+                                <label class="toggle">
+                                    <input type="checkbox" data-testid="pet-enabled"
+                                        prop:checked=move || settings.get().pet_enabled
+                                        on:change=move |ev| {
+                                            settings.update(|current| current.pet_enabled = event_target_checked(&ev));
+                                            autosave_settings.call(());
+                                        } />
+                                    <span class="toggle-track" aria-hidden="true"></span>
+                                </label>
+                            </div>
+                            <div class="pet-directory-row">
+                                <label>{move || t(locale.get(), "pet.directory")}
+                                    <div class="settings-path-row">
+                                        <input class="settings-path-input" data-testid="pet-directory"
+                                            prop:value=move || settings.get().pet_directory
+                                            placeholder=move || t(locale.get(), "pet.directory_placeholder")
+                                            on:input=move |ev| settings.update(|current| current.pet_directory = event_target_input(&ev).value())
+                                            on:change=move |_| autosave_settings.call(()) />
+                                        <button type="button" class="settings-add-btn" data-testid="pet-choose"
+                                            on:click=choose_pet_directory>
+                                            {move || t(locale.get(), "projects.choose_dir")}
+                                        </button>
+                                    </div>
+                                    <span class="settings-field-hint">{move || t(locale.get(), "pet.directory_hint")}</span>
+                                </label>
+                            </div>
+                        </div>
+                        {move || pet_status.get().error.map(|error| view! {
+                            <div class="settings-status fail">{error}</div>
+                        })}
+                        {autosave_status(settings_message)}
+                        </section>
                         <details class="appearance-config-card appearance-custom-css-card" data-testid="appearance-custom-css-card">
                             <summary data-testid="appearance-custom-css-summary">{move || t(locale.get(), "appearance.custom_css")}<span class="settings-field-hint">"CSS"</span></summary>
                             <div class="appearance-custom-css-head">
@@ -6091,69 +6212,6 @@ pub(super) fn SettingsView(
                         }.into_view()
                     }
                 })}
-                {move || (settings_section.get() == "pet").then(|| view! {
-                    <div class="settings-pane pet-settings-pane">
-                        <div class="pet-settings-hero">
-                            <div class="pet-settings-preview" class:empty=move || pet_status.get().asset.is_none()>
-                                {move || pet_status.get().asset.is_none().then(|| compose_icon("circle-help"))}
-                                {move || pet_status.get().asset.map(|asset| {
-                                    let style = format!("background-image:url('{}')", asset.spritesheet_data_url);
-                                    view! { <span class="pet-settings-sprite" style=style aria-hidden="true"></span> }
-                                })}
-                            </div>
-                            <div class="pet-settings-copy">
-                                <h3>{move || pet_status.get().asset.map(|asset| asset.display_name).unwrap_or_else(|| t(locale.get(), "pet.not_configured").into())}</h3>
-                                <p>{move || pet_status.get().asset.map(|asset| asset.description).filter(|text| !text.is_empty()).unwrap_or_else(|| t(locale.get(), "pet.description").into())}</p>
-                                {move || pet_status.get().asset.map(|asset| view! {
-                                    <div class="pet-settings-meta">
-                                        <code>{asset.id}</code>
-                                        <span>{format!("v{}", asset.sprite_version_number)}</span>
-                                        <code title=pet_status.get().directory>{pet_status.get().directory}</code>
-                                    </div>
-                                })}
-                            </div>
-                        </div>
-                        <div class="appearance-config-card pet-config-card">
-                            <div class="appearance-config-row">
-                                <div>
-                                    <strong>{move || t(locale.get(), "pet.enabled")}</strong>
-                                    <span>{move || t(locale.get(), "pet.enabled_hint")}</span>
-                                </div>
-                                <label class="toggle">
-                                    <input type="checkbox" data-testid="pet-enabled"
-                                        prop:checked=move || settings.get().pet_enabled
-                                        on:change=move |ev| settings.update(|current| current.pet_enabled = event_target_checked(&ev)) />
-                                    <span class="toggle-track" aria-hidden="true"></span>
-                                </label>
-                            </div>
-                            <div class="pet-directory-row">
-                                <label>{move || t(locale.get(), "pet.directory")}
-                                    <div class="settings-path-row">
-                                        <input class="settings-path-input" data-testid="pet-directory"
-                                            prop:value=move || settings.get().pet_directory
-                                            placeholder=move || t(locale.get(), "pet.directory_placeholder")
-                                            on:input=move |ev| settings.update(|current| current.pet_directory = event_target_input(&ev).value()) />
-                                        <button type="button" class="settings-add-btn" data-testid="pet-choose"
-                                            on:click=choose_pet_directory>
-                                            {move || t(locale.get(), "projects.choose_dir")}
-                                        </button>
-                                    </div>
-                                    <span class="settings-field-hint">{move || t(locale.get(), "pet.directory_hint")}</span>
-                                </label>
-                            </div>
-                        </div>
-                        {move || pet_status.get().error.map(|error| view! {
-                            <div class="settings-status fail">{error}</div>
-                        })}
-                        {move || settings_message.get().map(|(ok, text)| view! {
-                            <div class="settings-status" class:ok=ok class:fail=move || !ok>{text}</div>
-                        })}
-                        <div class="row settings-footer">
-                            <button type="button" disabled=move || settings_busy.get() on:click=move |_| show_settings.set(false)>{move || t(locale.get(), "settings.cancel")}</button>
-                            <button type="button" class="primary" disabled=move || settings_busy.get() on:click=move |ev| save_settings.call(ev)>{move || t(locale.get(), "settings.save")}</button>
-                        </div>
-                    </div>
-                }.into_view())}
                 {move || (settings_section.get() == "quick-actions").then(|| view! {
                     <div class="settings-pane settings-pane-list quick-actions-pane"
                         data-testid="quick-actions-settings">
@@ -8250,7 +8308,10 @@ pub(super) fn SettingsView(
                                 <label>{move || t(locale.get(), "settings.sync.backend")}
                                     <select data-testid="sync-backend"
                                         prop:value=move || settings.get().sync_backend
-                                        on:change=move |ev| settings.update(|current| current.sync_backend = dom_value(&ev))>
+                                        on:change=move |ev| {
+                                            settings.update(|current| current.sync_backend = dom_value(&ev));
+                                            autosave_settings.call(());
+                                        }>
                                         <option value="relay">{move || t(locale.get(), "settings.sync.relay")}</option>
                                         <option value="folder">{move || t(locale.get(), "settings.sync.folder")}</option>
                                     </select>
@@ -8261,7 +8322,8 @@ pub(super) fn SettingsView(
                                             <div class="settings-path-row">
                                                 <input class="settings-path-input" data-testid="sync-folder"
                                                     prop:value=move || settings.get().sync_folder
-                                                    on:input=move |ev| settings.update(|current| current.sync_folder = event_target_input(&ev).value()) />
+                                                    on:input=move |ev| settings.update(|current| current.sync_folder = event_target_input(&ev).value())
+                                                    on:change=move |_| autosave_settings.call(()) />
                                                 <button type="button" class="settings-add-btn" data-testid="sync-choose-folder"
                                                     on:click=choose_sync_folder>
                                                     {move || t(locale.get(), "projects.choose_dir")}
@@ -8276,7 +8338,8 @@ pub(super) fn SettingsView(
                                             <input data-testid="sync-relay-url" type="url"
                                                 prop:value=move || settings.get().sync_relay_url
                                                 placeholder="https://sync.example.com"
-                                                on:input=move |ev| settings.update(|current| current.sync_relay_url = event_target_input(&ev).value()) />
+                                                on:input=move |ev| settings.update(|current| current.sync_relay_url = event_target_input(&ev).value())
+                                                    on:change=move |_| autosave_settings.call(()) />
                                         </label>
                                         <label>{move || t(locale.get(), "settings.sync.relay_token")}
                                             <input data-testid="sync-relay-token" type="password"
@@ -8286,15 +8349,13 @@ pub(super) fn SettingsView(
                                                 } else {
                                                     t(locale.get(), "settings.sync.token_placeholder")
                                                 }
-                                                on:input=move |ev| settings.update(|current| current.sync_relay_token = event_target_input(&ev).value()) />
+                                                on:input=move |ev| settings.update(|current| current.sync_relay_token = event_target_input(&ev).value())
+                                                    on:change=move |_| autosave_settings.call(()) />
                                             <span class="settings-field-hint">{move || t(locale.get(), "settings.sync.relay_hint")}</span>
                                         </label>
                                     }.into_view()
                                 }}
-                        <div class="row settings-footer">
-                            <button type="button" disabled=move || settings_busy.get() on:click=move |_| show_settings.set(false)>{move || t(locale.get(), "settings.cancel")}</button>
-                            <button type="button" class="primary" disabled=move || settings_busy.get() on:click=move |ev| save_settings.call(ev)>{move || t(locale.get(), "settings.save")}</button>
-                        </div>
+                                {autosave_status(settings_message)}
                                 <p class="settings-field-hint">
                                     {move || t(locale.get(), "settings.sync.join_hint")}
                                 </p>
