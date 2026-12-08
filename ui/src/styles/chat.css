@@ -837,6 +837,16 @@
 }
 
 .transcript-page-control { display: flex; justify-content: center; }
+/* Most conversations open within a few frames. Showing "Loading…" for those
+   frames reads as a flicker, so the notice waits before it appears; a load
+   that really takes time still gets it. */
+.transcript-page-control[data-testid="transcript-loading"] {
+  animation: transcript-loading-appear 0s linear 180ms both;
+}
+@keyframes transcript-loading-appear {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
 .transcript-load-older {
   border: 1px solid var(--border); border-radius: 999px; background: var(--bg-panel);
   color: var(--text-muted); padding: 7px 13px; font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); cursor: pointer;

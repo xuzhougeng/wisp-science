@@ -2240,20 +2240,34 @@ fn App() -> impl IntoView {
         paths
     });
     let path_check_gen = Rc::new(Cell::new(0u64));
+    let path_check_root = Rc::new(RefCell::new(String::new()));
     create_effect(move |_| {
-        let _ = project_info.get();
+        let root = project_info
+            .get()
+            .map(|project| project.root)
+            .unwrap_or_default();
         let _ = active_session.get();
         let _ = busy.get();
         let paths = workspace_path_candidates.get();
         let gen = path_check_gen.get().wrapping_add(1);
         path_check_gen.set(gen);
-        workspace_path_liveness.set(WorkspacePathLiveness::default());
+        // Verdicts belong to one project's filesystem, so another project
+        // starts from nothing. Within a project the last verdicts stay until
+        // the new ones arrive: every rendered Markdown block reads this signal,
+        // and clearing it on each conversation switch (and again when the
+        // conversation's artifact list landed) re-rendered all of them twice
+        // per check and made verified path links blink back to plain text.
+        // A path the previous check never saw is still not in `checked`, so
+        // nothing unverified becomes clickable.
+        if *path_check_root.borrow() != root {
+            *path_check_root.borrow_mut() = root;
+            if workspace_path_liveness.get_untracked() != WorkspacePathLiveness::default() {
+                workspace_path_liveness.set(WorkspacePathLiveness::default());
+            }
+        }
         if paths.is_empty() {
             if !missing_paths.get_untracked().is_empty() {
                 missing_paths.set(HashSet::new());
-            }
-            if workspace_path_liveness.get_untracked() != WorkspacePathLiveness::default() {
-                workspace_path_liveness.set(WorkspacePathLiveness::default());
             }
             return;
         }
@@ -2272,25 +2286,38 @@ fn App() -> impl IntoView {
                     .filter(|path| kinds.get(*path) != Some(&WorkspacePathKind::File))
                     .cloned()
                     .collect::<HashSet<_>>();
-                let next = WorkspacePathLiveness {
-                    checked: kinds.keys().cloned().collect(),
-                    missing: kinds
-                        .iter()
-                        .filter(|(_, kind)| **kind == WorkspacePathKind::Unavailable)
-                        .map(|(path, _)| path.clone())
-                        .collect(),
-                    directories: kinds
-                        .iter()
-                        .filter(|(_, kind)| **kind == WorkspacePathKind::Directory)
-                        .map(|(path, _)| path.clone())
-                        .collect(),
-                };
+                // Verdicts accumulate for the project: this check replaces
+                // only the paths it asked about. Coming back to a conversation
+                // whose paths have not changed then changes nothing, so its
+                // Markdown is not rendered again for an identical answer.
+                let mut next = workspace_path_liveness.get_untracked();
+                for path in &paths {
+                    next.checked.remove(path);
+                    next.missing.remove(path);
+                    next.directories.remove(path);
+                }
+                for (path, kind) in &kinds {
+                    next.checked.insert(path.clone());
+                    match kind {
+                        WorkspacePathKind::Unavailable => {
+                            next.missing.insert(path.clone());
+                        }
+                        WorkspacePathKind::Directory => {
+                            next.directories.insert(path.clone());
+                        }
+                        WorkspacePathKind::File => {}
+                    }
+                }
                 if missing_paths.get_untracked() != missing {
                     missing_paths.set(missing);
                 }
                 if workspace_path_liveness.get_untracked() != next {
                     workspace_path_liveness.set(next);
                 }
+            } else if workspace_path_liveness.get_untracked() != WorkspacePathLiveness::default() {
+                // The check failed, so the retained verdicts can no longer be
+                // vouched for: paths go back to plain text, as before.
+                workspace_path_liveness.set(WorkspacePathLiveness::default());
             }
         });
     });
