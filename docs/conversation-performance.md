@@ -43,6 +43,38 @@ startup skips the exploration-promotion scan when no journal directories exist.
 Actual file recovery remains synchronous before tools can change workspace
 files; interrupted recovery and upgrades can therefore still delay startup.
 
+## Per-conversation settings on a switch
+
+Opening a conversation used to send about fifteen single-setting reads next to
+`load_session`: model, service tier, reasoning effort, subagent model, plan
+mode, Full Permission, auto-review, specialist, the default and enabled
+compute environments, the ACP agent and its cached modes, saved batch progress,
+the conversation timer (through `list_schedules`) and the research archive.
+Measured on Windows, they all finished within a few milliseconds of each
+other, 15–90 ms after they started, and later on longer conversations. None of
+them loads the project or holds a lock across its reads; each is a few keyed
+store reads, one pooled connection at a time. The diagnostics time a call until
+the WebView runs its reply, and the WebView's main thread was busy laying out
+the hydrated transcript, so every reply waited for that work and then cost its
+own reactive update.
+
+The switch now reads them in one `get_session_controls` call
+(`wisp_dto::SessionControls`). Settings that the single getters only returned
+for a conversation of the window's project come back under `scoped`; for a
+conversation of another project it is empty, and the UI applies the same
+fallbacks a failed getter did (Full Permission and plan mode off, no specialist
+inherited from the previous conversation). A reply for a conversation the user
+has already left is dropped. The research archive state comes from
+`load_session`, which already reports `archived`. The single getters remain for
+refreshing one setting after it changes, and the conversation timer still
+re-reads `list_schedules` every 30 seconds and when a timer changes.
+
+Still issued separately on a switch: `load_session`, `list_artifacts` and
+`list_session_library_items` (each also refreshed at turn boundaries and after
+library edits), and the needs-you inbox pair, which is coalesced across the
+window. `browser_extension_status` shows up in a switch's trace only because it
+is polled every two seconds.
+
 ## Agents pane and Run list polling
 
 While open, the Agents pane refreshes every second. Only one read runs at a
@@ -125,8 +157,9 @@ Performance diagnostics name the work that was over budget; see
 [Performance diagnostics](performance-diagnostics.md).
 
 With permission to run tests, use the store index/backup tests, shared app query
-tests, transcript projection/cache unit tests, and Playwright
-`session-hydration.spec.ts` and `performance-diagnostics.spec.ts`. For polling,
+tests, transcript projection/cache unit tests, the `session_controls` unit tests, and
+Playwright `session-hydration.spec.ts`, `session-switch-calls.spec.ts` and
+`performance-diagnostics.spec.ts`. For polling,
 use the `load_messages_since` and active Run summary store tests, the subagent
 fold tests, the UI refresh guard and Run merge tests, and the slow-read case in
 `subagent-activity.spec.ts`. The mocks need

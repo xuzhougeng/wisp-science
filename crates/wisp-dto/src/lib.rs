@@ -2794,7 +2794,7 @@ pub struct AcpSessionUpdate {
     pub payload: serde_json::Value,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSessionState {
     pub frame_id: String,
@@ -6325,6 +6325,8 @@ mod mandate;
 pub use mandate::*;
 mod research_archive;
 pub use research_archive::*;
+mod session_controls;
+pub use session_controls::*;
 /// Host-authored logical binding. Never accepts an iframe-supplied connector.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpAppBinding {

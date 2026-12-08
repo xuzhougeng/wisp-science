@@ -2094,8 +2094,10 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
     core: {
       Channel,
       invoke: async (cmd: string, args: any) => {
-        ((window as any).__skillInvokeLog ??= []).push({ cmd, args });
         const arg = (key: string) => args instanceof Map ? args.get(key) : args?.[key];
+        // `get_session_controls` composes its reply from the single getters
+        // below; those inner reads are not calls the UI made.
+        if (!arg("__composed")) ((window as any).__skillInvokeLog ??= []).push({ cmd, args });
         const plain = (value: any): any => {
           if (value instanceof Map) return Object.fromEntries([...value].map(([k, v]) => [k, plain(v)]));
           if (Array.isArray(value)) return value.map(plain);
@@ -3866,6 +3868,40 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
               ],
               total_bytes: (23 + 428 + 120) * 1024 * 1024 + 5632 * 1024 + 300 * 1024,
             };
+          case "get_session_controls": {
+            // Mirrors src-tauri/src/session_controls.rs: the switch-time reply,
+            // built from the single-setting getters so their mock state stays
+            // the one source.
+            const sessionId = String(arg("sessionId") ?? "");
+            const read = (name: string) => (window as any).__TAURI__.core.invoke(name, {
+              sessionId,
+              frameId: sessionId,
+              __composed: true,
+            });
+            const delay = Number((window as any).__sessionControlsDelayMs ?? 0);
+            if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+            if ((window as any).__failSessionControls) throw new Error("Session not found");
+            const schedules: any[] = await read("list_schedules");
+            return {
+              scoped: {
+                model_id: await read("get_session_model"),
+                service_tier: await read("get_session_service_tier"),
+                reasoning_effort: await read("get_session_reasoning_effort"),
+                subagent_model: await read("get_session_subagent_model"),
+                plan_mode: await read("get_session_plan_mode"),
+                full_permission: await read("get_session_full_permission"),
+                acp_agent_id: await read("get_acp_session_agent"),
+                acp_state: await read("get_acp_session_state"),
+                swarm_progress: await read("get_swarm_progress"),
+                conversation_timer: (schedules ?? []).find((schedule) =>
+                  schedule.replace_previous_turn && schedule.frame_id === sessionId) ?? null,
+              },
+              specialist: await read("get_session_specialist"),
+              auto_review_enabled: await read("get_auto_review_enabled"),
+              default_execution_context: await read("get_session_default_execution_context"),
+              execution_context_ids: await read("list_session_execution_context_ids"),
+            };
+          }
           case "get_session_model": {
             const sessionId = String(arg("sessionId") ?? "");
             return sessionModels[sessionId] ?? activeHttpModelId();

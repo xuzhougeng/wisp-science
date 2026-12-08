@@ -7135,7 +7135,7 @@ test("compute menu selects remote resources per session", async ({ page }) => {
   await newSessionButton(page).click();
   const nextMenu = await openComputeMenu(page);
   await expect(nextMenu.locator('[data-context-id="ssh:gpu-server"]')).not.toHaveClass(/enabled/);
-  await expect.poll(async () => (await lastInvokeArgs(page, "list_session_execution_context_ids"))?.sessionId)
+  await expect.poll(async () => (await lastInvokeArgs(page, "get_session_controls"))?.sessionId)
     .not.toBe(firstSession);
 });
 
