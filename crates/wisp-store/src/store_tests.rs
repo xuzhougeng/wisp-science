@@ -11775,3 +11775,134 @@ async fn schedule_host_migration_runs_twice_and_leaves_older_rows_unowned() {
         .is_empty());
     store.pool.close().await;
 }
+
+/// Four two-message turns after a system row. Every message is followed by
+/// one visual event and its `MessageBoundary`, so a turn spans four events.
+async fn budgeted_transcript_fixture() -> (std::path::PathBuf, Store) {
+    let tmp = std::env::temp_dir().join(format!(
+        "wisp_store_transcript_budget_{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let store = Store::open(&tmp).await.unwrap();
+    store.create_project("p", "proj", "").await.unwrap();
+    store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+    store
+        .append_message("f", 0, &Message::system("sys"))
+        .await
+        .unwrap();
+    for turn in 0..4_i64 {
+        for (seq, message) in [
+            (turn * 2 + 1, Message::user(format!("question {turn}"))),
+            (turn * 2 + 2, Message::assistant(format!("answer {turn}"))),
+        ] {
+            store.append_message("f", seq, &message).await.unwrap();
+            let event = if seq % 2 == 1 {
+                serde_json::json!({"kind":"User","frame_id":"f","text":format!("question {turn}")})
+            } else {
+                serde_json::json!({"kind":"Text","frame_id":"f","delta":format!("answer {turn}")})
+            };
+            store
+                .append_session_ui_event("f", seq * 2 - 1, &event.to_string())
+                .await
+                .unwrap();
+            store
+                .append_session_ui_event(
+                    "f",
+                    seq * 2,
+                    &serde_json::json!({"kind":"MessageBoundary","frame_id":"f","seq":seq})
+                        .to_string(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    (tmp, store)
+}
+
+#[tokio::test]
+async fn a_transcript_page_stops_at_its_event_budget_and_continues_from_the_cut() {
+    let (tmp, store) = budgeted_transcript_fixture().await;
+    let budget = TranscriptPageBudget {
+        max_events: 8,
+        max_messages: usize::MAX,
+    };
+    // Twenty turns are allowed, but only the two newest fit in eight events.
+    let (latest, outline) = store
+        .load_session_transcript_page_with_outline("f", None, 20, budget)
+        .await
+        .unwrap();
+    assert_eq!(latest.messages.first().unwrap().0, 5);
+    assert_eq!(latest.messages.last().unwrap().0, 8);
+    assert_eq!(latest.next_before_seq, Some(5));
+    assert_eq!(latest.user_offset, 2);
+    assert_eq!(latest.ui_events.len(), 8);
+    assert!(latest.ui_events[0].contains("question 2"));
+    // The outline still lists every turn, including the ones not loaded.
+    assert_eq!(outline, store.load_session_outline("f").await.unwrap());
+    assert_eq!(
+        outline
+            .iter()
+            .map(|entry| (entry.user_index, entry.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, "question 0"),
+            (1, "question 1"),
+            (2, "question 2"),
+            (3, "question 3"),
+        ]
+    );
+
+    // The older page uses the same budget and reaches the start of history.
+    let (earlier, _) = store
+        .load_session_transcript_page_with_outline("f", latest.next_before_seq, 20, budget)
+        .await
+        .unwrap();
+    assert_eq!(earlier.messages.first().unwrap().0, 0);
+    assert_eq!(earlier.messages.last().unwrap().0, 4);
+    assert_eq!(earlier.next_before_seq, None);
+    assert_eq!(earlier.user_offset, 0);
+    assert_eq!(earlier.ui_events.len(), 8);
+    assert!(earlier.ui_events[0].contains("question 0"));
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
+async fn a_transcript_page_budget_never_drops_the_newest_turn_or_changes_unbounded_reads() {
+    let (tmp, store) = budgeted_transcript_fixture().await;
+    // A budget smaller than one turn still returns that turn whole.
+    for budget in [
+        TranscriptPageBudget {
+            max_events: 1,
+            max_messages: usize::MAX,
+        },
+        TranscriptPageBudget {
+            max_events: usize::MAX,
+            max_messages: 3,
+        },
+    ] {
+        let (page, _) = store
+            .load_session_transcript_page_with_outline("f", None, 20, budget)
+            .await
+            .unwrap();
+        assert_eq!(page.messages.first().unwrap().0, 7, "{budget:?}");
+        assert_eq!(page.messages.len(), 2, "{budget:?}");
+        assert_eq!(page.next_before_seq, Some(7), "{budget:?}");
+        assert_eq!(page.user_offset, 3, "{budget:?}");
+    }
+    // Callers that ask for N turns keep getting exactly N turns.
+    let three = store
+        .load_session_transcript_page("f", None, 3)
+        .await
+        .unwrap();
+    assert_eq!(three.messages.first().unwrap().0, 3);
+    assert_eq!(three.next_before_seq, Some(3));
+    assert_eq!(three.user_offset, 1);
+    let all = store
+        .load_session_transcript_page("f", None, 20)
+        .await
+        .unwrap();
+    assert_eq!(all.messages.len(), 9);
+    assert_eq!(all.next_before_seq, None);
+    assert_eq!(all.ui_events.len(), 16);
+    let _ = std::fs::remove_file(&tmp);
+}

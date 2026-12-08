@@ -77,6 +77,25 @@ inspect/stop/dismiss, research graph and journey, memory write target, project
 import) use it as well. Commands that read the project's files, skills or memory
 still load the project.
 
+## First page (2026-12)
+
+A measurement on five real project databases found that a conversation of long
+autonomous turns took about 0.9 s to open.
+
+Opening asked for the latest 20 turns and nothing else bounded the page. In the
+measured conversation those turns were 3,134 messages and 18,728 visual events,
+returned as 4,596 items (4 MiB) that the thread folded into 96 rows. A page now
+also has an event and message budget (see
+[Browsing conversation history](conversation-history.md)). The page reader scans the
+conversation's event log once per page for the outline and the message
+boundaries, where it used to run two more boundary queries over the same rows
+and `load_session` read the outline a second time. On a copy of the 545 MiB
+project (macOS, warm cache, store read only) the two conversations the budget
+reaches went from 58 ms to 36 ms and from 41 ms to 20 ms, with half the event
+bytes; conversations inside the budget return the same page as before. The
+24,974-event conversation from the original report was not available for a
+remeasurement.
+
 ## Diagnostics and regression checks
 
 The application log includes `session transcript queried` with `sql_ms`, message
