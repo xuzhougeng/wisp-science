@@ -307,12 +307,22 @@ body:has(.window-titlebar) .uploads-dialog { max-height: min(620px, calc(100vh -
 .uploads-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px 6px; }
 .uploads-count { color: var(--text-faint); font-size: calc(12px * var(--ui-font-scale, 1)); font-variant-numeric: tabular-nums; }
 .uploads-list { overflow: auto; min-height: 0; padding: 0 8px 4px; }
-.uploads-row {
-  display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px; border: 0;
+.uploads-row { display: flex; align-items: center; gap: 8px; padding-right: 8px; border-radius: var(--radius-xs); }
+.uploads-row:hover, .uploads-row.active { background: var(--clay-soft); }
+.uploads-open {
+  display: flex; align-items: center; gap: 12px; flex: 1 1 auto; min-width: 0; padding: 8px; border: 0;
   border-radius: var(--radius-xs); background: transparent; color: var(--text); font: inherit;
   text-align: left; cursor: pointer;
 }
-.uploads-row:hover, .uploads-row.active { background: var(--clay-soft); }
+.uploads-attach {
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 5px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-elev);
+  color: var(--text-muted); font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); white-space: nowrap; cursor: pointer;
+}
+.uploads-attach svg { width: 14px; height: 14px; }
+.uploads-attach:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+.uploads-attach:disabled { cursor: default; opacity: .55; }
+.uploads-attach.attached { opacity: 1; border-color: transparent; background: transparent; color: var(--clay-strong); }
 .uploads-preview { flex: 0 0 auto; width: 44px; height: 44px; border-radius: var(--radius-xs); overflow: hidden;
   display: inline-flex; align-items: center; justify-content: center; background: var(--bg-sunken); color: var(--text-faint); }
 .uploads-preview .attachment-thumbnail { width: 100%; height: 100%; }
@@ -326,6 +336,7 @@ body:has(.window-titlebar) .uploads-dialog { max-height: min(620px, calc(100vh -
 @media (max-width: 520px) {
   .uploads-toolbar { flex-wrap: wrap; }
   .uploads-meta time { display: none; }
+  .uploads-attach span { display: none; }
 }
 /* Global palettes opened above chat search consume Escape first. */
 body:has(.project-chat-search-dialog) .conversation-search-overlay { z-index: 105; }
