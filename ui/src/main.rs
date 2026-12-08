@@ -1325,6 +1325,12 @@ fn App() -> impl IntoView {
     let project_transition_epoch = Rc::new(Cell::new(0u64));
     let project_transition_target = Rc::new(RefCell::new(None::<String>));
     let project_open_gate = Rc::new(RefCell::new(ProjectOpenGate::default()));
+    // A project switch keeps the outgoing screen up while the next project is
+    // built underneath it (see `hold_screen`). `project_switch_settling` is
+    // set once the open sequence has asked for everything the new screen
+    // shows; the hold ends when those requests have been answered.
+    let project_screen_hold = Rc::new(RefCell::new(None::<crate::bindings::ScreenHold>));
+    let project_switch_settling = create_rw_signal(false);
     let model_menu_open = create_rw_signal(false);
     // Thinking-effort pill beside the model picker: a dropdown over the
     // selected model's effort values (ZCode-style, per-model persisted).
@@ -12008,11 +12014,33 @@ fn App() -> impl IntoView {
     // serialized gate. A rapid A -> B switch can therefore never let A's late
     // response load a session, refresh lists, or publish project metadata after
     // B has become the requested target.
+    // The next project's screen is complete once its sidebar lists and its
+    // conversation have been published, and its file listing if that pane is
+    // showing. Until then the outgoing project's frame stays up.
+    {
+        let screen_hold = project_screen_hold.clone();
+        create_effect(move |_| {
+            if !project_switch_settling.get()
+                || project_lists_pending.get()
+                || transcript_loading.with(Option::is_some)
+                || (show_right.get()
+                    && right_tab.get() == RightTab::File
+                    && file_entries.with(|entries| matches!(entries, LocalDirectory::Loading)))
+            {
+                return;
+            }
+            project_switch_settling.set(false);
+            if let Some(hold) = screen_hold.borrow_mut().take() {
+                hold.release();
+            }
+        });
+    }
     let open_project_with_files = {
         let transition_epoch = project_transition_epoch.clone();
         let transition_target = project_transition_target.clone();
         let open_gate = project_open_gate.clone();
         let load_session = load_session.clone();
+        let screen_hold = project_screen_hold.clone();
         Callback::new(
             move |(project_id, session_id, show_files): (String, Option<String>, bool)| {
                 // The assistant's conversation lives in a hidden project. A
@@ -12033,79 +12061,34 @@ fn App() -> impl IntoView {
                     status.set(message);
                     return;
                 }
-                // Opening a project from the assistant (a notification, the
-                // command palette) leaves the assistant rather than showing
-                // that project inside it.
-                assistant_mode.set(false);
                 let calendar_day = calendar_journey_request
                     .get_untracked()
                     .filter(|(id, _)| id == &project_id)
                     .map(|(_, day)| day);
                 calendar_journey_request.set(None);
-                home_calendar_open.set(false);
-                journey_initial_day.set(None);
                 let request_epoch = transition_epoch.get().wrapping_add(1);
                 transition_epoch.set(request_epoch);
                 *transition_target.borrow_mut() = Some(project_id.clone());
 
-                project_open_error.set(None);
-                status.set(String::new());
+                // The click is answered by its menu closing. Everything else
+                // waits one frame for the screen to be held: the outgoing
+                // project stays up, untouched, while the next one is opened
+                // and drawn underneath, and the two are swapped in one step.
+                // Torn down in the click instead, the workspace passed through
+                // an empty conversation, an unnamed project and an empty
+                // sidebar on its way to the next project.
                 show_proj_menu.set(false);
-                show_research_graph.set(false);
-                research_graph.set(ResearchGraph::default());
-                demo_mode.set(false);
-                // Move the visible rows into the inactive cache so background
-                // sessions keep streaming without cloning a long transcript.
-                replace_visible_transcript(
-                    active_session.get_untracked(),
-                    None,
-                    Vec::new(),
-                    items,
-                    transcripts,
-                    running,
-                );
-                // Folder navigation belongs to the project, even when neither
-                // project has a conversation to trigger the session-tab reset.
-                // Let the session effect stash outgoing conversation tabs itself.
-                if active_session.get_untracked().is_none() {
-                    center_file.set(None);
-                    center_files.set(Vec::new());
+                project_switch_settling.set(false);
+                if let Some(previous) = screen_hold.borrow_mut().take() {
+                    previous.release();
                 }
-                active_session.set(None);
-                file_source.set("local".into());
-                file_cwd.set(".".into());
-                file_query.set(String::new());
-                clear_dir_listing(file_entries);
-                clear_file_search(file_search_hits);
-                collapsed_folders.set(HashSet::new());
-                selecting_workspace_entries.set(false);
-                selected_workspace_paths.set(HashSet::new());
-                // The sidebar's conversations, groups and explorations belong
-                // to the project being left. They are refreshed only after
-                // the backend has opened the target, so empty them now rather
-                // than drawing the old project's rows inside the new shell.
-                // Reopening the project already on screen keeps its lists.
-                let leaving_project = project_info.with_untracked(|project| {
-                    project.as_ref().map(|project| project.id.as_str()) != Some(project_id.as_str())
-                });
-                if leaving_project {
-                    clear_project_lists(ProjectLists {
-                        sessions,
-                        folders,
-                        explorations,
-                        next_cursor: session_history_cursor,
-                        pending: project_lists_pending,
-                    });
-                }
-                project_info.set(None);
-                show_projects.set(false);
-
                 let transition_epoch = transition_epoch.clone();
                 let transition_target = transition_target.clone();
                 let open_gate = open_gate.clone();
                 let load_session = load_session.clone();
-                spawn_local(async move {
-                    let _permit = acquire_project_open_gate(open_gate).await;
+                let chain_hold = screen_hold.clone();
+                let hold = crate::bindings::hold_screen(move || {
+                    // A newer switch was requested before this one could start.
                     if !project_transition_is_current(
                         &transition_epoch,
                         &transition_target,
@@ -12114,42 +12097,111 @@ fn App() -> impl IntoView {
                     ) {
                         return;
                     }
-
-                    let args = to_value(&serde_json::json!({ "id": project_id.clone() })).unwrap();
-                    let open_result = invoke_checked("open_project", args).await;
-                    if !project_transition_is_current(
-                        &transition_epoch,
-                        &transition_target,
-                        request_epoch,
-                        &project_id,
-                    ) {
-                        return;
+                    // Opening a project from the assistant (a notification, the
+                    // command palette) leaves the assistant rather than showing
+                    // that project inside it.
+                    assistant_mode.set(false);
+                    home_calendar_open.set(false);
+                    journey_initial_day.set(None);
+                    project_open_error.set(None);
+                    status.set(String::new());
+                    show_research_graph.set(false);
+                    research_graph.set(ResearchGraph::default());
+                    demo_mode.set(false);
+                    // Move the visible rows into the inactive cache so background
+                    // sessions keep streaming without cloning a long transcript.
+                    replace_visible_transcript(
+                        active_session.get_untracked(),
+                        None,
+                        Vec::new(),
+                        items,
+                        transcripts,
+                        running,
+                    );
+                    // Folder navigation belongs to the project, even when neither
+                    // project has a conversation to trigger the session-tab reset.
+                    // Let the session effect stash outgoing conversation tabs itself.
+                    if active_session.get_untracked().is_none() {
+                        center_file.set(None);
+                        center_files.set(Vec::new());
                     }
-
-                    // The backend now reads from the target project, so its
-                    // lists can load alongside the metadata instead of after
-                    // the conversation. Anything requested while it was still
-                    // opening may have read the previous project: drop it.
-                    // A failed open reads whatever the backend still has open.
-                    invalidate_project_lists();
-                    refresh_session_history();
-                    refresh_folders(folders);
-                    refresh_explorations(explorations);
-
-                    let project_result = match open_result {
-                        Ok(_) => invoke_checked("get_project_info", JsValue::UNDEFINED).await,
-                        Err(error) => Err(error),
-                    };
-                    if !project_transition_is_current(
-                        &transition_epoch,
-                        &transition_target,
-                        request_epoch,
-                        &project_id,
-                    ) {
-                        return;
+                    active_session.set(None);
+                    file_source.set("local".into());
+                    file_cwd.set(".".into());
+                    file_query.set(String::new());
+                    clear_dir_listing(file_entries);
+                    clear_file_search(file_search_hits);
+                    collapsed_folders.set(HashSet::new());
+                    selecting_workspace_entries.set(false);
+                    selected_workspace_paths.set(HashSet::new());
+                    // The sidebar's conversations, groups and explorations belong
+                    // to the project being left. They are refreshed only after
+                    // the backend has opened the target, so empty them now rather
+                    // than drawing the old project's rows inside the new shell.
+                    // Reopening the project already on screen keeps its lists.
+                    let leaving_project = project_info.with_untracked(|project| {
+                        project.as_ref().map(|project| project.id.as_str())
+                            != Some(project_id.as_str())
+                    });
+                    if leaving_project {
+                        clear_project_lists(ProjectLists {
+                            sessions,
+                            folders,
+                            explorations,
+                            next_cursor: session_history_cursor,
+                            pending: project_lists_pending,
+                        });
                     }
+                    project_info.set(None);
+                    show_projects.set(false);
 
-                    let result = project_result
+                    spawn_local(async move {
+                        let _permit = acquire_project_open_gate(open_gate).await;
+                        if !project_transition_is_current(
+                            &transition_epoch,
+                            &transition_target,
+                            request_epoch,
+                            &project_id,
+                        ) {
+                            return;
+                        }
+
+                        let args =
+                            to_value(&serde_json::json!({ "id": project_id.clone() })).unwrap();
+                        let open_result = invoke_checked("open_project", args).await;
+                        if !project_transition_is_current(
+                            &transition_epoch,
+                            &transition_target,
+                            request_epoch,
+                            &project_id,
+                        ) {
+                            return;
+                        }
+
+                        // The backend now reads from the target project, so its
+                        // lists can load alongside the metadata instead of after
+                        // the conversation. Anything requested while it was still
+                        // opening may have read the previous project: drop it.
+                        // A failed open reads whatever the backend still has open.
+                        invalidate_project_lists();
+                        refresh_session_history();
+                        refresh_folders(folders);
+                        refresh_explorations(explorations);
+
+                        let project_result = match open_result {
+                            Ok(_) => invoke_checked("get_project_info", JsValue::UNDEFINED).await,
+                            Err(error) => Err(error),
+                        };
+                        if !project_transition_is_current(
+                            &transition_epoch,
+                            &transition_target,
+                            request_epoch,
+                            &project_id,
+                        ) {
+                            return;
+                        }
+
+                        let result = project_result
                     .map_err(js_error_text)
                     .and_then(|value| {
                         serde_wasm_bindgen::from_value::<ProjectInfo>(value)
@@ -12165,56 +12217,69 @@ fn App() -> impl IntoView {
                         }
                     });
 
-                    let project = match result {
-                        Ok(project) => project,
-                        Err(raw_error) => {
-                            let loc = locale.get_untracked();
-                            let detail = localize_backend(loc, &raw_error);
-                            let message = tf(loc, "projects.open_failed", &[("msg", &detail)]);
-                            project_open_error.set(Some(message.clone()));
-                            status.set(message);
-                            project_info.set(None);
-                            *transition_target.borrow_mut() = None;
-                            show_projects.set(true);
+                        let project = match result {
+                            Ok(project) => project,
+                            Err(raw_error) => {
+                                let loc = locale.get_untracked();
+                                let detail = localize_backend(loc, &raw_error);
+                                let message = tf(loc, "projects.open_failed", &[("msg", &detail)]);
+                                project_open_error.set(Some(message.clone()));
+                                status.set(message);
+                                project_info.set(None);
+                                *transition_target.borrow_mut() = None;
+                                show_projects.set(true);
+                                if let Some(hold) = chain_hold.borrow_mut().take() {
+                                    hold.release();
+                                }
+                                return;
+                            }
+                        };
+
+                        let session_id = match session_id {
+                            Some(session_id) => Some(session_id),
+                            None if calendar_day.is_none()
+                                && settings.get_untracked().resume_last_session =>
+                            {
+                                invoke_latest_used_session().await
+                            }
+                            None => None,
+                        };
+                        if !project_transition_is_current(
+                            &transition_epoch,
+                            &transition_target,
+                            request_epoch,
+                            &project_id,
+                        ) {
                             return;
                         }
-                    };
-
-                    let session_id = match session_id {
-                        Some(session_id) => Some(session_id),
-                        None if calendar_day.is_none()
-                            && settings.get_untracked().resume_last_session =>
-                        {
-                            invoke_latest_used_session().await
+                        project_info.set(Some(project));
+                        if let Some(day) = calendar_day {
+                            journey_initial_day.set(Some(day));
+                            show_research_graph.set(true);
+                            refresh_research_graph(research_graph);
                         }
-                        None => None,
-                    };
-                    if !project_transition_is_current(
-                        &transition_epoch,
-                        &transition_target,
-                        request_epoch,
-                        &project_id,
-                    ) {
-                        return;
-                    }
-                    project_info.set(Some(project));
-                    if let Some(day) = calendar_day {
-                        journey_initial_day.set(Some(day));
-                        show_research_graph.set(true);
-                        refresh_research_graph(research_graph);
-                    }
-                    if let Some(session_id) = session_id {
-                        load_session.call(session_id);
-                    }
-                    if show_files {
-                        ensure_right_tab(RightTab::File, show_right, open_right_tabs, right_tab);
-                    }
-                    if show_right.get_untracked() && right_tab.get_untracked() == RightTab::File {
-                        refresh_dir(file_cwd, file_entries);
-                    }
-                    refresh_session_history();
-                    refresh_folders(folders);
+                        if let Some(session_id) = session_id {
+                            load_session.call(session_id);
+                        }
+                        if show_files {
+                            ensure_right_tab(
+                                RightTab::File,
+                                show_right,
+                                open_right_tabs,
+                                right_tab,
+                            );
+                        }
+                        if show_right.get_untracked() && right_tab.get_untracked() == RightTab::File
+                        {
+                            refresh_dir(file_cwd, file_entries);
+                        }
+                        refresh_session_history();
+                        refresh_folders(folders);
+                        // Everything the new screen shows has been asked for.
+                        project_switch_settling.set(true);
+                    });
                 });
+                *screen_hold.borrow_mut() = Some(hold);
             },
         )
     };

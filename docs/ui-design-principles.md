@@ -69,6 +69,7 @@
 - Motion belongs to surfaces that float above the page and go away again: menus, popovers, dialogs, and the right pane when a narrow window turns it into a drawer. They use the shared `motion-*` keyframes and tokens in `base.css`.
 - Motion also reports live work (spinners, pulses, progress) and an object the user just created (a new workflow node). It never estimates progress.
 - A loading notice may wait before it appears so a fast load does not flicker; the content itself is never delayed.
+- Opening a project is one arrival, not several. The frame on screen is held while the workspace is rebuilt and released when its name, lists and conversation are all there, or after 300 ms, whichever is first; the swap itself is not animated. Pieces drawn as they arrive would be a run of half-built screens.
 - Every animation is switched off under `prefers-reduced-motion: reduce`.
 
 ## Menus
