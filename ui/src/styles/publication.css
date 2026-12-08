@@ -6,7 +6,7 @@
 .publication-workspace-page { --publication-gutter: clamp(24px, 3cqi, 64px); width: 100%; min-height: 100%; margin: 0; }
 .publication-page [hidden] { display: none !important; }
 .publication-page .publication-workspace-head { padding: 30px var(--publication-gutter) 18px; border: 0; }
-.publication-page .publication-workspace-head h2 { font: 500 calc(28px * var(--ui-font-scale, 1))/1.3 var(--font-serif); }
+.publication-page .publication-workspace-head h2 { font: 600 calc(30px * var(--ui-font-scale, 1))/1.2 var(--font-serif); }
 .publication-page .publication-workspace-head p { margin-top: 9px; font-size: calc(13px * var(--ui-font-scale, 1)); }
 .publication-page button.primary,
 .publication-page button.secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 7px; padding: 8px 13px; font: inherit; font-size: calc(13px * var(--ui-font-scale, 1)); cursor: pointer; }
@@ -16,7 +16,6 @@
 .publication-page button svg { width: 16px; height: 16px; flex-shrink: 0; }
 .publication-page select, .publication-page input:not([type=checkbox]), .publication-page textarea { background: var(--bg-input); color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; padding: 8px 11px; font: calc(13px * var(--ui-font-scale, 1))/1.5 var(--font-sans); min-width: 0; }
 .publication-page select { padding-right: 28px; appearance: none; background-image: var(--select-chevron); background-repeat: no-repeat; background-position: right 11px center; background-size: 10px 6px; }
-.publication-page .publication-head-actions .ps-close { display: inline-flex; align-items: center; padding: 8px; background: transparent; border: 1px solid var(--border); border-radius: 6px; color: var(--text-muted); }
 .publication-source-chain { list-style: none; padding: 0; margin: 12px 0; }
 .publication-source-chain li { position: relative; padding: 0 0 16px 24px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .publication-source-chain li::before { content: ''; position: absolute; width: 7px; height: 7px; left: 3px; top: 6px; border: 1px solid var(--clay); border-radius: 50%; background: var(--bg-elev); }

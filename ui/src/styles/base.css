@@ -113,6 +113,9 @@
   /* Latin first for UI chrome; CJK immediately after so mixed text doesn't fall through Segoe.
      Appearance settings can inject a user font ahead of the stack via --font-user-*. */
   --font-ui: var(--font-user-ui, "Inter"), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* The serif is the display face of project pages only (Research journey,
+     Paper organizer, Starred library): their titles share one size and weight,
+     600 30px/1.2. Settings, dialogs and the welcome screen stay on --font-ui. */
   --font-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", "STSong", Georgia, "Times New Roman", serif;
   --font-mono: var(--font-user-mono, "JetBrains Mono"), ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
   --font-response: var(--font-serif);
@@ -525,6 +528,16 @@ body { position: fixed; inset: 0; display: flex; flex-direction: column; overflo
 ::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); border: var(--scrollbar-thumb-inset) solid transparent; background-clip: padding-box; }
 .is-scrolling::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border: var(--scrollbar-thumb-inset) solid transparent; background-clip: padding-box; }
 .is-scrolling::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); border: var(--scrollbar-thumb-inset) solid transparent; background-clip: padding-box; }
+
+/* One close control for every project page, top right: same glyph, size and
+   hover. The doubled class outranks each page's own button rules. */
+.page-close.page-close {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.page-close.page-close:hover { background: var(--bg-sunken); color: var(--text); }
+.page-close.page-close svg { width: 18px; height: 18px; flex: 0 0 18px; }
 
 .window-controls button { display: inline-flex; align-items: center; justify-content: center; }
 .window-controls svg { width: 14px; height: 14px; }

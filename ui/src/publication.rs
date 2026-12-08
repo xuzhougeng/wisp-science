@@ -390,11 +390,12 @@ pub(super) fn PublicationWorkspacePage(
                             on:click=move |event| refresh.call(event)>
                             {compose_icon("sync")}
                         </button>
-                        <button type="button" class="ps-close"
+                        <button type="button" class="icon-btn page-close"
+                            data-testid="publication-close"
                             title=move || t(locale.get(), "publication.close")
                             aria-label=move || t(locale.get(), "publication.close")
                             on:click=move |_| on_close.call(())>
-                            {compose_icon("arrow-left")}
+                            {compose_icon("close")}
                         </button>
                     </div>
                 </header>

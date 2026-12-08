@@ -13962,6 +13962,8 @@ test("home and composer say when no model is set up and open Settings › Models
   await page.goto("/?mockNoModel=1");
   const notice = page.getByTestId("home-model-missing");
   await expect(notice).toContainText("No model is set up yet");
+  // "New project" stays the home screen's one filled button.
+  await expect(notice.getByRole("button", { name: "Set up a model" })).toHaveClass(/btn-ghost/);
   await notice.getByRole("button", { name: "Set up a model" }).click();
   await expect(page.getByTestId("settings-nav-models")).toHaveAttribute("aria-current", "page");
 });
@@ -13971,6 +13973,9 @@ test("composer shows the missing-model notice inside a project", async ({ page }
   await page.locator(".proj-card-main").first().click();
   const notice = page.getByTestId("composer-model-missing");
   await expect(notice).toContainText("还没有配置模型");
+  // Above the composer it is a status line, not a second boxed banner.
+  await expect(notice).toHaveCSS("border-top-width", "0px");
+  await expect(notice).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await notice.getByRole("button", { name: "去配置模型" }).click();
   await expect(page.getByTestId("settings-nav-models")).toHaveAttribute("aria-current", "page");
 });
@@ -14085,7 +14090,8 @@ test("short windows fold the sidebar nav tail into a More flyout instead of scro
   // A long session list must not squeeze the nav into its own scroller.
   await expect.poll(() => nav.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
 
-  // 720px tall: the last four entries fold; New group / Uploads stay inline.
+  // 720px tall: the last four entries fold; Uploads stays inline. New group is
+  // an action in the session list header, never a nav row at this width.
   await expect(nav.getByRole("button", { name: "Uploads", exact: true })).toBeVisible();
   await expect(nav.getByRole("button", { name: "Library", exact: true })).toBeHidden();
   await more.click();
@@ -14096,7 +14102,8 @@ test("short windows fold the sidebar nav tail into a More flyout instead of scro
 
   await page.setViewportSize({ width: 1280, height: 600 });
   await more.click();
-  await expect(menu.getByRole("button")).toHaveText(["New group", "Uploads", "Research journey", "Memos", "Publication", "Library"]);
+  await expect(menu.getByRole("button")).toHaveText(["Uploads", "Research journey", "Memos", "Publication", "Library"]);
+  await expect(page.getByTestId("sidebar-new-folder")).toBeVisible();
   await menu.getByRole("button", { name: "Library", exact: true }).click();
   await expect(menu).toHaveCount(0);
   await expect(page.getByTestId("library-screen")).toBeVisible();
@@ -14138,7 +14145,6 @@ test("sidebar nav can be manually folded into More on tall windows and persists"
   // Every folded entry is reachable from More, and Escape closes only the flyout.
   await more.click();
   await expect(menu.getByRole("button")).toHaveText([
-    "New group",
     "Uploads",
     "Research journey",
     "Memos",

@@ -13565,7 +13565,13 @@ fn App() -> impl IntoView {
                 show_research_graph.set(true);
                 refresh_research_graph(research_graph);
             })
-            memos_open=Signal::derive(move || show_right.get() && right_tab.get() == RightTab::Memos)
+            // Lit only while the pane is on screen: a project page hides it.
+            memos_open=Signal::derive(move || {
+                show_right.get()
+                    && right_tab.get() == RightTab::Memos
+                    && !show_research_graph.get()
+                    && !show_publication_workspace.get()
+            })
             open_memos=Callback::new(move |_| {
                 show_publication_workspace.set(false);
                 show_research_graph.set(false);

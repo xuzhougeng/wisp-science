@@ -5995,6 +5995,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
               missing_artifacts: [],
             };
           case "get_artifact_provenance":
+            if ((window as any).__mockNoProvenance) return null;
             return {
               code: "import matplotlib\nplt.savefig('volcano.png')",
               language: "python",

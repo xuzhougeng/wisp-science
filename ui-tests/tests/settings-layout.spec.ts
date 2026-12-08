@@ -90,6 +90,40 @@ for (const locale of ["en", "zh"]) {
     await fits(nav);
   });
 
+  test(`every settings page shares one header (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await open(page, zh ? "常规" : "General", locale);
+    const heading = page.locator(".settings-content > .settings-head h2");
+    const measure = () => page.evaluate(() => {
+      const head = document.querySelector(".settings-content > .settings-head")!;
+      const title = head.querySelector("h2")!;
+      const pane = document.querySelector(".settings-content .settings-pane")!;
+      const rule = getComputedStyle(head, "::after");
+      const style = getComputedStyle(title);
+      const contentEdge = pane.getBoundingClientRect().left + parseFloat(getComputedStyle(pane).paddingLeft);
+      return {
+        size: style.fontSize,
+        weight: style.fontWeight,
+        // Measured inside the header, so a wider or narrower page still compares.
+        titleTop: Math.round(title.getBoundingClientRect().top - head.getBoundingClientRect().top),
+        // The title and the rule under it both start on the pane's content edge.
+        titleOffset: Math.round(title.getBoundingClientRect().left - contentEdge),
+        ruleOffset: Math.round(head.getBoundingClientRect().left + parseFloat(rule.left) - contentEdge),
+        ruleHeight: rule.height,
+        border: getComputedStyle(head).borderBottomWidth,
+      };
+    });
+    await expect(heading).toHaveText(zh ? "常规" : "General");
+    const general = await measure();
+    expect(general).toMatchObject({ size: "24px", weight: "600", titleOffset: 0, ruleOffset: 0, ruleHeight: "1px", border: "0px" });
+    // Appearance used a larger title and Models a different inset.
+    for (const label of zh ? ["外观", "模型", "网络"] : ["Appearance", "Models", "Network"]) {
+      await page.locator(".settings-nav").getByRole("button", { name: label, exact: true }).click();
+      await expect(heading).toHaveText(label);
+      expect(await measure()).toEqual(general);
+    }
+  });
+
   test(`model defaults save immediately and the list reflows (${locale})`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await open(page, zh ? "模型" : "Models", locale);

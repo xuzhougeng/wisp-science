@@ -1804,7 +1804,24 @@ details.tool:not([open]) > summary.head .run-dot { animation: tool-pulse var(--a
 }
 .model-missing-notice > span { flex: 1 1 260px; min-width: 0; }
 .model-missing-notice > button { flex: 0 0 auto; }
-.composer-model-missing { max-width: var(--chat-col-max); width: 100%; margin: 0 auto 8px; }
+/* Above the composer it is a status line, not a second banner: a tinted box
+   on every conversation outweighed the composer it annotates. The home screen
+   keeps the boxed form. */
+.composer-model-missing {
+  max-width: var(--chat-col-max); width: 100%; margin: 0 auto 6px;
+  justify-content: flex-start; gap: 4px 8px; padding: 0 6px;
+  border: 0; background: transparent;
+  color: var(--text-muted); font-size: calc(12.5px * var(--ui-font-scale, 1));
+}
+.composer-model-missing::before {
+  content: ""; flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--warn);
+}
+.composer-model-missing > span { flex: 0 1 auto; }
+.composer-model-missing > .btn-ghost {
+  padding: 2px 6px; border-color: transparent; background: transparent;
+  color: var(--clay-strong); font-size: inherit; font-weight: 600;
+}
+.composer-model-missing > .btn-ghost:hover:not(:disabled) { background: var(--clay-soft); }
 .composer-inner, .sidechat-composer-inner {
   position: relative; display: flex; flex-direction: column;
   max-width: var(--chat-col-max); width: 100%; margin: 0 auto;

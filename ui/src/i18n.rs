@@ -2290,6 +2290,9 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::En, "preview.xlsx_truncated") => Some("Large workbook: only a bounded preview is shown."),
         (Locale::En, "preview.text_truncated") => Some("Large file ({total}): showing the first {shown}."),
         (Locale::En, "preview.unsupported_file") => Some("Preview is not supported for this file type."),
+        (Locale::En, "preview.outside_project") => {
+            Some("This file is outside the project folder, so it can't be previewed here.")
+        }
         (Locale::En, "preview.unresolved_chat_path") => {
             Some("This file path could not be opened from the message. Open it from the sidebar instead.")
         }
@@ -5997,6 +6000,7 @@ Do not leave generated files in the project root.",
         (Locale::Zh, "preview.xlsx_truncated") => Some("工作簿较大，仅显示受限范围内的预览。"),
         (Locale::Zh, "preview.text_truncated") => Some("文件较大（{total}），仅显示前 {shown}。"),
         (Locale::Zh, "preview.unsupported_file") => Some("不支持预览此文件类型。"),
+        (Locale::Zh, "preview.outside_project") => Some("这个文件位于项目文件夹之外，无法在这里预览。"),
         (Locale::Zh, "preview.unresolved_chat_path") => {
             Some("该文件路径没有正确渲染，请通过侧边栏打开。")
         }

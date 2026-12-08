@@ -162,16 +162,34 @@ body:has(.settings-page) .projects-screen { display: none; }
   font-weight: 600;
   letter-spacing: -0.02em;
 }
+/* Every settings page shares one header: the title starts on the content
+   edge (the pane's 24px inset) and the rule under it spans the content, not
+   the wider box. Pages that change the inset set --settings-head-inset. */
 .settings-head {
+  --settings-head-inset: 24px;
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 20px 14px;
-  border-bottom: 1px solid var(--border);
+  padding: 16px var(--settings-head-inset) 14px;
   flex-shrink: 0;
   width: min(100%, 1040px);
   margin: 0 auto;
+}
+.settings-head::after {
+  content: "";
+  position: absolute;
+  left: var(--settings-head-inset);
+  right: var(--settings-head-inset);
+  bottom: 0;
+  height: 1px;
+  background: var(--border);
+}
+.settings-head h2 {
+  margin: 20px 0;
+  font-size: calc(24px * var(--ui-font-scale, 1));
+  font-weight: 600;
 }
 .settings-head-main {
   display: flex;
@@ -451,7 +469,8 @@ body:has(.settings-page) .projects-screen { display: none; }
 }
 .settings-pane > label { margin: 0; }
 .model-list-mode .settings-head,
-.model-list-mode .model-settings-pane { width: min(100%, 920px); padding-left: 24px; padding-right: 24px; }
+.model-list-mode .model-settings-pane { width: min(100%, 920px); }
+.model-list-mode .model-settings-pane { padding-left: 24px; padding-right: 24px; }
 .model-settings-pane .settings-list-title { overflow-wrap: anywhere; }
 .model-settings-pane .settings-cap-badge { display: inline-block; white-space: nowrap; }
 .model-settings-pane .settings-list-use { opacity: 1; color: var(--text); }
@@ -590,9 +609,8 @@ body:has(.settings-page) .projects-screen { display: none; }
   overflow: hidden;
 }
 .settings-content:has(.workflow-settings-pane) .settings-head {
+  --settings-head-inset: 0px;
   width: min(calc(100% - 32px), 1320px);
-  padding-left: 0;
-  padding-right: 0;
 }
 .workflow-studio {
   display: grid;
@@ -1821,8 +1839,6 @@ button.workflow-graph-port.output {
 .workflow-delete-dialog { width: min(440px, calc(100vw - 32px)); }
 .workflow-delete-dialog p { color: var(--text-muted); overflow-wrap: anywhere; line-height: 1.6; }
 .workflow-delete-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
-.settings-content:has(.settings-appearance-pane) .settings-head { width: min(calc(100% - 48px), 1152px); border-bottom: none; padding: 28px 0 0; }
-.settings-content:has(.settings-appearance-pane) .settings-head h2 { font-size: calc(30px * var(--ui-font-scale, 1)); font-weight: 500; }
 .settings-appearance-pane { gap: 24px; padding: 34px 0 48px; width: min(calc(100% - 48px), 1152px); }
 .appearance-theme-section, .appearance-diff-preview, .appearance-config-card { flex-shrink: 0; }
 .settings-field-wide { display: grid; gap: 5px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); }
@@ -3179,7 +3195,9 @@ button.workflow-graph-port.output {
   box-shadow: 0 1px 2px var(--shadow-color), inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
   transition: transform .15s ease;
 }
-.toggle input:checked + .toggle-track { background: color-mix(in srgb, var(--clay) 58%, var(--bg-elev)); }
+/* Softer than the accent, but still 3:1 against a card or the app canvas so
+   "on" never reads as disabled (58% fell to about 2:1). */
+.toggle input:checked + .toggle-track { background: color-mix(in srgb, var(--clay) 90%, var(--bg-elev)); }
 .toggle input:checked + .toggle-track::after { transform: translateX(16px); }
 .toggle input:focus-visible + .toggle-track { box-shadow: 0 0 0 3px var(--focus-ring); }
 
@@ -3618,8 +3636,6 @@ body { font-size: var(--ui-font-size, 14px); }
 .session-number-field input:disabled { opacity: .55; }
 .settings-page .session-dependent-field { margin: 8px 0 0 16px; padding-left: 20px; border-left: 2px solid var(--border); }
 .session-preferences .settings-footer { margin-top: 20px; }
-.settings-content:has(.settings-appearance-pane) .settings-head { width: min(100%, 1040px); border-bottom: 1px solid var(--border); padding: 16px 20px 14px; }
-.settings-content:has(.settings-appearance-pane) .settings-head h2 { font-size: calc(24px * var(--ui-font-scale, 1)); font-weight: 600; }
 .settings-appearance-pane { width: min(100%, 1040px); padding: 24px 24px 32px; gap: 20px; }
 .appearance-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; gap: 20px; flex-shrink: 0; }
 .appearance-controls { display: grid; gap: 16px; min-width: 0; }

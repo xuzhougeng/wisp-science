@@ -238,6 +238,10 @@ pub(crate) fn preview_open_error(locale: Locale, raw: &str) -> String {
     let localized = localize_backend(locale, raw);
     if is_file_missing_message(raw) || is_file_missing_message(&localized) {
         t(locale, "preview.unresolved_chat_path")
+    } else if raw.contains("is outside project root") {
+        // wisp-tools/src/safety.rs refuses paths that resolve outside the
+        // project (a symlink out of it, for one) with this wording.
+        t(locale, "preview.outside_project")
     } else {
         localized
     }
@@ -711,6 +715,19 @@ mod preview_open_error_tests {
             en,
             "This file path could not be opened from the message. Open it from the sidebar instead."
         );
+    }
+
+    #[test]
+    fn explains_a_path_that_resolves_outside_the_project() {
+        // Must stay in step with the refusal in crates/wisp-tools/src/safety.rs.
+        let raw = "path 'figures/plot.png' is outside project root";
+        assert_eq!(
+            preview_open_error(Locale::Zh, raw),
+            "这个文件位于项目文件夹之外，无法在这里预览。"
+        );
+        let en = preview_open_error(Locale::En, raw);
+        assert!(en.contains("outside the project folder"), "{en}");
+        assert!(!en.contains("project root"), "{en}");
     }
 
     #[test]
@@ -2225,7 +2242,9 @@ pub(crate) fn ArtifactModal(
                         fit_image=true
                     />
                 </div>
-                <div class="am-tabs">
+                // No recorded provenance means nothing to tab between: the
+                // panel below says so in one line.
+                <div class="am-tabs" hidden=move || loaded.get() && prov.with(Option::is_none)>
                     {["code","log","inputs","env"].iter().map(|k| {
                         let k = *k;
                         let label_key = format!("artifact.tab.{k}");

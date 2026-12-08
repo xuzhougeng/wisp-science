@@ -48,7 +48,8 @@ To open workspaces on a blank conversation instead, turn off **Resume the last
 conversation when opening a workspace** in **Settings → Session**. Starting a
 new conversation manually is always available from the sidebar. A newly
 created conversation appears there immediately as **Untitled session**, even
-before its first message is sent.
+before its first message is sent. **New group** is in the header of the
+session list, beside Select; the compact icon rail keeps it in the navigation.
 
 Use the magnifying-glass button beside **Sessions** to search conversation
 titles in the current workspace. Search includes older conversations that have

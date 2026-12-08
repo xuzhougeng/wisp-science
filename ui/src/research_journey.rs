@@ -262,7 +262,7 @@ pub(super) fn ResearchJourneyView(
                 <div class="journey-title-row"><div><h1>{move || crate::i18n::tr(locale.get(), "sidebar.graph")}</h1>
                     <p>{move || crate::i18n::tr(locale.get(), "journey.your_daily_exploration_outputs_and_decisions_with_their_sources")}</p></div>
                     <div class="journey-actions"><button type="button" class="btn-primary" on:click=move |_| note_open.set(true)>{compose_icon("note-plus")}{move || crate::i18n::tr(locale.get(), "journey.add_entry")}</button>
-                    <button type="button" class="journey-icon" aria-label=move || crate::i18n::tr(locale.get(), "journey.close_research_journey") on:click=move |_| on_close.call(())>{compose_icon("close")}</button></div>
+                    <button type="button" class="journey-icon page-close" data-testid="journey-close" title=move || crate::i18n::tr(locale.get(), "journey.close_research_journey") aria-label=move || crate::i18n::tr(locale.get(), "journey.close_research_journey") on:click=move |_| on_close.call(())>{compose_icon("close")}</button></div>
                 </div>
                 <div class="journey-toolbar"><div role="tablist" aria-label=move || crate::i18n::tr(locale.get(), "journey.research_view")>
                     <button role="tab" aria-selected=move || (!graph_tab.get()).to_string() class:active=move || !graph_tab.get() on:click=move |_| graph_tab.set(false)>{move || crate::i18n::tr(locale.get(), "journey.by_day")}</button>

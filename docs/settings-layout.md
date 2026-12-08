@@ -41,6 +41,11 @@ entries using Chinese/English page names, group names and common aliases such as
 page or discard its form. Clear the search to restore every entry. Short desktop
 windows keep vertical sidebar scrolling; narrow windows retain horizontal navigation.
 
+Every page shares one header: the same title size, starting on the page's
+content edge, with the rule under it spanning the content rather than the wider
+header box. A page that changes its inset or width (Models, Workflows) changes
+the header with it, so the title never shifts against the content below.
+
 The Models overview uses a narrower, aligned content column and localized
 capability labels. **Set as default / 设为默认模型** applies immediately and marks
 one HTTP profile as **Default / 当前默认** for new conversations. Existing
