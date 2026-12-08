@@ -136,8 +136,6 @@ window.__WISP_MCP_APP_BACKEND__ = "legacy-iframe";
   }
   const mockCredentials = {
     openalex_api_key: false,
-    infinisynapse_api_key: false,
-    scimaster_api_key: false,
     ncbi_api_key: false,
     ncbi_email: false,
     typesafe_api_key: false,

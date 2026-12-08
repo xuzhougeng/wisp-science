@@ -1373,8 +1373,6 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   };
   let mockCredentials: Record<string, boolean> = {
     openalex_api_key: false,
-    infinisynapse_api_key: false,
-    scimaster_api_key: false,
     ncbi_api_key: false,
     ncbi_email: false,
     typesafe_api_key: false,

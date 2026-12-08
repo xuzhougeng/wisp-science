@@ -1418,46 +1418,6 @@ pub(crate) const CRED_GROUPS: &[CredGroup] = &[
         }],
     },
     CredGroup {
-        id: "infinisynapse",
-        name_key: "cred.infinisynapse.name",
-        about_key: "cred.infinisynapse.about",
-        configured_key: "cred.infinisynapse.configured",
-        unconfigured_key: "cred.infinisynapse.unconfigured",
-        hint_key: "cred.infinisynapse.hint",
-        links: &[
-            CredLink {
-                label_key: "cred.infinisynapse.console_link",
-                url: "https://app.infinisynapse.cn/tasks",
-            },
-            CredLink {
-                label_key: "cred.infinisynapse.docs_link",
-                url: "https://infinisynapse.cn",
-            },
-        ],
-        fields: &[CredField {
-            id: "infinisynapse_api_key",
-            label_key: "cred.infinisynapse_api_key.label",
-            secret: true,
-        }],
-    },
-    CredGroup {
-        id: "scimaster",
-        name_key: "cred.scimaster.name",
-        about_key: "cred.scimaster.about",
-        configured_key: "cred.scimaster.configured",
-        unconfigured_key: "cred.scimaster.unconfigured",
-        hint_key: "cred.scimaster.hint",
-        links: &[CredLink {
-            label_key: "cred.scimaster.link",
-            url: "https://scimaster.bohrium.com/vibe-write/home",
-        }],
-        fields: &[CredField {
-            id: "scimaster_api_key",
-            label_key: "cred.scimaster_api_key.label",
-            secret: true,
-        }],
-    },
-    CredGroup {
         id: "ncbi",
         name_key: "cred.ncbi.name",
         about_key: "cred.ncbi.about",

@@ -11886,9 +11886,6 @@ test("credential services explain their behavior and open official setup links",
 
   const links = [
     ["openalex", "Get OpenAlex API key", "https://openalex.org/settings/api"],
-    ["infinisynapse", "Open InfiniSynapse console", "https://app.infinisynapse.cn/tasks"],
-    ["infinisynapse", "Visit InfiniSynapse", "https://infinisynapse.cn"],
-    ["scimaster", "Get SCIMaster API key", "https://scimaster.bohrium.com/vibe-write/home"],
     ["ncbi", "Open NCBI account", "https://www.ncbi.nlm.nih.gov/account/"],
   ] as const;
   for (const [service, label, url] of links) {
@@ -11922,35 +11919,22 @@ test("Chinese NCBI credential help gives the complete account navigation path", 
     .toBeVisible();
 });
 
-test("credentials settings include SCIMaster and save its key", async ({ page }) => {
-  await enterApp(page);
-  await openSettingsSection(page, "Credentials");
-  await page.locator('[data-credential-service="scimaster"]').click();
-  const field = page.locator("label", { hasText: "SCIMaster API key" });
-  await expect(field).toContainText("Not configured");
-  await field.locator("input").fill("sk-sci-123");
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect.poll(() => lastInvokeArgs(page, "set_credential")).toMatchObject({
-    id: "scimaster_api_key",
-    value: "sk-sci-123",
-  });
-  await expect(page.locator(".settings-status")).toHaveText("Saved. Applies to new sessions.");
-  await expect(field).toContainText("Configured");
-});
-
 test("credential service subpages navigate, discard drafts, and update list status", async ({ page }) => {
   test.setTimeout(60_000);
   await enterApp(page);
   await openSettingsSection(page, "Credentials");
   const list = page.getByTestId("credential-service-list");
-  // TypeSafe's key moved to Settings → Models → Decision model.
-  await expect(list.locator("button")).toHaveCount(4);
-  await expect(page.locator('[data-credential-service="typesafe"]')).toHaveCount(0);
+  // TypeSafe's key moved to Settings → Models → Decision model. InfiniSynapse
+  // and SCIMaster were removed: both needed extra local software.
+  await expect(list.locator("button")).toHaveCount(2);
+  for (const removed of ["typesafe", "infinisynapse", "scimaster"]) {
+    await expect(page.locator(`[data-credential-service="${removed}"]`)).toHaveCount(0);
+  }
   await expect(list.locator("input")).toHaveCount(0);
-  await expect.poll(async () => (await list.boundingBox())?.height ?? 0).toBeGreaterThan(250);
+  await expect.poll(async () => (await list.boundingBox())?.height ?? 0).toBeGreaterThan(100);
   await page.screenshot({ path: test.info().outputPath("credential-services.png"), animations: "disabled" });
 
-  for (const service of ["openalex", "infinisynapse", "scimaster", "ncbi"]) {
+  for (const service of ["openalex", "ncbi"]) {
     await page.locator(`[data-credential-service="${service}"]`).click();
     // Escape must work immediately, while focus is still outside the detail form.
     await page.keyboard.press("Escape");
@@ -11984,12 +11968,12 @@ test("credential service subpages navigate, discard drafts, and update list stat
   await page.locator(".settings-head-back").click();
   await expect(page.locator('[data-credential-service="ncbi"]')).toContainText("Not configured");
 
-  await page.locator('[data-credential-service="scimaster"]').click();
+  await page.locator('[data-credential-service="openalex"]').click();
   await page.locator('.credentials-pane input[type="password"]').fill("discard-on-navigation");
   await page.locator(".settings-nav").getByRole("button", { name: "General", exact: true }).click();
   await page.locator(".settings-nav").getByRole("button", { name: "Credentials", exact: true }).click();
   await expect(list).toBeVisible();
-  await page.locator('[data-credential-service="scimaster"]').click();
+  await page.locator('[data-credential-service="openalex"]').click();
   await expect(page.locator('.credentials-pane input[type="password"]')).toHaveValue("");
 });
 

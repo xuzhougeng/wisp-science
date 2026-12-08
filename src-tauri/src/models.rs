@@ -501,16 +501,6 @@ const CREDENTIALS: &[Credential] = &[
         env: "OPENALEX_API_KEY",
     },
     Credential {
-        id: "infinisynapse_api_key",
-        secret: "infinisynapse_api_key",
-        env: "INFINISYNAPSE_API_KEY",
-    },
-    Credential {
-        id: "scimaster_api_key",
-        secret: "scimaster_api_key",
-        env: "SCIMASTER_API_KEY",
-    },
-    Credential {
         id: "ncbi_api_key",
         secret: "ncbi_api_key",
         env: "NCBI_API_KEY",
@@ -4803,8 +4793,7 @@ mod tests {
     // production names, so prior values are captured and restored on exit.
     #[test]
     fn credential_registry_roundtrip() {
-        let _restore =
-            RestoreSecrets::capture(&["ncbi_email", "infinisynapse_api_key", "scimaster_api_key"]);
+        let _restore = RestoreSecrets::capture(&["ncbi_email"]);
 
         store_credential("ncbi_email", "me@lab.org").unwrap();
         assert!(credential_status()
@@ -4814,22 +4803,16 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "NCBI_EMAIL" && v == "me@lab.org"));
 
-        store_credential("infinisynapse_api_key", "sk-infini").unwrap();
-        assert!(service_env()
-            .iter()
-            .any(|(k, v)| k == "INFINISYNAPSE_API_KEY" && v == "sk-infini"));
-        store_credential("infinisynapse_api_key", "").unwrap();
-
-        store_credential("scimaster_api_key", "sk-sci").unwrap();
-        assert!(service_env()
-            .iter()
-            .any(|(k, v)| k == "SCIMASTER_API_KEY" && v == "sk-sci"));
-        store_credential("scimaster_api_key", "").unwrap();
-
         store_credential("ncbi_email", "  ").unwrap(); // blank clears
         assert!(!service_env().iter().any(|(k, _)| k == "NCBI_EMAIL"));
 
         assert!(store_credential("nonexistent", "x").is_err());
+        // The InfiniSynapse and SCIMaster entries were removed: both needed
+        // extra local software, so their ids are no longer credentials.
+        for removed in ["infinisynapse_api_key", "scimaster_api_key"] {
+            assert!(store_credential(removed, "sk-test").is_err(), "{removed}");
+            assert!(credential_status().iter().all(|(id, _)| id != removed));
+        }
     }
 
     #[tokio::test]
