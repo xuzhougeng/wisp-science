@@ -87,6 +87,14 @@ messages appended since the previous poll. Compaction, undo, rewind and timer
 turn replacement change the head-epoch log below the saved position, so that
 conversation is folded again from its full history.
 
+Every Run card used to read its Run record when it mounted. A transcript keeps
+one card per `monitor_run` call, and the cards of finished Runs draw nothing
+because the Run is shown under its submission row, so opening a conversation
+sent one `get_run_detail` per such call: 17 to 31 reads per switch in the
+Windows measurement, 0.7 to 6.3 s of summed wait. A card now reads only when it
+is shown and the Run list reports something its record lacks; see
+[Conversation Run cards](run-cards.md).
+
 While a turn or transfer runs, the Run list re-reads only submitted, running and
 cancelling Runs every second and merges them into the list it already shows. When
 a Run starts or stops being active, the whole list is read at once; otherwise the

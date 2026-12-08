@@ -19,6 +19,15 @@ standalone monitor behavior, including dismissal for completed cards. Historical
 full Run results can restore their cards even when absent from the recent Runs
 list; submission-only results still need their Run in that list.
 
+A card reads its full Run record (command, output tails, environment) only when
+it is shown and the Run list reports something the record it holds does not
+have: a new status, end time, exit code, progress, poll error, harvest or
+cleanup state, or different output. A card restored from a full Run result in
+the transcript already holds that record, so it is drawn from it and read again
+only if the list disagrees. A card that draws nothing (dismissed, or folded into
+its submission row) reads nothing. A failed read is still retried after five
+seconds.
+
 ## Move a Run to the background
 
 While a turn waits on a Run (`monitor_run`, or `run_in_context` with

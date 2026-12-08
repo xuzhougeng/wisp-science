@@ -111,6 +111,24 @@ test("a completed foreground monitor does not duplicate the folded Run", async (
   await expect(page.getByTestId("run-monitor-card")).toHaveCount(1);
 });
 
+test("finished Runs are not read until one of their cards is shown", async ({ page }) => {
+  const calls = (cmd: string) => page.evaluate(name =>
+    (window as any).__skillInvokeLog.filter((call: any) => call.cmd === name).length, cmd);
+  // The transcript holds a monitor card for a finished Run; it draws nothing,
+  // because the Run is shown under the row that submitted it.
+  await setup(page, { monitor: true });
+  await expect(page.getByTestId("run-monitor-card")).toHaveCount(0);
+  // Let the run list arrive and be polled again: a hidden card that still read
+  // its Run would have done so by now.
+  const polls = await calls("list_runs");
+  await expect.poll(() => calls("list_runs")).toBeGreaterThan(polls + 1);
+  expect(await calls("get_run_detail")).toBe(0);
+  // This row's tool result only names the Run, so showing its card reads it.
+  const step = await openRunStep(page, 0);
+  await expect(step).toContainText("Result from first");
+  expect(await calls("get_run_detail")).toBeGreaterThan(0);
+});
+
 test("historical full Run results remain available without the recent Runs list", async ({ page }) => {
   await setup(page, { fallback: true });
   const step = await openRunStep(page, 0);
