@@ -178,6 +178,17 @@ fn effort_display_label(loc: Locale, value: &str) -> String {
     key.map_or_else(|| value.to_string(), |k| t(loc, k).to_string())
 }
 
+/// Label for one effort option of a profile. Where `none` is DeepSeek's
+/// thinking-off switch (#1773) it says thinking is off, not the generic
+/// "None"; every other provider keeps the plain level names.
+fn effort_option_label(loc: Locale, value: &str, thinking_off: bool) -> String {
+    if thinking_off && value.trim() == THINKING_OFF_EFFORT {
+        t(loc, "composer.effort.thinking_off")
+    } else {
+        effort_display_label(loc, value)
+    }
+}
+
 fn supports_fast_service_tier(profile: &ModelProfile) -> bool {
     profile.is_chat_model()
         && matches!(
@@ -17665,11 +17676,12 @@ fn App() -> impl IntoView {
                                 }
                                 // Magpie lists only the connected model's levels and
                                 // stores the choice on this conversation.
-                                let (current, values, profile_id) = match magpie_model.get() {
+                                let (current, values, profile_id, thinking_off) = match magpie_model.get() {
                                     Some(magpie) => (
                                         magpie_effort.get().unwrap_or_default(),
                                         magpie.efforts,
                                         None,
+                                        false,
                                     ),
                                     None => {
                                         let profile = session_profile(
@@ -17678,14 +17690,24 @@ fn App() -> impl IntoView {
                                             active_session.get().as_deref(),
                                         )
                                         .cloned()?;
+                                        // DeepSeek may always turn thinking off, like the model form.
+                                        let thinking_off = offers_thinking_off(
+                                            &profile.provider,
+                                            &profile.api_url,
+                                            &profile.model,
+                                        );
                                         (
                                             profile.reasoning_effort.clone(),
                                             // The catalog's exact entry first; without one, the levels
                                             // the endpoint's own model list reported for this id.
-                                            composer_model_efforts
-                                                .get()
-                                                .unwrap_or_else(|| profile.endpoint_efforts.clone()),
+                                            selectable_efforts(
+                                                composer_model_efforts
+                                                    .get()
+                                                    .unwrap_or_else(|| profile.endpoint_efforts.clone()),
+                                                thinking_off,
+                                            ),
                                             Some(profile.id.clone()),
+                                            thinking_off,
                                         )
                                     }
                                 };
@@ -17712,7 +17734,7 @@ fn App() -> impl IntoView {
                                                 if pill_current.is_empty() {
                                                     t(locale.get(), "composer.effort.default")
                                                 } else {
-                                                    effort_display_label(locale.get(), &pill_current)
+                                                    effort_option_label(locale.get(), &pill_current, thinking_off)
                                                 }
                                             }}</span>
                                             <span class="composer-effort-chev">{compose_icon("chevron-down")}</span>
@@ -17746,7 +17768,7 @@ fn App() -> impl IntoView {
                                                     view! {
                                                         <button type="button" class="composer-effort-option" data-effort=lvl.clone()
                                                             on:click=move |_| apply_model_effort.call((option_id.clone(), pick.clone()))>
-                                                            <span class="composer-effort-option-label">{effort_display_label(locale.get(), &lvl)}</span>
+                                                            <span class="composer-effort-option-label">{effort_option_label(locale.get(), &lvl, thinking_off)}</span>
                                                             {selected.then(|| view! {
                                                                 <span class="composer-effort-check">{compose_icon("check")}</span>
                                                             })}

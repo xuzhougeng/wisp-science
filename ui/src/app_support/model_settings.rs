@@ -78,6 +78,31 @@ pub(crate) fn use_model_efforts(
     })
 }
 
+/// Effort value that turns DeepSeek's default thinking mode off.
+pub(crate) const THINKING_OFF_EFFORT: &str = "none";
+
+/// Whether a chat profile may pick thinking off even when neither the catalog
+/// nor the endpoint reported that level: DeepSeek on Chat Completions, which
+/// defaults to thinking and accepts `reasoning_effort: none` (#1773). The
+/// DeepSeek check is the shared `wisp_dto::is_deepseek_endpoint` rule the LLM
+/// client uses, so the two never disagree.
+pub(crate) fn offers_thinking_off(provider: &str, api_url: &str, model: &str) -> bool {
+    provider_value(provider) == "openai"
+        && !model.trim().is_empty()
+        && is_deepseek_endpoint(api_url, model)
+}
+
+/// Selectable efforts: the reported levels, with thinking off first when the
+/// profile offers it and the list does not already carry it. Never changes
+/// which level is selected; Default stays the default.
+pub(crate) fn selectable_efforts(reported: Vec<String>, thinking_off: bool) -> Vec<String> {
+    let mut values = reported;
+    if thinking_off && !values.iter().any(|value| value == THINKING_OFF_EFFORT) {
+        values.insert(0, THINKING_OFF_EFFORT.into());
+    }
+    values
+}
+
 pub(crate) const DEFAULT_FORM_MAX_TOKENS: u64 = 8192;
 pub(crate) const DEFAULT_FORM_CONTEXT_WINDOW: u64 = 128_000;
 
@@ -1382,7 +1407,10 @@ impl ModelSettingsState {
 
 #[cfg(test)]
 mod form_tests {
-    use super::{model_field_dom_id, model_form_problems, sync_endpoint_facts};
+    use super::{
+        model_field_dom_id, model_form_problems, offers_thinking_off, selectable_efforts,
+        sync_endpoint_facts,
+    };
     use crate::dto::{EndpointModelDto, ModelForm, ModelFormEntry};
 
     fn edit_form(api_url: &str, model: &str) -> ModelForm {
@@ -1468,5 +1496,58 @@ mod form_tests {
         sync_endpoint_facts(&mut form);
         assert!(form.endpoint_efforts.is_empty());
         assert_eq!(form.context_window, 1_000_000);
+    }
+
+    #[test]
+    fn deepseek_chat_profiles_offer_thinking_off_and_others_do_not() {
+        // DeepSeek's own host, and a deepseek-* id behind a gateway.
+        assert!(offers_thinking_off(
+            "openai",
+            "https://api.deepseek.com",
+            "deepseek-v4-flash"
+        ));
+        assert!(offers_thinking_off(
+            "openai",
+            "http://127.0.0.1:3425/v1",
+            "deepseek/deepseek-v4-pro"
+        ));
+        // Not DeepSeek, or not Chat Completions, or no model yet.
+        assert!(!offers_thinking_off(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-5.5"
+        ));
+        assert!(!offers_thinking_off(
+            "openai",
+            "http://127.0.0.1:3425/v1",
+            "deepseek/other-v1"
+        ));
+        assert!(!offers_thinking_off(
+            "openai_responses",
+            "https://api.deepseek.com",
+            "deepseek-v4-flash"
+        ));
+        assert!(!offers_thinking_off(
+            "anthropic",
+            "https://api.deepseek.com/anthropic",
+            "deepseek-v4-flash"
+        ));
+        assert!(!offers_thinking_off("openai", "https://api.deepseek.com", " "));
+    }
+
+    #[test]
+    fn thinking_off_joins_reported_levels_once_and_only_when_offered() {
+        assert_eq!(selectable_efforts(Vec::new(), true), ["none"]);
+        assert_eq!(
+            selectable_efforts(vec!["low".into(), "high".into(), "max".into()], true),
+            ["none", "low", "high", "max"]
+        );
+        // An endpoint that already reports `none` keeps its own order.
+        assert_eq!(
+            selectable_efforts(vec!["low".into(), "none".into()], true),
+            ["low", "none"]
+        );
+        assert!(selectable_efforts(Vec::new(), false).is_empty());
+        assert_eq!(selectable_efforts(vec!["high".into()], false), ["high"]);
     }
 }

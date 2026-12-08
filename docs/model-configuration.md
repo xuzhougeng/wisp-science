@@ -184,9 +184,24 @@ and marked unverified, but is not offered as a selectable level. Late lookups
 for a previous model or endpoint cannot replace the current choices.
 Choosing a level saves the profile default, shared by conversations using that
 profile unless they have an explicit override. Choosing **Default** clears the
-value so the provider decides. Models without declared effort values offer only Default;
+value so the provider decides. Models without declared effort values offer only Default
+(DeepSeek profiles also offer Thinking off, below);
 ACP agents hide the pill because the agent owns its configuration. Fast remains
 a separate lightning toggle between the pill and the send button.
+
+**DeepSeek thinking off.** DeepSeek's API (V4 Flash and Pro) thinks by default.
+For an OpenAI Chat Completions profile that Wisp recognizes as DeepSeek — Base
+URL on `deepseek.com`, or a model ID whose last `/` segment starts with
+`deepseek-` (so `deepseek/deepseek-v4.1-flash` on a gateway counts) — the model
+form and the effort pill always offer **Thinking off**, even when neither the
+catalog nor the endpoint's model list reports that level. It is saved as
+`reasoning_effort: none` on the profile, like any other level, and it is the
+same DeepSeek check the client uses when it builds the request. Thinking off is
+faster and cheaper but noticeably less accurate on multi-step work: in a
+2026-12-07 check, `deepseek-flash` got 4 of 9 turns right with thinking off
+against 24 of 24 with thinking on. It is never the default — new DeepSeek
+profiles start on **Default**, which leaves thinking on. Other providers list
+`none` (shown as **None**) only when the catalog or endpoint reports it.
 
 The model and effort menus share typography, spacing and selection marks. Their
 width and scrollable height fit the available window space, including at larger
@@ -611,6 +626,13 @@ events stay linear. When a provider alternates between reasoning and visible
 text within one message, the desktop chat joins the text fragments into one
 Markdown reply and groups the reasoning above it. Reopening the conversation
 applies the same grouping to saved events.
+
+DeepSeek models in thinking mode get their earlier `reasoning_content` back on
+every request, which the official API requires once tools are involved; a
+profile whose reasoning effort is `none` and every other endpoint are sent
+history without it. See
+[Reasoning replay and the prompt cache](reasoning-replay-and-prompt-cache.md)
+for the rules and the measurements behind them.
 
 If a provider ends a turn after returning only reasoning tokens—without visible
 text or a tool call—Wisp reports a resumable error instead of showing the turn

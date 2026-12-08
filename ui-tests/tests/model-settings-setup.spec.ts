@@ -197,7 +197,7 @@ test("Fetch models suggests ids and prefills the gateway's facts for an uncatalo
   await expect(page.getByLabel("Context window (tokens)", { exact: true })).toHaveValue("1000000");
   await expect(page.getByLabel("Max output tokens", { exact: true })).toHaveValue("384000");
   const effort = page.getByRole("combobox", { name: "Reasoning effort", exact: true });
-  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)", "None", "Low", "High", "Max"]);
+  await expect(effort.locator("option:not([disabled])")).toHaveText(["Default (provider)", "Thinking off", "Low", "High", "Max"]);
   await expect(page.locator("#model-reasoning-hint")).toContainText("this endpoint's model list");
   await effort.selectOption("max");
   await page.locator(".settings-footer").getByRole("button", { name: "Save", exact: true }).click();
