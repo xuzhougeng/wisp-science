@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { tauriMock } from "./mock-tauri";
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 async function enterApp(page: Page, locale = "en") {
   await page.addInitScript(tauriMock);
@@ -75,7 +76,7 @@ test("reopening the panel restores only the tools the user opened", async ({ pag
 
 test("direct tool links bypass the launcher without losing the way back", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await openWorkspaceFiles(page);
   const panel = page.locator(".rightpane");
   await expect(panel).toBeVisible();
   await expect(panel.getByTestId("right-pane-launcher")).toHaveCount(0);

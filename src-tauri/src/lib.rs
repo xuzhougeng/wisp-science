@@ -8569,6 +8569,7 @@ pub fn run() {
             append_review_note,
             artifact_commands::list_artifacts,
             artifact_commands::search_artifacts,
+            artifact_commands::list_uploads,
             session_commands::search_sessions,
             session_commands::list_needs_you_sessions,
             session_commands::list_awaiting_sessions,

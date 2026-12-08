@@ -43,6 +43,7 @@ mod swarm;
 mod text;
 mod toolchain_setup;
 mod trajectory;
+mod uploads;
 mod window_titlebar;
 mod workflow_conversion;
 
@@ -1938,6 +1939,13 @@ fn App() -> impl IntoView {
         chat_search_project_id.track();
         show_projects.get();
         project_chat_search_open.set(false);
+    });
+    // The sidebar's Uploads browser belongs to one project, like chat search.
+    let uploads_open = create_rw_signal(false);
+    create_effect(move |_| {
+        chat_search_project_id.track();
+        show_projects.get();
+        uploads_open.set(false);
     });
     let action_palette_open = create_rw_signal(false);
     let privacy_mode_active = create_rw_signal(false);
@@ -11242,6 +11250,13 @@ fn App() -> impl IntoView {
             project_chat_search_open.set(false);
             return;
         }
+        // An upload opened from the browser previews above it; that preview
+        // takes Escape first (handled below) and the browser stays open.
+        if uploads_open.get() && modal_artifact.get().is_none() {
+            ev.prevent_default();
+            uploads_open.set(false);
+            return;
+        }
         if show_shelved_sessions.get() {
             ev.prevent_default();
             show_shelved_sessions.set(false);
@@ -13168,6 +13183,11 @@ fn App() -> impl IntoView {
             on_new_session=palette_new_session
             on_project_settings=palette_project_settings
             on_manage_skills=palette_manage_skills on_attach=palette_attach />
+        {move || uploads_open.get().then(|| project_info.get()).flatten().map(|project| view! {
+            <uploads::UploadsModal locale=locale project_name=project.name
+                on_close=Callback::new(move |_| uploads_open.set(false))
+                on_open=Callback::new(move |target: ModalArtifact| modal_artifact.set(Some(target))) />
+        })}
         {move || project_chat_search_open.get().then(|| project_info.get()).flatten().map(|project| view! {
             <project_chat_search::ProjectChatSearch project_id=project.id project_name=project.name locale=locale
                 on_close=Callback::new(move |_| project_chat_search_open.set(false)) on_open=open_chat_search_hit />
@@ -13467,7 +13487,8 @@ fn App() -> impl IntoView {
             })
             open_shelved=Callback::new(move |_| show_shelved_sessions.set(true))
             new_folder=Callback::new(new_folder)
-            open_files=Callback::new(move |ev| { show_publication_workspace.set(false); show_research_graph.set(false); open_files(ev); })
+            open_uploads=Callback::new(move |_| uploads_open.set(true))
+            uploads_open=uploads_open.into()
             research_journey_open=show_research_graph.read_only()
             open_research_graph=Callback::new(move |_| {
                 show_publication_workspace.set(false);

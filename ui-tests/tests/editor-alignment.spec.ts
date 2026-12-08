@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { tauriMock } from "./mock-tauri";
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 for (const variant of [
   { name: "default", ui: 14, code: 12, font: "" },
@@ -14,7 +15,7 @@ for (const variant of [
     }, variant);
     await page.goto("/");
     await page.locator(".proj-card-main").first().click();
-    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await openWorkspaceFiles(page);
     await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
     await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
     const editor = page.getByRole("textbox", { name: "Source editor" });
@@ -80,7 +81,7 @@ test("long source lines pan horizontally in a single scroller", async ({ page })
   await page.addInitScript(tauriMock);
   await page.goto("/");
   await page.locator(".proj-card-main").first().click();
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
   const editor = page.getByRole("textbox", { name: "Source editor" });

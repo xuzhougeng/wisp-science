@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { tauriMock } from "./mock-tauri";
+import { openWorkspaceFiles } from "./sidebar-nav";
 const officeFixtures = {
   xlsxBase64: readFileSync(resolve(__dirname, "../fixtures/office-preview.xlsx")).toString("base64"),
   pptxBase64: readFileSync(resolve(__dirname, "../fixtures/office-preview.pptx")).toString("base64"),
@@ -15,7 +16,7 @@ test("PPTX preview width stays pinned in a narrow modal", async ({ page }) => {
   await page.addInitScript(tauriMock, officeFixtures);
   await page.goto("/");
   await page.locator(".proj-card-main").first().click();
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('.fb-row[data-workspace-path="office-preview.pptx"]').click();
   await expect(page.locator(".artifact-modal .rp-pptx")).toBeVisible();
 

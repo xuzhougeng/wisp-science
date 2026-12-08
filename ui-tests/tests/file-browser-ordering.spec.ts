@@ -2,6 +2,7 @@
 // reply can arrive after a newer one. The Files panel must keep the newest.
 import { test, expect, type Page } from "@playwright/test";
 import { tauriMock } from "./mock-tauri";
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(tauriMock);
@@ -11,7 +12,7 @@ async function openFiles(page: Page) {
   await page.goto("/");
   await page.locator(".proj-card-main").first().click();
   await expect(page.locator(".sidebar").getByRole("button", { name: "New session" })).toBeVisible();
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await openWorkspaceFiles(page);
   await expect(page.locator('.fb-row[data-workspace-path="report.csv"]')).toBeVisible();
 }
 

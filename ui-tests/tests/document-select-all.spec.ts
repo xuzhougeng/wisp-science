@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { tauriMock } from './mock-tauri';
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 // Ctrl/Cmd+A while reading a document selects that document's text, not the
 // sidebar, tab strip, path chip and toolbars around it.
@@ -26,7 +27,7 @@ async function setup(page: Page) {
     };
   }, files);
   await page.locator('.proj-card-main').first().click();
-  await page.getByRole('button', { name: 'Files', exact: true }).click();
+  await openWorkspaceFiles(page);
 }
 
 async function openCenter(page: Page, path: string) {
