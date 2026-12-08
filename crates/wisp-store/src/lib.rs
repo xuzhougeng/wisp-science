@@ -226,6 +226,9 @@ const SCHEDULE_HOST_MIGRATION: &str = "0069_schedule_host";
 const PROJECT_DATABASE_RECOVERIES_MIGRATION: &str = "0070_project_database_recoveries";
 const PROJECT_DATABASE_RECOVERIES_MIGRATION_SQL: &str =
     include_str!("../migrations/0070_project_database_recoveries.sql");
+const MESSAGE_SEARCH_TEXT_MIGRATION: &str = "0071_message_search_text";
+const MESSAGE_SEARCH_TEXT_MIGRATION_SQL: &str =
+    include_str!("../migrations/0071_message_search_text.sql");
 
 #[derive(Clone)]
 pub struct Store {
@@ -854,6 +857,25 @@ impl Store {
                 .execute(pool)
                 .await?;
             Self::record_migration(pool, PROJECT_DATABASE_RECOVERIES_MIGRATION).await?;
+        }
+        // Decoded message text for project chat search, kept current by
+        // triggers on `messages`. The script also backfills existing history
+        // (about a second for ~50k messages); a rerun after a failure only
+        // recomputes the same rows.
+        // A partial legacy database without the two tables it hangs on is
+        // skipped, not recorded; search then decodes `messages` directly.
+        if !Self::migration_applied(pool, MESSAGE_SEARCH_TEXT_MIGRATION).await? {
+            let tables: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('frames','messages')",
+            )
+            .fetch_one(pool)
+            .await?;
+            if tables == 2 {
+                sqlx::raw_sql(MESSAGE_SEARCH_TEXT_MIGRATION_SQL)
+                    .execute(pool)
+                    .await?;
+                Self::record_migration(pool, MESSAGE_SEARCH_TEXT_MIGRATION).await?;
+            }
         }
         if !Self::migration_applied(pool, ARTIFACT_SOURCE_DISCARDED_MIGRATION).await? {
             Self::add_columns_if_missing(

@@ -87,21 +87,38 @@ impl Store {
             return Box::pin(store.search_project_chats(project_id, query, cursor, limit)).await;
         }
         let limit = limit.clamp(1, 100);
-        // Decode JSON content before matching, so escaped newlines/quotes work
-        // and attachment URLs/base64/JSON keys are never searched. Match only
-        // the live transcript: compaction checkpoints and copied tails must not
+        // Match the decoded text that triggers keep in `message_search_text`
+        // (see its migration), never raw JSON: escaped newlines/quotes work,
+        // attachment URLs/base64/JSON keys are never searched, and a query
+        // does not parse every message of the project. Match only the live
+        // transcript: compaction checkpoints and copied tails must not
         // manufacture duplicate results. Shelving is not a history deletion.
+        //
+        // A reader that never migrates (the native project browser, or a
+        // project database the desktop has not opened since the upgrade) may
+        // still see a database without that table. It decodes the same text
+        // from `messages` on the fly: slower, same rows.
+        let indexed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type='table' AND name='message_search_text')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let source = if indexed {
+            "m.body FROM message_search_text m"
+        } else {
+            "CASE WHEN NOT json_valid(m.content) THEN '' \
+                WHEN json_type(m.content)='text' THEN json_extract(m.content, '$') \
+                WHEN json_type(m.content)='array' THEN COALESCE((\
+                    SELECT group_concat(json_extract(part.value, '$.text'), char(10)) \
+                    FROM json_each(m.content) part \
+                    WHERE json_extract(part.value, '$.type')='text'\
+                ), '') ELSE '' END AS body FROM messages m"
+        };
         let rows = sqlx::query(&format!(
             "WITH texts AS (\
-                SELECT m.frame_id, m.seq, m.role, m.ts, \
-                    CASE json_type(m.content) \
-                        WHEN 'text' THEN json_extract(m.content, '$') \
-                        WHEN 'array' THEN COALESCE((\
-                            SELECT group_concat(json_extract(part.value, '$.text'), char(10)) \
-                            FROM json_each(m.content) part \
-                            WHERE json_extract(part.value, '$.type')='text'\
-                        ), '') ELSE '' END AS body \
-                FROM messages m JOIN frames f ON f.id=m.frame_id \
+                SELECT m.frame_id, m.seq, m.role, m.ts, {source} \
+                JOIN frames f ON f.id=m.frame_id \
                 WHERE f.project_id=?1 AND f.parent_frame_id=f.id \
                     AND f.exploration_id IS NULL \
                     AND m.role IN ('user','assistant','tool') AND {LIVE_LOG_ROWS} \

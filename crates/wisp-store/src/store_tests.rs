@@ -6256,6 +6256,7 @@ async fn store_open_records_migrations_and_seeds_local_context() {
             SESSION_SUBAGENT_MODEL_MIGRATION.to_string(),
             SCHEDULE_HOST_MIGRATION.to_string(),
             PROJECT_DATABASE_RECOVERIES_MIGRATION.to_string(),
+            MESSAGE_SEARCH_TEXT_MIGRATION.to_string(),
             AGENT_WORKFLOW_EXECUTION_ROUNDS_MIGRATION.to_string(),
         ]
     );
@@ -11904,5 +11905,121 @@ async fn a_transcript_page_budget_never_drops_the_newest_turn_or_changes_unbound
     assert_eq!(all.messages.len(), 9);
     assert_eq!(all.next_before_seq, None);
     assert_eq!(all.ui_events.len(), 16);
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
+async fn chat_search_text_follows_every_rewrite_of_its_message() {
+    let tmp = std::env::temp_dir().join(format!(
+        "wisp_store_search_text_{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let store = Store::open(&tmp).await.unwrap();
+    store.create_project("p", "proj", "").await.unwrap();
+    store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+    let mut bare_tool_call = Message::assistant("");
+    bare_tool_call.tool_calls = vec![wisp_llm::ToolCall {
+        id: "c1".into(),
+        kind: "function".into(),
+        function: wisp_llm::FunctionCall {
+            name: "read".into(),
+            arguments: r#"{"path":"needle.txt"}"#.into(),
+        },
+    }];
+    for (seq, message) in [
+        (1, Message::user("needle question")),
+        (2, Message::assistant("needle answer")),
+        (3, bare_tool_call),
+        (4, Message::system("needle system prompt")),
+    ] {
+        store.append_message("f", seq, &message).await.unwrap();
+    }
+    let hits = |query: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .search_project_chats("p", query, None, 50)
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|hit| hit.message_seq)
+                .collect::<Vec<_>>()
+        }
+    };
+    let rows = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM message_search_text")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap()
+    };
+    // A row whose content is not JSON still saves; it just has no text.
+    sqlx::query(
+        "INSERT INTO messages(id,frame_id,seq,role,content,ts) \
+         VALUES('damaged','f',5,'assistant','needle not-json',1)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    // Only messages with searchable text have a row: no bare tool call, no
+    // system prompt, no damaged content.
+    assert_eq!(rows().await, 2);
+    assert_eq!(hits("needle").await, [2, 1]);
+
+    // An in-place content rewrite is searchable under its new text only.
+    sqlx::query("UPDATE messages SET content=? WHERE frame_id='f' AND seq=1")
+        .bind(serde_json::to_string(&wisp_llm::Content::text("替换后的问题")).unwrap())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(hits("needle").await, [2]);
+    assert_eq!(hits("替换").await, [1]);
+
+    // Renumbering moves the row with its message.
+    sqlx::query("UPDATE messages SET seq=seq+10 WHERE frame_id='f'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(hits("needle").await, [12]);
+    assert_eq!(rows().await, 2);
+
+    // History written before the table existed is backfilled by the migration.
+    sqlx::query("DELETE FROM message_search_text")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(hits("needle").await.is_empty());
+    sqlx::query("DELETE FROM wisp_schema_migrations WHERE version=?")
+        .bind(MESSAGE_SEARCH_TEXT_MIGRATION)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    Store::migrate(&store.pool).await.unwrap();
+    assert_eq!(hits("needle").await, [12]);
+    assert_eq!(hits("替换").await, [11]);
+
+    // A reader of a database that was never migrated (the read-only native
+    // project browser) finds the same messages without the table.
+    sqlx::query("ALTER TABLE message_search_text RENAME TO message_search_text_hidden")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(hits("needle").await, [12]);
+    assert_eq!(hits("替换").await, [11]);
+    sqlx::query("ALTER TABLE message_search_text_hidden RENAME TO message_search_text")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    // A rewind removes the text; deleting the session removes the rest.
+    sqlx::query("DELETE FROM messages WHERE frame_id='f' AND seq=12")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(hits("needle").await.is_empty());
+    assert_eq!(rows().await, 1);
+    store.delete_session("f", "p").await.unwrap();
+    assert_eq!(rows().await, 0);
+    store.pool.close().await;
     let _ = std::fs::remove_file(&tmp);
 }

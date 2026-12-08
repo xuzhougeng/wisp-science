@@ -77,10 +77,11 @@ inspect/stop/dismiss, research graph and journey, memory write target, project
 import) use it as well. Commands that read the project's files, skills or memory
 still load the project.
 
-## First page (2026-12)
+## First page and chat search (2026-12)
 
-A measurement on five real project databases found that a conversation of long
-autonomous turns took about 0.9 s to open.
+A measurement on five real project databases found two repeatable waits: a
+conversation of long autonomous turns took about 0.9 s to open, and one project
+chat search took about 1 s on the largest project.
 
 Opening asked for the latest 20 turns and nothing else bounded the page. In the
 measured conversation those turns were 3,134 messages and 18,728 visual events,
@@ -95,6 +96,12 @@ reaches went from 58 ms to 36 ms and from 41 ms to 20 ms, with half the event
 bytes; conversations inside the budget return the same page as before. The
 24,974-event conversation from the original report was not available for a
 remeasurement.
+
+Chat search decoded every message's JSON on every query. It now reads
+`message_search_text` (see [Find in a conversation](conversation-find.md)). On
+the same copy, the query went from 393 ms to 38 ms for a keyword with hits and
+from 340 ms to 39 ms for one without, and from 341 ms to 41 ms for a Chinese
+keyword; all three returned identical rows before and after.
 
 ## Diagnostics and regression checks
 
