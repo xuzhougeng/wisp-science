@@ -244,7 +244,7 @@ test("GitHub errors remain visible and failed directory refresh retains offline 
   await expect(page.locator(".skill-store-card")).toHaveCount(1);
 });
 
-test("Skills filtering, detail, and file loading animate and respect reduced motion", async ({ page }) => {
+test("Skills rows, detail, and file previews appear at once; only loading indicators move", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await open(page, "motion");
   await page.keyboard.press("Escape");
@@ -253,10 +253,10 @@ test("Skills filtering, detail, and file loading animate and respect reduced mot
   await expect(pane.locator(".skill-catalog-row")).toHaveCount(1);
   await pane.locator(".skill-tags-filter").getByRole("button", { name: "All", exact: true }).click();
   const row = pane.locator('[data-skill-name="paper-narrative"]');
-  await expect(row).toHaveCSS("animation-name", "skills-content-enter");
+  await expect(row).toHaveCSS("animation-name", "none");
   await row.locator(".skill-row-open").click();
   const detail = page.getByTestId("skill-detail");
-  await expect(detail).toHaveCSS("animation-name", "skills-detail-enter");
+  await expect(detail).toHaveCSS("animation-name", "none");
   await expect(detail.getByRole("status")).toContainText("Loading");
   await expect(detail.locator(".skills-loading-icon svg")).toHaveCSS("animation-name", "skill-store-loading-spin");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -267,7 +267,7 @@ test("Skills filtering, detail, and file loading animate and respect reduced mot
   await expect(page.getByTestId("skill-file-preview")).toHaveCSS("animation-name", "none");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await detail.getByRole("button", { name: "Source", exact: true }).click();
-  await expect(page.getByTestId("skill-file-source")).toHaveCSS("animation-name", "skills-content-enter");
+  await expect(page.getByTestId("skill-file-source")).toHaveCSS("animation-name", "none");
   await page.keyboard.press("Escape");
   await expect(pane).toBeVisible();
   await page.emulateMedia({ reducedMotion: "reduce" });

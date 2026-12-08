@@ -116,10 +116,10 @@ Discovery uses this precedence when two packages declare the same public name:
 The Skills toolbar groups search and installation entry points together. The
 visible/enabled count and bulk enable, disable, and reload actions sit beneath
 it, followed by compact tag filters. Controls wrap to fit narrower windows.
-Newly visible rows fade in when filtering; opening a Skill and switching file
-previews use brief transitions. Reloading shows a rotating indicator and disables
-repeat reloads until the request finishes; file loading also shows an indicator.
-These animations respect the system's reduced-motion setting.
+Filtered rows, an opened Skill, and file previews appear at once. Reloading shows
+a rotating indicator and disables repeat reloads until the request finishes; file
+loading also shows an indicator. These indicators respect the system's
+reduced-motion setting.
 
 **Settings → Skills → Reload skills** rescans all of these locations without
 restarting Wisp. Newly discovered Skills are enabled by default. Existing

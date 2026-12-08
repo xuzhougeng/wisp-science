@@ -5,7 +5,7 @@
 .drag-overlay { position: fixed; inset: 0; z-index: 40; cursor: col-resize; }
 .drag-overlay-row { cursor: row-resize; }
 
-.rightpane { flex: 0 0 auto; display: flex; flex-direction: column; background: var(--bg-sunken); border-left: 0; min-width: 0; animation: motion-drawer-in var(--motion-duration-medium) var(--motion-ease-decelerate) both; }
+.rightpane { flex: 0 0 auto; display: flex; flex-direction: column; background: var(--bg-sunken); border-left: 0; min-width: 0; }
 .rp-launcher-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto; min-height: var(--toolbar-h); padding: 0 9px 0 14px; border-bottom: 1px solid var(--border); background: var(--bg-sunken); }
 .rp-launcher-start { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: calc(13px * var(--ui-font-scale, 1)); }
 .rp-launcher-start svg { width: 17px; height: 17px; color: var(--text-muted); }
@@ -465,11 +465,8 @@ button.run-status:hover { filter:brightness(0.96); }
 .rp-tiles.grid .rp-tile-tools { position: absolute; top: 4px; right: 4px; padding: 0; }
 
 /* The preview is its own panel under the artifact list: a raised surface with
-   rounded top corners that rises from below when an artifact opens. */
+   rounded top corners. */
 .rp-view { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px 12px 16px; display: flex; flex-direction: column; gap: 10px; background: var(--bg-elev); border-top: 1px solid var(--border-strong); border-radius: 12px 12px 0 0; box-shadow: 0 -8px 20px -16px color-mix(in srgb, var(--text) 40%, transparent); }
-.rp-view.entering { animation: rp-sheet-up .24s var(--motion-ease-decelerate, cubic-bezier(.2, .8, .2, 1)) both; }
-@keyframes rp-sheet-up { from { transform: translateY(28px); opacity: 0; } to { transform: none; opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .rp-view.entering { animation: none; } }
 /* With a preview open the list folds to one bar; expanded, it keeps its capped height. */
 .rp-artifacts-body.list-collapsed .rp-tiles { display: none; }
 .rp-art-list-toggle {
@@ -1002,6 +999,9 @@ button.run-status:hover { filter:brightness(0.96); }
     bottom: 0;
     width: min(440px, calc(100vw - 24px)) !important;
     box-shadow: -18px 0 42px rgba(20, 20, 19, 0.2);
+    /* Only here is the pane a drawer over the conversation; docked beside it
+       at wider widths it is part of the layout and appears with it. */
+    animation: motion-drawer-in var(--motion-duration-medium) var(--motion-ease-decelerate) both;
   }
 }
 @media (max-width: 640px) {

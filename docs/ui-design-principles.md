@@ -63,6 +63,14 @@
 - The missing-model notice is a boxed banner on the home screen and a one-line status row above the composer: a tinted box on every conversation outweighed the composer it annotates.
 - A file preview with no recorded provenance shows one line instead of an empty Code / Log / Inputs / Environment tab strip. A preview that fails to load centres its message in the figure area, and a path that resolves outside the project says so in the user's language rather than quoting the backend error.
 
+## Motion
+
+- Arrival is instant. A page, pane, or tab the user navigated to — the home screen, a project's workspace, the conversation or a file tab, Settings, Library, the docked right pane, the terminal dock, an opened artifact preview, a list's rows — is complete on its first frame. An entrance fade holds the content the user asked for at partial opacity and reads as slow loading, and nested entrances (shell, then conversation, then pane) stack.
+- Motion belongs to surfaces that float above the page and go away again: menus, popovers, dialogs, and the right pane when a narrow window turns it into a drawer. They use the shared `motion-*` keyframes and tokens in `base.css`.
+- Motion also reports live work (spinners, pulses, progress) and an object the user just created (a new workflow node). It never estimates progress.
+- A loading notice may wait before it appears so a fast load does not flicker; the content itself is never delayed.
+- Every animation is switched off under `prefers-reduced-motion: reduce`.
+
 ## Menus
 
 - A trailing chevron on a menu row means the row opens a submenu. Rows that run an action or open a dialog carry none.

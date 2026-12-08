@@ -202,17 +202,9 @@
 .center.split > .composer { grid-area: composer; padding-inline: 14px; }
 .center.split .thread { padding: 20px 14px 28px; gap: 16px; }
 
-@keyframes center-tab-content-in {
-  from { opacity: 0; transform: translate3d(0, var(--motion-distance-sm), 0); }
-  to { opacity: 1; transform: none; }
-}
-.center-file-preview,
-.chat-stage:not(.center-hidden) { animation: center-tab-content-in var(--motion-duration-medium) var(--motion-ease-emphasized); }
 @media (prefers-reduced-motion: reduce) {
   .center-tab,
   .center-tab-close { transition: none; }
-  .center-file-preview,
-  .chat-stage:not(.center-hidden),
   .compose-menu,
   .mention-menu,
   .send-mode-menu,
