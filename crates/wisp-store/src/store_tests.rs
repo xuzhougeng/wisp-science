@@ -4517,7 +4517,17 @@ async fn session_ui_events_created_at_backfill_is_idempotent() {
             .unwrap()
     );
     // Simulate a pre-upgrade deployment: the table exists without the column
-    // and already holds rows.
+    // and already holds rows. The reply-time index carries the column and is
+    // newer than it, so that deployment has neither.
+    sqlx::query("DROP INDEX ix_session_ui_events_text")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM wisp_schema_migrations WHERE version=?")
+        .bind(SESSION_EVENT_KIND_INDEXES_MIGRATION)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     sqlx::query("ALTER TABLE session_ui_events DROP COLUMN created_at")
         .execute(&store.pool)
         .await
@@ -6257,6 +6267,7 @@ async fn store_open_records_migrations_and_seeds_local_context() {
             SCHEDULE_HOST_MIGRATION.to_string(),
             PROJECT_DATABASE_RECOVERIES_MIGRATION.to_string(),
             MESSAGE_SEARCH_TEXT_MIGRATION.to_string(),
+            SESSION_EVENT_KIND_INDEXES_MIGRATION.to_string(),
             AGENT_WORKFLOW_EXECUTION_ROUNDS_MIGRATION.to_string(),
         ]
     );
@@ -11930,6 +11941,113 @@ async fn a_transcript_page_reports_where_its_read_spent_time() {
         parts <= wall_ms,
         "{timings:?} adds up to more than {wall_ms} ms"
     );
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
+async fn conversation_load_reads_the_event_log_through_its_kind_indexes() {
+    let (tmp, store) = budgeted_transcript_fixture().await;
+    let plan = |sql: &'static str, binds: usize| {
+        let pool = store.pool.clone();
+        async move {
+            let explain = format!("EXPLAIN QUERY PLAN {sql}");
+            let mut query = sqlx::query(&explain);
+            for _ in 0..binds {
+                query = query.bind("f");
+            }
+            query
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        }
+    };
+    use super::sessions::{
+        LATEST_PRESENTATION_SQL, TURN_BOUNDARIES_SQL, TURN_REPLIES_SQL, TURN_USERS_SQL,
+        UNDONE_EPOCHS_SQL,
+    };
+    // A plan that names the primary key instead walks every event of the
+    // conversation; that is the regression this guards.
+    for (sql, binds, index) in [
+        (TURN_USERS_SQL, 1, "INDEX ix_session_ui_events_user"),
+        // These two are answered from the index alone. The bundled SQLite
+        // does not label that "COVERING" for an index on expressions (newer
+        // versions do), so only the index choice is checked here.
+        (TURN_REPLIES_SQL, 1, "INDEX ix_session_ui_events_text"),
+        (
+            TURN_BOUNDARIES_SQL,
+            1,
+            "INDEX ix_session_ui_events_boundary",
+        ),
+        (
+            LATEST_PRESENTATION_SQL,
+            2,
+            "INDEX ix_session_ui_events_presentation",
+        ),
+        (UNDONE_EPOCHS_SQL, 1, "INDEX ix_session_ui_events_undone"),
+    ] {
+        let detail = plan(sql, binds).await;
+        assert!(detail.contains(index), "{sql}\nplanned as: {detail}");
+        assert!(!detail.contains("TEMP B-TREE"), "{sql}\nsorts: {detail}");
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
+async fn turn_events_merge_users_replies_and_boundaries_in_event_order() {
+    let (tmp, store) = budgeted_transcript_fixture().await;
+    store
+        .append_session_ui_event(
+            "f",
+            17,
+            r#"{"kind":"ToolPresentation","frame_id":"f","presentation_id":"p1","presentation_kind":"mcp_app","payload":{}}"#,
+        )
+        .await
+        .unwrap();
+    store
+        .append_session_ui_event(
+            "f",
+            18,
+            r#"{"kind":"CompactionUndone","frame_id":"f","epoch":3}"#,
+        )
+        .await
+        .unwrap();
+    use super::sessions::TurnEvent;
+    let shape = |events: Vec<(i64, TurnEvent)>| {
+        events
+            .into_iter()
+            .map(|(seq, event)| match event {
+                TurnEvent::User { text, .. } => format!("{seq}:U:{}", text.unwrap_or_default()),
+                TurnEvent::Text { created_at } => format!("{seq}:T:{}", created_at.is_some()),
+                TurnEvent::Boundary { message_seq } => format!("{seq}:B:{}", message_seq.unwrap()),
+            })
+            .collect::<Vec<_>>()
+    };
+    // Turn 0 of the fixture: user message 1 at events 1-2, reply 2 at 3-4.
+    assert_eq!(
+        shape(store.turn_events("f", true).await.unwrap())[..4],
+        ["1:U:question 0", "2:B:1", "3:T:true", "4:B:2"]
+    );
+    assert_eq!(
+        shape(store.turn_events("f", false).await.unwrap())[..3],
+        ["1:U:question 0", "2:B:1", "4:B:2"]
+    );
+    assert_eq!(store.turn_events("f", true).await.unwrap().len(), 16);
+    // The other two kinds are found by their own reads and never mixed in.
+    assert!(store
+        .load_latest_session_presentation("f", "mcp_app")
+        .await
+        .unwrap()
+        .is_some_and(|event| event.contains("\"p1\"")));
+    assert!(store
+        .load_latest_session_presentation("f", "other")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(store.undone_context_epochs("f").await.unwrap(), [3]);
     let _ = std::fs::remove_file(&tmp);
 }
 

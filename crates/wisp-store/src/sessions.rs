@@ -207,6 +207,43 @@ impl TranscriptPageBudget {
     };
 }
 
+/// The event-log reads a conversation load makes by kind. Each names its kind
+/// as a literal, written exactly as in `0072_session_event_kind_indexes.sql`:
+/// that is what lets SQLite use the partial index instead of walking every
+/// event of the conversation.
+pub(crate) const TURN_USERS_SQL: &str =
+    "SELECT seq,created_at,json_extract(event_json,'$.text') AS text \
+     FROM session_ui_events WHERE frame_id=? \
+     AND json_extract(event_json,'$.kind')='User' ORDER BY seq";
+pub(crate) const TURN_REPLIES_SQL: &str =
+    "SELECT seq,created_at FROM session_ui_events WHERE frame_id=? \
+     AND json_extract(event_json,'$.kind')='Text' ORDER BY seq";
+pub(crate) const TURN_BOUNDARIES_SQL: &str =
+    "SELECT seq,CAST(json_extract(event_json,'$.seq') AS INTEGER) \
+     FROM session_ui_events WHERE frame_id=? \
+     AND json_extract(event_json,'$.kind')='MessageBoundary' ORDER BY seq";
+pub(crate) const LATEST_PRESENTATION_SQL: &str =
+    "SELECT event_json FROM session_ui_events WHERE frame_id=? \
+     AND json_extract(event_json,'$.kind')='ToolPresentation' \
+     AND json_extract(event_json,'$.presentation_kind')=? ORDER BY seq DESC LIMIT 1";
+pub(crate) const UNDONE_EPOCHS_SQL: &str =
+    "SELECT json_extract(event_json,'$.epoch') FROM session_ui_events \
+     WHERE frame_id=? AND json_extract(event_json,'$.kind')='CompactionUndone' \
+     ORDER BY seq";
+
+/// One of the visual events that shape a conversation's turns.
+pub(crate) enum TurnEvent {
+    /// A user message; `text` is absent on a malformed row.
+    User {
+        created_at: Option<i64>,
+        text: Option<String>,
+    },
+    /// Reply text was shown at `created_at`.
+    Text { created_at: Option<i64> },
+    /// The saved message `message_seq` ended here.
+    Boundary { message_seq: Option<i64> },
+}
+
 /// One pass over a frame's turn-shaping visual events: the outline and where
 /// each saved message boundary sits in the event log.
 struct SessionEventIndex {
@@ -2421,6 +2458,58 @@ impl Store {
             .collect())
     }
 
+    /// A conversation's user turns and message boundaries, and with `replies`
+    /// the times its reply text was shown, in event order.
+    ///
+    /// Three reads, one per kind, so each can use its partial index (see
+    /// `0072_session_event_kind_indexes.sql`): a single `kind IN (...)` read
+    /// has to walk every event of the conversation. The boundary and reply
+    /// reads are answered from their indexes alone. Each predicate must keep
+    /// the kind as a literal, written exactly as in the index.
+    pub(crate) async fn turn_events(
+        &self,
+        frame_id: &str,
+        replies: bool,
+    ) -> Result<Vec<(i64, TurnEvent)>> {
+        let mut events = Vec::new();
+        let users = sqlx::query(TURN_USERS_SQL)
+            .bind(frame_id)
+            .fetch_all(&self.pool)
+            .await?;
+        for row in users {
+            events.push((
+                row.try_get("seq")?,
+                TurnEvent::User {
+                    created_at: row.try_get("created_at")?,
+                    text: row.try_get("text")?,
+                },
+            ));
+        }
+        if replies {
+            let texts: Vec<(i64, Option<i64>)> = sqlx::query_as(TURN_REPLIES_SQL)
+                .bind(frame_id)
+                .fetch_all(&self.pool)
+                .await?;
+            events.extend(
+                texts
+                    .into_iter()
+                    .map(|(seq, created_at)| (seq, TurnEvent::Text { created_at })),
+            );
+        }
+        let boundaries: Vec<(i64, Option<i64>)> = sqlx::query_as(TURN_BOUNDARIES_SQL)
+            .bind(frame_id)
+            .fetch_all(&self.pool)
+            .await?;
+        events.extend(
+            boundaries
+                .into_iter()
+                .map(|(seq, message_seq)| (seq, TurnEvent::Boundary { message_seq })),
+        );
+        // Each read is ordered; event sequences are unique within a frame.
+        events.sort_unstable_by_key(|(seq, _)| *seq);
+        Ok(events)
+    }
+
     /// The private event sequence anchors offsets; it must never be passed to
     /// the public message-sequence paging cursor. Event-backed entries expose
     /// no cursor: navigation walks pages until it finds their visual index.
@@ -2432,49 +2521,36 @@ impl Store {
         let mut lap = std::time::Instant::now();
         let current = self.load_session_user_messages(frame_id).await?;
         let outline_messages_ms = lap_ms(&mut lap);
-        // Do not load tool dumps or assistant text just to build the index.
-        let rows = sqlx::query(
-            "SELECT seq,created_at,json_extract(event_json,'$.kind') AS kind, \
-             CASE WHEN json_extract(event_json,'$.kind')='User' \
-                  THEN json_extract(event_json,'$.text') END AS text, \
-             CAST(json_extract(event_json,'$.seq') AS INTEGER) AS message_seq \
-             FROM session_ui_events WHERE frame_id=? \
-             AND json_extract(event_json,'$.kind') IN ('User','Text','MessageBoundary') ORDER BY seq",
-        ).bind(frame_id).fetch_all(&self.pool).await?;
+        let events = self.turn_events(frame_id, true).await?;
         let mut records = Vec::<(Option<i64>, wisp_dto::SessionOutlineItem)>::new();
         let mut pending_user = false;
         let mut first_boundary = None;
         let mut boundaries = Vec::new();
-        for row in rows {
-            let kind: String = row.try_get("kind")?;
-            let timestamp = row
-                .try_get::<Option<i64>, _>("created_at")?
-                .filter(|ts| *ts > 0)
-                .map(|ts| ts / 1000);
-            match kind.as_str() {
-                "User" => {
-                    let Some(text) = row.try_get::<Option<String>, _>("text")? else {
+        let seconds = |created_at: Option<i64>| created_at.filter(|ts| *ts > 0).map(|ts| ts / 1000);
+        for (seq, event) in events {
+            match event {
+                TurnEvent::User { created_at, text } => {
+                    let Some(text) = text else {
                         continue;
                     };
                     if is_compaction_checkpoint(&text) {
                         continue;
                     }
                     records.push((
-                        Some(row.try_get("seq")?),
+                        Some(seq),
                         wisp_dto::SessionOutlineItem {
                             user_index: records.len(),
                             seq: None,
                             text,
-                            sent_at: timestamp,
+                            sent_at: seconds(created_at),
                             response_at: None,
                         },
                     ));
                     pending_user = true;
                 }
-                "MessageBoundary" => {
-                    let message_seq = row.try_get::<Option<i64>, _>("message_seq")?;
+                TurnEvent::Boundary { message_seq } => {
                     if let Some(message_seq) = message_seq {
-                        boundaries.push((row.try_get("seq")?, message_seq));
+                        boundaries.push((seq, message_seq));
                     }
                     if pending_user {
                         if records.len() == 1 {
@@ -2483,12 +2559,11 @@ impl Store {
                         pending_user = false;
                     }
                 }
-                "Text" => {
+                TurnEvent::Text { created_at } => {
                     if let Some((_, item)) = records.last_mut() {
-                        item.response_at = timestamp.or(item.response_at);
+                        item.response_at = seconds(created_at).or(item.response_at);
                     }
                 }
-                _ => {}
             }
         }
         // Some old sessions acquired event logging partway through. Only
@@ -2628,9 +2703,11 @@ impl Store {
             return Box::pin(store.load_latest_session_presentation(frame_id, presentation_kind))
                 .await;
         }
-        Ok(sqlx::query_scalar(
-            "SELECT event_json FROM session_ui_events WHERE frame_id=? AND json_extract(event_json,'$.kind')='ToolPresentation' AND json_extract(event_json,'$.presentation_kind')=? ORDER BY seq DESC LIMIT 1",
-        ).bind(frame_id).bind(presentation_kind).fetch_optional(&self.pool).await?)
+        Ok(sqlx::query_scalar(LATEST_PRESENTATION_SQL)
+            .bind(frame_id)
+            .bind(presentation_kind)
+            .fetch_optional(&self.pool)
+            .await?)
     }
 
     /// How the conversation's most recent turn ended: `Done`, `Error`, or
