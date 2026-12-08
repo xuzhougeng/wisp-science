@@ -374,6 +374,71 @@ pub(crate) fn open_workspace_file(path: String, modal_artifact: RwSignal<Option<
     modal_artifact.set(Some((path, name, kind)));
 }
 
+/// The images of one Files-pane folder listing, in the order it is shown, as
+/// preview targets. `path_prefix` turns a folder path into the preview path
+/// (empty for the workspace, `remote:<context>:` for a server).
+pub(crate) fn directory_images(
+    dir: &str,
+    entries: &[DirEntry],
+    sort: &str,
+    path_prefix: &str,
+) -> Vec<ModalArtifact> {
+    let mut entries = entries.to_vec();
+    sort_dir_entries(&mut entries, sort);
+    entries
+        .into_iter()
+        .filter(|entry| !entry.is_dir && file_kind(&entry.name) == Some("image"))
+        .map(|entry| {
+            let path = format!("{path_prefix}{}", join_path(dir, &entry.name));
+            (path, entry.name, "image".to_string())
+        })
+        .collect()
+}
+
+/// The image search hits that sit in the same folder as `current_path`, in
+/// result order, so a search for one figure can step to its neighbours.
+pub(crate) fn search_hit_images(hits: &[FileSearchHit], current_path: &str) -> Vec<ModalArtifact> {
+    let dir = parent_path(current_path);
+    hits.iter()
+        .filter(|hit| {
+            !hit.is_dir && file_kind(&hit.path) == Some("image") && parent_path(&hit.path) == dir
+        })
+        .map(|hit| (hit.path.clone(), hit.name.clone(), "image".to_string()))
+        .collect()
+}
+
+/// Previous and next image around `current_path` in a folder, wrapping at
+/// both ends like a desktop photo viewer (#1794). A folder with one image,
+/// or a path outside the folder, has nothing to step to.
+pub(crate) fn directory_image_nav(
+    images: &[ModalArtifact],
+    current_path: &str,
+) -> Option<(Option<ModalArtifact>, Option<ModalArtifact>)> {
+    let index = images
+        .iter()
+        .position(|(path, _, _)| path == current_path)?;
+    if images.len() < 2 {
+        return Some((None, None));
+    }
+    let prev = images[(index + images.len() - 1) % images.len()].clone();
+    let next = images[(index + 1) % images.len()].clone();
+    Some((Some(prev), Some(next)))
+}
+
+/// Opens a file from a Files-pane folder. An image also remembers its folder's
+/// images so the preview's previous/next buttons and arrow keys step through
+/// them; any other file clears that list.
+pub(crate) fn open_folder_file(
+    path: String,
+    images: Vec<ModalArtifact>,
+    modal_artifact: RwSignal<Option<ModalArtifact>>,
+    modal_folder_images: RwSignal<Vec<ModalArtifact>>,
+) {
+    let in_folder = images.iter().any(|(image, _, _)| *image == path);
+    modal_folder_images.set(if in_folder { images } else { Vec::new() });
+    open_workspace_file(path, modal_artifact);
+}
+
 pub(crate) fn modal_image_nav_targets(
     artifacts: &[Artifact],
     current_path: &str,
@@ -640,6 +705,100 @@ pub(crate) fn right_pane_after_switch(
         Some(restored.unwrap_or_default())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod folder_image_nav_tests {
+    use super::{
+        directory_image_nav, directory_images, search_hit_images, DirEntry, FileSearchHit,
+        FILE_SORT_NAME, FILE_SORT_SIZE,
+    };
+
+    fn file(name: &str, size: u64) -> DirEntry {
+        DirEntry {
+            name: name.into(),
+            is_dir: false,
+            size,
+            modified_unix_millis: None,
+        }
+    }
+
+    fn paths(images: &[(String, String, String)]) -> Vec<&str> {
+        images.iter().map(|(path, _, _)| path.as_str()).collect()
+    }
+
+    #[test]
+    fn lists_only_the_folders_images_in_the_shown_order() {
+        let entries = vec![
+            file("b.PNG", 10),
+            DirEntry {
+                name: "plots.png".into(),
+                is_dir: true,
+                size: 0,
+                modified_unix_millis: None,
+            },
+            file("notes.md", 99),
+            file("a.svg", 5),
+            file("c.jpg", 30),
+        ];
+        let by_name = directory_images("figs", &entries, FILE_SORT_NAME, "");
+        assert_eq!(paths(&by_name), ["figs/a.svg", "figs/b.PNG", "figs/c.jpg"]);
+        assert_eq!(by_name[0].1, "a.svg");
+        assert!(by_name.iter().all(|(_, _, kind)| kind == "image"));
+
+        let by_size = directory_images(".", &entries, FILE_SORT_SIZE, "");
+        assert_eq!(paths(&by_size), ["c.jpg", "b.PNG", "a.svg"]);
+
+        let remote = directory_images("/data/out", &entries, FILE_SORT_NAME, "remote:gpu:");
+        assert_eq!(remote[0].0, "remote:gpu:/data/out/a.svg");
+    }
+
+    #[test]
+    fn steps_through_a_folder_and_wraps_at_both_ends() {
+        let images = directory_images(
+            "figs",
+            &[file("a.png", 1), file("b.png", 1), file("c.png", 1)],
+            FILE_SORT_NAME,
+            "",
+        );
+        let (prev, next) = directory_image_nav(&images, "figs/b.png").unwrap();
+        assert_eq!(prev.unwrap().0, "figs/a.png");
+        assert_eq!(next.unwrap().0, "figs/c.png");
+
+        let (prev, next) = directory_image_nav(&images, "figs/a.png").unwrap();
+        assert_eq!(prev.unwrap().0, "figs/c.png");
+        assert_eq!(next.unwrap().0, "figs/b.png");
+
+        let (prev, next) = directory_image_nav(&images, "figs/c.png").unwrap();
+        assert_eq!(prev.unwrap().0, "figs/b.png");
+        assert_eq!(next.unwrap().0, "figs/a.png");
+    }
+
+    #[test]
+    fn a_lone_image_has_no_neighbours_and_other_paths_fall_through() {
+        let one = directory_images("figs", &[file("a.png", 1)], FILE_SORT_NAME, "");
+        assert_eq!(directory_image_nav(&one, "figs/a.png"), Some((None, None)));
+        assert_eq!(directory_image_nav(&one, "other/a.png"), None);
+        assert_eq!(directory_image_nav(&[], "figs/a.png"), None);
+    }
+
+    #[test]
+    fn search_hits_step_only_through_the_same_folder() {
+        let hit = |path: &str| FileSearchHit {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            is_dir: false,
+            size: 1,
+        };
+        let hits = vec![
+            hit("figs/umap.png"),
+            hit("other/umap.png"),
+            hit("figs/umap.csv"),
+            hit("figs/umap_2.png"),
+        ];
+        let images = search_hit_images(&hits, "figs/umap.png");
+        assert_eq!(paths(&images), ["figs/umap.png", "figs/umap_2.png"]);
     }
 }
 
