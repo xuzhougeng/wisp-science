@@ -29,11 +29,9 @@ body:has(.window-titlebar) .app.assistant-mode { top: 38px; height: calc(100% - 
     var(--bg-app);
   overflow-y: auto; padding: var(--space-7) clamp(var(--space-5), 4vw, 48px);
   display: flex; flex-direction: column; align-items: center;
-  animation: motion-fade-in var(--motion-duration-slow) var(--motion-ease-standard) both;
 }
 body:has(.window-titlebar) .projects-screen { top: 38px; }
-.projects-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); margin-bottom: var(--space-6); width: min(100%, 1200px);
-  animation: motion-surface-in var(--motion-duration-medium) var(--motion-ease-decelerate) 20ms both; }
+.projects-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); margin-bottom: var(--space-6); width: min(100%, 1200px); }
 /* Let the action groups wrap beside the brand before moving below it. */
 .projects-brand { display: flex; align-items: center; gap: var(--space-5); flex: 1 1 400px; min-width: min(100%, 400px); }
 .projects-brand-mark { width: 180px; }
@@ -64,8 +62,6 @@ body:has(.window-titlebar) .projects-screen { top: 38px; }
 .projects-star-link { background: transparent; border: none; padding: 0; font-size: calc(13px * var(--ui-font-scale, 1)); color: var(--clay);
   cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .projects-star-link:hover { opacity: .8; }
-.projects-col:first-child { animation: motion-surface-in var(--motion-duration-medium) var(--motion-ease-decelerate) 70ms both; }
-.projects-col:last-child { animation: motion-surface-in var(--motion-duration-medium) var(--motion-ease-decelerate) 120ms both; }
 .projects-col h2 { font-size: calc(18px * var(--ui-font-scale, 1)); margin-bottom: 14px; display: flex; align-items: center; gap: 8px; color: var(--text); }
 .proj-card { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   border-radius: var(--radius-sm); background: var(--bg-elev);
@@ -192,7 +188,7 @@ button.proj-card { width: 100%; padding: 16px 18px; color: var(--text); font: in
 
 /* ---------- Global starred library ---------- */
 .library-screen { position: absolute; inset: 0; z-index: 35; overflow-y: auto; padding: 38px clamp(18px, 4vw, 48px) 56px;
-  background: var(--bg-app); color: var(--text); animation: motion-fade-in var(--motion-duration-medium) var(--motion-ease-standard) both; }
+  background: var(--bg-app); color: var(--text); }
 body:has(.window-titlebar) .library-screen { top: 38px; }
 .library-head, .library-toolbar, .library-list { width: min(100%, 1040px); margin-inline: auto; }
 .library-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 26px; }
@@ -514,10 +510,6 @@ body:has(.window-titlebar) .conversation-search-dialog { max-height: min(660px, 
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .projects-screen,
-  .projects-head,
-  .projects-col:first-child,
-  .projects-col:last-child,
   .project-search-overlay,
   .project-search-dialog {
     animation: none;

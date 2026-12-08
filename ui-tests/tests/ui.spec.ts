@@ -17704,7 +17704,6 @@ test("open-session for the project already on screen switches conversations with
   expect(await invokeCount(page, "load_session")).toBe(sessionLoads + 1);
   expect(await invokeCount(page, "open_project")).toBe(projectOpens);
   expect(await page.evaluate(() => (document.getElementById("chat-scroller") as any)?.__sameNode === true)).toBe(true);
-  await expect(page.locator(".app-entering")).toHaveCount(0);
 });
 
 test("an unsent composer draft stays with its own session (#1406)", async ({ page }) => {

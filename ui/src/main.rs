@@ -1322,7 +1322,6 @@ fn App() -> impl IntoView {
     // Destination of a link click waiting for the user's confirmation before
     // it reaches the system browser.
     let external_link_confirm = create_rw_signal(None::<String>);
-    let app_shell_entering = create_rw_signal(false);
     let project_transition_epoch = Rc::new(Cell::new(0u64));
     let project_transition_target = Rc::new(RefCell::new(None::<String>));
     let project_open_gate = Rc::new(RefCell::new(ProjectOpenGate::default()));
@@ -2439,19 +2438,10 @@ fn App() -> impl IntoView {
     // While a preview is open the artifact list folds to one bar above it;
     // opening another preview folds it again.
     let art_list_open = create_rw_signal(false);
-    // The preview panel rises from below once per open. Artifact updates
-    // re-render the pane mid-turn, so the animation is keyed to this flag
-    // rather than to the element mounting.
-    let art_sheet_entering = create_rw_signal(false);
     let open_art_preview = move |index: usize| {
         sel_artifact.set(index);
         art_list_open.set(false);
-        art_sheet_entering.set(true);
         show_art_preview.set(true);
-        set_timeout(
-            move || art_sheet_entering.set(false),
-            std::time::Duration::from_millis(320),
-        );
     };
     let expanded_table = create_rw_signal(None::<(String, Rc<TableData>)>);
     create_effect(move |_| {
@@ -12018,7 +12008,6 @@ fn App() -> impl IntoView {
         let transition_target = project_transition_target.clone();
         let open_gate = project_open_gate.clone();
         let load_session = load_session.clone();
-        let app_shell_entering = app_shell_entering;
         Callback::new(
             move |(project_id, session_id, show_files): (String, Option<String>, bool)| {
                 // The assistant's conversation lives in a hidden project. A
@@ -12087,19 +12076,6 @@ fn App() -> impl IntoView {
                 selecting_workspace_entries.set(false);
                 selected_workspace_paths.set(HashSet::new());
                 project_info.set(None);
-                app_shell_entering.set(true);
-                {
-                    let transition_epoch = transition_epoch.clone();
-                    let app_shell_entering = app_shell_entering;
-                    set_timeout(
-                        move || {
-                            if transition_epoch.get() == request_epoch {
-                                app_shell_entering.set(false);
-                            }
-                        },
-                        std::time::Duration::from_millis(520),
-                    );
-                }
                 show_projects.set(false);
 
                 let transition_epoch = transition_epoch.clone();
@@ -13566,7 +13542,6 @@ fn App() -> impl IntoView {
         />
         <UpdateCheckOverlay state=UpdateCheckOverlayState { locale, update_check_modal, update_check_enabled, update_banner } />
         <div class="app"
-            class:app-entering=move || app_shell_entering.get()
             class:assistant-mode=move || assistant_mode.get()
             // Onboarding lives in this shell, so hiding it on the projects
             // landing swallowed the first-run overlay entirely.
@@ -18383,7 +18358,7 @@ fn App() -> impl IntoView {
                                                 None
                                             };
                                             view! {
-                                                <div class="rp-view" class:entering=move || art_sheet_entering.get_untracked() data-preview-kind=cur.kind>
+                                                <div class="rp-view" data-preview-kind=cur.kind>
                                                     <div class="rp-view-head">
                                                         <span class=format!("rp-badge {}", cur.kind)>{cur.kind.to_string()}</span>
                                                         <span class="rp-view-name">{cur.name.clone()}</span>

@@ -93,7 +93,6 @@
   --motion-ease-emphasized: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-duration-fast: 180ms;
   --motion-duration-medium: 280ms;
-  --motion-duration-slow: 420ms;
   --motion-distance-xs: 6px;
   --motion-distance-sm: 12px;
   --motion-distance-md: 20px;
@@ -333,6 +332,11 @@ body { position: fixed; inset: 0; display: flex; flex-direction: column; overflo
    and focus can scroll overflow:hidden ancestors and take all headers away. */
 .app > :is(.sidebar, .center, .rightpane) { min-height: 0; overflow: clip; }
 
+/* Motion marks what is temporary or live, never arrival. A page, pane, or tab
+   the user navigated to is drawn complete on its first frame: an entrance fade
+   holds the content they asked for at partial opacity and reads as slow
+   loading. These keyframes are for surfaces that float above the page (menus,
+   popovers, dialogs, and the drawers of a narrow window). */
 @keyframes motion-fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -360,28 +364,6 @@ body { position: fixed; inset: 0; display: flex; flex-direction: column; overflo
   }
 }
 
-@keyframes motion-pane-in {
-  from {
-    opacity: 0;
-    transform: translate3d(-10px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes motion-content-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, var(--motion-distance-sm), 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @keyframes motion-drawer-in {
   from {
     opacity: 0;
@@ -391,14 +373,6 @@ body { position: fixed; inset: 0; display: flex; flex-direction: column; overflo
     opacity: 1;
     transform: none;
   }
-}
-
-.app.app-entering .sidebar {
-  animation: motion-pane-in var(--motion-duration-medium) var(--motion-ease-decelerate) both;
-}
-
-.app.app-entering .center {
-  animation: motion-content-in calc(var(--motion-duration-medium) + 60ms) var(--motion-ease-emphasized) 40ms both;
 }
 
 .window-titlebar {
@@ -448,8 +422,6 @@ body { position: fixed; inset: 0; display: flex; flex-direction: column; overflo
 .window-controls .window-close:hover { color: #fff; background: #c42b1c; }
 
 @media (prefers-reduced-motion: reduce) {
-  .app.app-entering .sidebar,
-  .app.app-entering .center,
   .window-menu-drop {
     animation: none;
   }
