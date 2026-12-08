@@ -5599,6 +5599,15 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             const q = String(arg("query") ?? "").toLowerCase();
             return q ? artifacts.filter((a) => a.name.toLowerCase().includes(q)) : artifacts;
           }
+          case "list_uploads": {
+            const q = String(arg("query") ?? "").trim().toLowerCase();
+            const now = Math.floor(Date.now() / 1000);
+            const uploads = [
+              { id: "up-pasted", name: "pasted_image_20261207_1.png", kind: "image/png", path: "/mock/root/uploads/pasted_image_20261207_1.png", logical_path: "uploads/pasted_image_20261207_1.png", location: "uploads/pasted_image_20261207_1.png", ts: now, project_id: "default", project_name: "wisp-science", session_id: "s-current", session_title: "Current analysis", size_bytes: 20480, origin: "upload" },
+              { id: "up-counts", name: "raw_counts.csv", kind: "text/csv", path: "/mock/root/uploads/raw_counts.csv", logical_path: "uploads/raw_counts.csv", location: "uploads/raw_counts.csv", ts: now - 3600, project_id: "default", project_name: "wisp-science", session_id: "s-old", session_title: "Older structure run", size_bytes: 4096, origin: "upload" },
+            ];
+            return uploads.filter((u) => !q || [u.name, u.session_title].some((v) => v.toLowerCase().includes(q)));
+          }
           case "list_needs_you_sessions": {
             const other = { id: "s-other", project_id: "other", project_name: "Other project", title: "Cross-project counts", ts: 1, activity_at: 1, status: "needs_you" };
             const rows = query.get("mockNeedsYou") === "1"
@@ -7884,6 +7893,7 @@ export function parallelMock(): void {
           case "delete_entry": return null;
           case "search_files": return [];
           case "search_artifacts": return [];
+          case "list_uploads": return [];
           case "read_file": return { path: "x", mime: "text/plain", text: "", base64: null };
           case "classify_workspace_paths": return Object.fromEntries((arg("paths") ?? []).map((path: string) => [path, "file"]));
           case "missing_files": return [];

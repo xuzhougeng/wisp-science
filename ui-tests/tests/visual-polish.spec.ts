@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { tauriMock, parallelMock } from "./mock-tauri";
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 // Regression coverage for the visual polish pass: the composer sits flat until
 // focused, right-pane tabs scroll instead of ellipsizing short labels, artifact
@@ -263,7 +264,7 @@ test("right-pane tab strip fades only the edges that hide tabs", async ({ page }
 test("sidebar, chat topbar and right-pane tabs share one header height", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await enterApp(page);
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await openWorkspaceFiles(page);
   await expect(page.locator(".rp-files")).toBeVisible();
 
   const bottoms = await page.evaluate(() => {
@@ -424,7 +425,7 @@ test("an open file keeps flat tabs, a quiet sub-header, and one header rule", as
 test("Files panel keeps one toolbar row, no hint paragraph, and dense rows", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 800 });
   await enterApp(page);
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await openWorkspaceFiles(page);
   const files = page.locator(".rp-files");
   await expect(files.locator('.fb-row[data-workspace-path="report.csv"]')).toBeVisible();
 

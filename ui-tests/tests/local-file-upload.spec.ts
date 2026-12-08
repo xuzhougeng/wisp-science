@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { tauriMock } from "./mock-tauri";
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(tauriMock);
@@ -35,7 +36,7 @@ test.beforeEach(async ({ page }) => {
 async function openFiles(page: Page) {
   await page.goto("/");
   await page.locator(".proj-card-main").first().click();
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await openWorkspaceFiles(page);
   await expect(page.getByTestId("files-local-upload")).toBeVisible();
 }
 

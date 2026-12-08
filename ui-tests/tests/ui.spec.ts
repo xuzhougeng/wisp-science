@@ -3,7 +3,7 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { tauriMock, parallelMock, parallelReplyTailText } from "./mock-tauri";
-import { openSidebarEntry } from "./sidebar-nav";
+import { openSidebarEntry, openWorkspaceFiles } from "./sidebar-nav";
 import { expectPrimaryButton } from "./button-style";
 import { clickInChat } from "./chat-scroll";
 
@@ -5910,7 +5910,7 @@ test("dropped local file uploads and attaches to the composer", async ({ page })
 for (const mode of ["list", "grid", "search"]) {
   test(`workspace file drag attaches path context without upload (${mode})`, async ({ page }) => {
     await enterApp(page);
-    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await openWorkspaceFiles(page);
     if (mode === "grid") await page.getByRole("button", { name: "Grid view" }).click();
     if (mode === "search") await page.locator(".fb-search").fill("counts");
     const path = mode === "search" ? "counts.csv" : "report.csv";
@@ -5962,7 +5962,7 @@ test("workspace path drops preserve native paths and never upload accompanying b
 
 test("workspace drag hover clears on cancellation and ignores text drags", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await openWorkspaceFiles(page);
   const file = page.locator('.fb-row[data-workspace-path="report.csv"]');
   const data = await page.evaluateHandle(() => new DataTransfer());
   await file.dispatchEvent("dragstart", { dataTransfer: data });
@@ -6042,7 +6042,7 @@ test("dragging a sidebar conversation or group onto the composer attaches them a
 
 test("workspace file context menu attaches its path to the composer", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   const file = page.locator('.fb-row[data-workspace-path="report.csv"]');
   await expect(file).toBeVisible();
   const json = page.locator('.fb-row[data-workspace-path="config.json"]');
@@ -6112,7 +6112,7 @@ test("artifact tile attaches to the chat from its context and more menus", async
 
 test("workspace Files panel navigates deeply nested analysis modules", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
 
   await page.locator('.fb-row[data-workspace-path="DEG"]').click();
   await expect(page.locator(".fb-path")).toHaveText("DEG");
@@ -6134,7 +6134,7 @@ test("workspace Files panel navigates deeply nested analysis modules", async ({ 
 
 test("workspace folder can be added to chat context (#694)", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
 
   const folder = page.locator('.fb-row.dir[data-workspace-path="DEG"]');
   await folder.click({ button: "right" });
@@ -6150,7 +6150,7 @@ test("workspace folder can be added to chat context (#694)", async ({ page }) =>
 
 test("workspace file can be registered as an artifact", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   const file = page.locator('.fb-row[data-workspace-path="report.csv"]');
   await expect(file).toBeVisible();
 
@@ -6170,7 +6170,7 @@ test("workspace file can be registered as an artifact", async ({ page }) => {
 test("Files copies absolute, relative, and multi-selected workspace paths", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.evaluate(() => {
     Object.defineProperty(navigator.clipboard, "writeText", {
       configurable: true,
@@ -6213,7 +6213,7 @@ test("Files copies absolute, relative, and multi-selected workspace paths", asyn
 
 test("Files creates, renames, deletes, and refreshes local entries", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   const files = page.locator(".rp-files");
 
   await files.getByRole("button", { name: "New file" }).click();
@@ -6367,7 +6367,7 @@ test("saving a changed agent context asks for confirmation", async ({ page }) =>
 test("center structure and FASTA previews fill the available height", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1200 });
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
 
   const openInCenter = async (path: string) => {
     await page.locator(`[data-workspace-path="${path}"]`).click({ button: "right" });
@@ -6390,7 +6390,7 @@ test("center structure and FASTA previews fill the available height", async ({ p
 
 test("script previews show source while unknown file types are explicitly unsupported", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
 
   const openInCenter = async (path: string) => {
     await page.locator(`[data-workspace-path="${path}"]`).click({ button: "right" });
@@ -6436,7 +6436,7 @@ test("selected workspace code tells the agent to edit its source and refreshes a
   await composer(page).fill("prepare source edit");
   await page.getByRole("button", { name: "Send" }).click();
   await expect.poll(() => lastInvokeArgs(page, "send_message")).not.toBeNull();
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
 
@@ -6487,8 +6487,7 @@ test("selected workspace code tells the agent to edit its source and refreshes a
 
 test("same-value writes never remount the right pane or center preview", async ({ page }) => {
   await enterApp(page);
-  const filesButton = page.locator(".side-btn", { hasText: "Files" });
-  await filesButton.click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
   const preview = page.locator('.center-file-preview[data-file-path="analysis.R"]');
@@ -6502,7 +6501,7 @@ test("same-value writes never remount the right pane or center preview", async (
   // Both surfaces animate in from opacity 0; rebuilding them for an unchanged
   // value is the visible flash. Re-opening the already-open Files tab and a
   // FileChanged for some other path are both same-value writes for them.
-  await filesButton.click();
+  await openWorkspaceFiles(page);
   await emitTauriEvent(page, "agent", { kind: "FileChanged", frame_id: "t1", path: "/mock/root/other.txt" });
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   expect(await page.evaluate(() => [
@@ -6514,7 +6513,7 @@ test("same-value writes never remount the right pane or center preview", async (
 
 test("notebook preview renders saved rich outputs without active content", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.ipynb"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
 
@@ -6552,7 +6551,7 @@ test("notebook preview renders saved rich outputs without active content", async
 
 test("R scripts expose variables and console and run selected code", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
   await expect(page.locator(".center-file-preview")).toContainText("plot(1:3)");
@@ -6650,7 +6649,7 @@ test("R scripts expose variables and console and run selected code", async ({ pa
 
 test("the runtime console prompt executes typed code and captures plots", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
   await page.getByRole("button", { name: "Show runtime variables and console" }).click();
@@ -6721,7 +6720,7 @@ test("the runtime console prompt executes typed code and captures plots", async 
 
 test("R sources are editable, save back to the workspace, and run selections", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
 
@@ -6860,7 +6859,7 @@ test("R sources are editable, save back to the workspace, and run selections", a
 
 test("runtime workbench dividers resize the quadrants by dragging", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="analysis.R"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
   await page.getByRole("button", { name: "Show runtime variables and console" }).click();
@@ -6901,7 +6900,7 @@ test("runtime workbench dividers resize the quadrants by dragging", async ({ pag
 
 test("a Python script rebinds to another execution context", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="qc.py"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
   await expect(page.locator(".center-file-preview")).toContainText("import scanpy");
@@ -6942,7 +6941,7 @@ test("a Python script rebinds to another execution context", async ({ page }) =>
 
 test("files with no persistent runtime have no run control", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('[data-workspace-path="pixi.toml"]').click({ button: "right" });
   await page.locator(".ctx-menu").getByRole("button", { name: "Open in center" }).click();
   await expect(page.locator(".center-file-preview")).toContainText("[project]");
@@ -6955,7 +6954,7 @@ test("files with no persistent runtime have no run control", async ({ page }) =>
 
 test("Files browses registered SSH contexts without a real remote host", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
 
   await page.getByRole("combobox", { name: "File location" }).selectOption("ssh:gpu-server");
   await expect(page.getByRole("combobox", { name: "File location" })).toHaveValue("ssh:gpu-server");
@@ -6996,7 +6995,7 @@ test("Files browses registered SSH contexts without a real remote host", async (
 
 test("Files uploads local paths to the selected SSH folder", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.getByRole("combobox", { name: "File location" }).selectOption("ssh:gpu-server");
   await expect(page.getByRole("textbox", { name: "Remote path" })).toHaveValue("/home/research");
 
@@ -9721,7 +9720,7 @@ test("PDF text can be selected and added to chat", async ({ page }) => {
 
 test("DOCX text in the modal (Files browser) can be added to chat", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('.fb-row[data-workspace-path*="manuscript.docx"]').click();
 
   const docx = page.locator(".artifact-modal .rp-docx");
@@ -9742,7 +9741,7 @@ test("DOCX text in the modal (Files browser) can be added to chat", async ({ pag
 
 test("composer quote card ellipsizes a long source path instead of overflowing", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('.fb-row[data-workspace-path*="manuscript.docx"]').click();
 
   const docx = page.locator(".artifact-modal .rp-docx");
@@ -9841,7 +9840,7 @@ test("DOCX artifacts render offline with headings, tables, and equations", async
 test("DOCX opened from the Files browser scrolls inside the modal (#274)", async ({ page }) => {
   await enterApp(page);
   // Files browser → docx opens in the artifact modal (like the tester's flow).
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('.fb-row[data-workspace-path*="manuscript.docx"]').click();
 
   const docx = page.locator(".artifact-modal .rp-docx");
@@ -9858,7 +9857,7 @@ test("DOCX opened from the Files browser scrolls inside the modal (#274)", async
 
 test("XLSX files render in a virtualized read-only workbook", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('.fb-row[data-workspace-path="office-preview.xlsx"]').click();
 
   const workbook = page.locator(".artifact-modal .rp-xlsx");
@@ -9878,7 +9877,7 @@ test("XLSX files render in a virtualized read-only workbook", async ({ page }) =
 
 test("PPTX files render lazily inside the app", async ({ page }) => {
   await enterApp(page);
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('.fb-row[data-workspace-path="office-preview.pptx"]').click();
 
   const presentation = page.locator(".artifact-modal .rp-pptx");
@@ -14047,8 +14046,8 @@ test("short windows fold the sidebar nav tail into a More flyout instead of scro
   // A long session list must not squeeze the nav into its own scroller.
   await expect.poll(() => nav.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
 
-  // 720px tall: the last four entries fold; New group / Files stay inline.
-  await expect(nav.getByRole("button", { name: "Files", exact: true })).toBeVisible();
+  // 720px tall: the last four entries fold; New group / Uploads stay inline.
+  await expect(nav.getByRole("button", { name: "Uploads", exact: true })).toBeVisible();
   await expect(nav.getByRole("button", { name: "Library", exact: true })).toBeHidden();
   await more.click();
   await expect(menu.getByRole("button")).toHaveText(["Research journey", "Memos", "Publication", "Library"]);
@@ -14058,7 +14057,7 @@ test("short windows fold the sidebar nav tail into a More flyout instead of scro
 
   await page.setViewportSize({ width: 1280, height: 600 });
   await more.click();
-  await expect(menu.getByRole("button")).toHaveText(["New group", "Files", "Research journey", "Memos", "Publication", "Library"]);
+  await expect(menu.getByRole("button")).toHaveText(["New group", "Uploads", "Research journey", "Memos", "Publication", "Library"]);
   await menu.getByRole("button", { name: "Library", exact: true }).click();
   await expect(menu).toHaveCount(0);
   await expect(page.getByTestId("library-screen")).toBeVisible();
@@ -14093,7 +14092,7 @@ test("sidebar nav can be manually folded into More on tall windows and persists"
   await expect(foldBtn).toHaveAttribute("aria-label", "Expand navigation");
   await expect(more).toBeVisible();
   await expect(nav.getByRole("button", { name: "New group", exact: true })).toBeHidden();
-  await expect(nav.getByRole("button", { name: "Files", exact: true })).toBeHidden();
+  await expect(nav.getByRole("button", { name: "Uploads", exact: true })).toBeHidden();
   await expect(nav.getByRole("button", { name: "Library", exact: true })).toBeHidden();
   await expect.poll(async () => (await list.boundingBox())!.height).toBeGreaterThan(expandedListHeight + 100);
 
@@ -14101,7 +14100,7 @@ test("sidebar nav can be manually folded into More on tall windows and persists"
   await more.click();
   await expect(menu.getByRole("button")).toHaveText([
     "New group",
-    "Files",
+    "Uploads",
     "Research journey",
     "Memos",
     "Publication",
@@ -14123,15 +14122,15 @@ test("sidebar nav can be manually folded into More on tall windows and persists"
   await page.locator(".proj-card-main").first().click();
   await expect(foldBtn).toHaveAttribute("aria-expanded", "false");
   await expect(more).toBeVisible();
-  await expect(nav.getByRole("button", { name: "Files", exact: true })).toBeHidden();
+  await expect(nav.getByRole("button", { name: "Uploads", exact: true })).toBeHidden();
 
   // Medium windows (641-820px) still let the user toggle tier-2 entries in/out of More.
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect(foldBtn).toBeVisible();
-  await expect(nav.getByRole("button", { name: "Files", exact: true })).toBeHidden();
+  await expect(nav.getByRole("button", { name: "Uploads", exact: true })).toBeHidden();
   await foldBtn.click();
   await expect(foldBtn).toHaveAttribute("aria-expanded", "true");
-  await expect(nav.getByRole("button", { name: "Files", exact: true })).toBeVisible();
+  await expect(nav.getByRole("button", { name: "Uploads", exact: true })).toBeVisible();
   await expect(nav.getByRole("button", { name: "Library", exact: true })).toBeHidden();
 
   // Very short windows (<= 640px) already fold all secondary entries by height, so the toggle hides.

@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { tauriMock } from "./mock-tauri";
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 // Synthetic variant of office-preview.xlsx: C2 references an external workbook
 // with a cached value of 84. No user workbook or private paths are included.
@@ -16,7 +17,7 @@ test("XLSX external references display cached cells without fetching the workboo
   });
   await page.goto("/");
   await page.locator(".proj-card-main").first().click();
-  await page.getByRole("button", { name: "Files" }).click();
+  await openWorkspaceFiles(page);
   await page.locator('.fb-row[data-workspace-path="office-preview.xlsx"]').click();
   const workbook = page.locator(".artifact-modal .rp-xlsx");
   await expect(workbook).toContainText("FOXA2");

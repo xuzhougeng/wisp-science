@@ -3881,6 +3881,116 @@ async fn transcript_page_caps_legacy_stdout_before_returning_event_json() {
 }
 
 #[tokio::test]
+async fn project_uploads_list_only_uploaded_files_and_match_chat_titles() {
+    let tmp = std::env::temp_dir().join(format!(
+        "wisp_store_project_uploads_{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let store = Store::open(&tmp).await.unwrap();
+    store
+        .create_project("p1", "Alpha", "/tmp/alpha")
+        .await
+        .unwrap();
+    store
+        .create_project("p2", "Beta", "/tmp/beta")
+        .await
+        .unwrap();
+    for (frame, project, title) in [
+        ("f1", "p1", "western blot quantification"),
+        ("f2", "p2", "other project"),
+    ] {
+        store
+            .create_frame(frame, project, "OPERON", "m")
+            .await
+            .unwrap();
+        store
+            .append_message(frame, 1, &Message::user(title))
+            .await
+            .unwrap();
+    }
+    let draft =
+        |id: &str, project: &str, frame: &str, name: &str, key: &str| ArtifactVersionDraft {
+            version_id: None,
+            artifact_id: id.into(),
+            project_id: project.into(),
+            root_frame_id: frame.into(),
+            filename: name.into(),
+            content_type: "image/png".into(),
+            storage_path: format!("/tmp/x/.wisp/artifacts/sha256/{name}"),
+            logical_key: Some(key.into()),
+            size_bytes: Some(42),
+            checksum: None,
+            producing_run_id: None,
+            env_snapshot_hash: None,
+            materialization: ArtifactMaterialization::Reference,
+            capture_timing: ArtifactCaptureTiming::Unknown,
+        };
+    for row in [
+        draft(
+            "pasted",
+            "p1",
+            "f1",
+            "pasted_image_1.png",
+            "path:uploads/pasted_image_1.png",
+        ),
+        draft(
+            "figure",
+            "p1",
+            "f1",
+            "figure.png",
+            "path:results/figure.png",
+        ),
+        draft("elsewhere", "p2", "f2", "beta.png", "path:uploads/beta.png"),
+    ] {
+        store.save_artifact_version(&row).await.unwrap();
+    }
+    // Legacy rows without a logical key count when stored under uploads/.
+    store
+        .save_artifact(
+            "legacy",
+            "p1",
+            "f1",
+            "notes.csv",
+            "text/csv",
+            "/tmp/alpha/uploads/notes.csv",
+        )
+        .await
+        .unwrap();
+
+    let all = store.search_project_uploads("p1", "", 50).await.unwrap();
+    let mut ids: Vec<_> = all.iter().map(|a| a.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["legacy", "pasted"]);
+    assert!(all.iter().all(|a| a.origin == "upload"));
+    let pasted = all.iter().find(|a| a.id == "pasted").unwrap();
+    assert_eq!(pasted.session_title, "western blot quantification");
+    assert_eq!(
+        pasted.logical_path.as_deref(),
+        Some("uploads/pasted_image_1.png")
+    );
+    assert_eq!(pasted.size_bytes, Some(42));
+
+    let by_name = store
+        .search_project_uploads("p1", "NOTES", 50)
+        .await
+        .unwrap();
+    assert_eq!(by_name.len(), 1);
+    assert_eq!(by_name[0].id, "legacy");
+    let by_chat = store
+        .search_project_uploads("p1", "western blot", 50)
+        .await
+        .unwrap();
+    assert_eq!(by_chat.len(), 2);
+    assert!(store
+        .search_project_uploads("p1", "beta", 50)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let _ = std::fs::remove_file(tmp);
+}
+
+#[tokio::test]
 async fn global_composer_search_carries_project_and_session_metadata() {
     let tmp = std::env::temp_dir().join(format!(
         "wisp_store_composer_search_{}.sqlite",

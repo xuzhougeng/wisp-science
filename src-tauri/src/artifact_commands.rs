@@ -288,6 +288,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upload_paths_are_recognised_with_either_separator() {
+        assert!(is_upload_path("uploads/pasted_image_1.png"));
+        assert!(is_upload_path(r"uploads\lab\notes.md"));
+        assert!(is_upload_path("Uploads/data.csv"));
+        assert!(!is_upload_path("results/uploads/data.csv"));
+        assert!(!is_upload_path("uploads_old/data.csv"));
+    }
+
+    #[test]
     fn upload_names_drop_parent_paths_and_reject_special_names() {
         assert_eq!(
             sanitize_upload_name("some/path/data.csv").unwrap(),
@@ -458,25 +467,75 @@ pub(super) async fn search_artifacts(
     };
     Ok(rows
         .into_iter()
-        .map(|a| {
-            let location = a.logical_path.clone().unwrap_or_else(|| a.path.clone());
-            ArtifactInfo {
-                id: a.id,
-                name: a.name,
-                kind: a.kind,
-                path: a.path,
-                location: Some(location),
-                ts: a.ts,
-                project_id: Some(a.project_id),
-                project_name: Some(a.project_name),
-                session_id: Some(a.session_id),
-                session_title: Some(a.session_title),
-                size_bytes: a.size_bytes,
-                origin: Some(a.origin),
-                logical_path: a.logical_path,
-                source_discarded: a.source_discarded,
-            }
-        })
+        .map(search_result_info)
+        .filter(artifact_info_is_visible)
+        .collect())
+}
+
+fn search_result_info(a: wisp_store::ArtifactSearchResult) -> ArtifactInfo {
+    let location = a.logical_path.clone().unwrap_or_else(|| a.path.clone());
+    ArtifactInfo {
+        id: a.id,
+        name: a.name,
+        kind: a.kind,
+        path: a.path,
+        location: Some(location),
+        ts: a.ts,
+        project_id: Some(a.project_id),
+        project_name: Some(a.project_name),
+        session_id: Some(a.session_id),
+        session_title: Some(a.session_title),
+        size_bytes: a.size_bytes,
+        origin: Some(a.origin),
+        logical_path: a.logical_path,
+        source_discarded: a.source_discarded,
+    }
+}
+
+/// True when a workspace-relative path sits in the project's uploads folder.
+fn is_upload_path(path: &str) -> bool {
+    path.replace('\\', "/")
+        .to_lowercase()
+        .starts_with("uploads/")
+}
+
+/// Files the user uploaded or pasted into the current project, newest first,
+/// for the sidebar's Uploads browser. Inside an exploration it lists the
+/// uploads that exploration can see.
+#[tauri::command]
+pub(super) async fn list_uploads(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    query: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<ArtifactInfo>, String> {
+    let (ap, scope) =
+        crate::exploration_commands::working_project_for_active_frame(&state, window.label())
+            .await?;
+    let query = query.unwrap_or_default();
+    let limit = limit.unwrap_or(200);
+    let rows = match &scope {
+        wisp_store::StateScope::Exploration { exploration_id, .. } => state
+            .store
+            .search_exploration_artifacts(&ap.id, exploration_id, &query, 100)
+            .await
+            .map_err(|e| format!("{e}"))?
+            .into_iter()
+            .filter(|a| a.logical_path.as_deref().is_some_and(is_upload_path))
+            .map(|mut a| {
+                a.origin = "upload".into();
+                a
+            })
+            .collect(),
+        wisp_store::StateScope::Mainline { .. } => state
+            .store
+            .search_project_uploads(&ap.id, &query, limit)
+            .await
+            .map_err(|e| format!("{e}"))?,
+    };
+    Ok(rows
+        .into_iter()
+        .map(search_result_info)
         .filter(artifact_info_is_visible)
         .collect())
 }

@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { tauriMock } from './mock-tauri';
+import { openWorkspaceFiles } from "./sidebar-nav";
 
 const fixture = readFileSync(resolve(__dirname, '../fixtures/docx-review.docx')).toString('base64');
 const plain = readFileSync(resolve(__dirname, '../fixtures/office-preview.docx')).toString('base64');
@@ -42,7 +43,7 @@ async function setup(page: Page, options: { writable: boolean; conflict: boolean
     };
   }, { fixture, plain, options });
   await page.locator('.proj-card-main').first().click();
-  await page.getByRole('button', { name: 'Files', exact: true }).click();
+  await openWorkspaceFiles(page);
   if (options.modal) {
     await page.locator('[data-workspace-path="review.docx"]').click();
   } else {

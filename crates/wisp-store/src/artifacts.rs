@@ -674,29 +674,56 @@ impl Store {
         .bind(limit.clamp(1, 100))
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(ArtifactSearchResult {
-                    id: row.try_get("id")?,
-                    name: row.try_get("filename")?,
-                    kind: row.try_get("content_type")?,
-                    path: row.try_get("storage_path")?,
-                    ts: row.try_get("created_at")?,
-                    project_id: row.try_get("project_id")?,
-                    project_name: row.try_get("project_name")?,
-                    project_root: row.try_get("project_root")?,
-                    session_id: row.try_get("frame_id")?,
-                    session_title: session_display_title(
-                        row.try_get::<Option<String>, _>("frame_title")?,
-                        row.try_get::<Option<String>, _>("first_user")?,
-                    ),
-                    size_bytes: row.try_get("size_bytes")?,
-                    origin: row.try_get("origin")?,
-                    logical_path: row.try_get("logical_path")?,
-                    source_discarded: row.try_get::<i64, _>("source_discarded")? != 0,
-                })
-            })
-            .collect()
+        rows.iter().map(artifact_search_result).collect()
+    }
+
+    /// Files the user uploaded or pasted into one project's mainline, newest
+    /// first. The query matches the filename or the conversation's title, so
+    /// a pasted screenshot can be found by the chat it was pasted into.
+    pub async fn search_project_uploads(
+        &self,
+        project_id: &str,
+        query: &str,
+        limit: i64,
+    ) -> Result<Vec<ArtifactSearchResult>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.search_project_uploads(project_id, query, limit)).await;
+        }
+        let q = query.trim().to_lowercase();
+        let rows = sqlx::query(
+            "SELECT a.id AS id, a.filename AS filename, a.content_type AS content_type, \
+                    a.storage_path AS storage_path, a.created_at AS created_at, \
+                    a.project_id AS project_id, COALESCE(p.name,'') AS project_name, \
+                    COALESCE(p.workspace_dir,'') AS project_root, a.root_frame_id AS frame_id, \
+                    COALESCE(f.title,'') AS frame_title, \
+                    (SELECT content FROM messages m WHERE m.frame_id=a.root_frame_id AND m.role='user' ORDER BY m.seq ASC LIMIT 1) AS first_user, \
+                    (SELECT size_bytes FROM artifact_versions v WHERE v.id=a.latest_version_id) AS size_bytes, \
+                    CASE WHEN a.logical_key LIKE 'path:%' THEN substr(a.logical_key,6) END AS logical_path, \
+                    'upload' AS origin, \
+                    CASE WHEN EXISTS (\
+                      SELECT 1 FROM artifact_versions discarded \
+                      WHERE discarded.id=a.latest_version_id \
+                        AND discarded.source_discarded_at IS NOT NULL\
+                    ) THEN 1 ELSE 0 END AS source_discarded \
+             FROM artifacts a JOIN projects p ON p.id=a.project_id \
+             LEFT JOIN frames f ON f.id=a.root_frame_id \
+             WHERE a.project_id=? AND a.exploration_id IS NULL \
+               AND (a.logical_key LIKE 'path:uploads/%' \
+                 OR replace(a.storage_path, '\\', '/') LIKE replace(p.workspace_dir, '\\', '/') || '/uploads/%') \
+               AND (?='' OR lower(a.filename) LIKE ? \
+                 OR lower(COALESCE(NULLIF(trim(f.title),''), \
+                   (SELECT content FROM messages m WHERE m.frame_id=a.root_frame_id AND m.role='user' ORDER BY m.seq ASC LIMIT 1), \
+                   '')) LIKE ?) \
+             ORDER BY a.created_at DESC, a.filename ASC LIMIT ?",
+        )
+        .bind(project_id)
+        .bind(&q)
+        .bind(format!("%{q}%"))
+        .bind(format!("%{q}%"))
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(artifact_search_result).collect()
     }
 
     pub async fn search_exploration_artifacts(
@@ -883,4 +910,27 @@ impl Store {
                 .await?,
         )
     }
+}
+
+/// One row of an artifact search that selected the shared column aliases.
+fn artifact_search_result(row: &sqlx::sqlite::SqliteRow) -> Result<ArtifactSearchResult> {
+    Ok(ArtifactSearchResult {
+        id: row.try_get("id")?,
+        name: row.try_get("filename")?,
+        kind: row.try_get("content_type")?,
+        path: row.try_get("storage_path")?,
+        ts: row.try_get("created_at")?,
+        project_id: row.try_get("project_id")?,
+        project_name: row.try_get("project_name")?,
+        project_root: row.try_get("project_root")?,
+        session_id: row.try_get("frame_id")?,
+        session_title: session_display_title(
+            row.try_get::<Option<String>, _>("frame_title")?,
+            row.try_get::<Option<String>, _>("first_user")?,
+        ),
+        size_bytes: row.try_get("size_bytes")?,
+        origin: row.try_get("origin")?,
+        logical_path: row.try_get("logical_path")?,
+        source_discarded: row.try_get::<i64, _>("source_discarded")? != 0,
+    })
 }
