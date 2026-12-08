@@ -87,19 +87,23 @@ impl OpenAiProvider {
     /// GLM tolerates it; DeepSeek rejects it. We keep only `tool_calls` that
     /// have a matching `tool` reply, and drop `tool` messages with no matching
     /// call.
-    fn sanitize(messages: &[Message]) -> Vec<Value> {
+    fn sanitize(messages: &[Message], replay_reasoning: bool) -> Vec<Value> {
         // ids answered by a `tool` message, and ids requested by an assistant.
         let (answered, requested) = crate::tool_call_pairing(messages);
-        // Never replay chain-of-thought. Re-sending historical `reasoning_content`
-        // bloats the request (~37% of an 86K kimi-k3 session) and feeds a
-        // "thinking" model its own past flailing, reinforcing repeat loops.
-        // Chat-completions models regenerate reasoning each turn and don't require
-        // prior reasoning (unlike the encrypted-reasoning Responses API). Dropping
-        // it uniformly — not per-turn — is also what keeps the prefix cacheable:
-        // every assistant message serializes identically on every turn, so the
-        // provider's prompt cache keeps hitting. (Keeping "only the last turn's"
-        // would mutate a message once it's no longer last, breaking the prefix.)
-        // Same stance as pi / grok-build, which never bulk-replay raw CoT.
+        // Chain-of-thought is replayed on every assistant message or on none.
+        // Either way each message serializes identically on every turn, so the
+        // provider's prompt cache keeps hitting; keeping "only the current
+        // turn's" would mutate a message once a new user turn starts and break
+        // the prefix there (measured: the first request of each turn falls
+        // from ~98% to ~72% cached).
+        //
+        // Default is none: most chat-completions models regenerate reasoning
+        // each turn, replay bloats the request (~37% of an 86K kimi-k3
+        // session), and some endpoints reject the field. `replay_reasoning` is
+        // for endpoints that require it back (see `replays_reasoning`). There
+        // the key is always present, as an empty string when a turn has no
+        // stored reasoning: that is what the endpoint itself returns for a
+        // tool call it made without thinking, and a missing key is a 400.
         let mut out = Vec::new();
         // Chat Completions only accepts text content on `role: tool`. Keep
         // every tool result in its strict pairing position, then append the
@@ -144,6 +148,9 @@ impl OpenAiProvider {
                         if !kept.is_empty() {
                             o["tool_calls"] = serde_json::to_value(&kept).unwrap_or(Value::Null);
                         }
+                        if replay_reasoning {
+                            o["reasoning_content"] = json!(m.reasoning.as_deref().unwrap_or(""));
+                        }
                         Some(o)
                     }
                 }
@@ -170,6 +177,26 @@ impl OpenAiProvider {
         out
     }
 
+    /// Whether historical assistant messages carry `reasoning_content`.
+    ///
+    /// DeepSeek's thinking mode rejects a request with tools whose earlier
+    /// assistant turns lack it ("The `reasoning_content` in the thinking mode
+    /// must be passed back to the API", #1773). With it replayed the models
+    /// also stop re-deriving what they already worked out: on a three-turn
+    /// tool task, reasoning tokens fell by 60% (V4.1 Flash) and 51% (V4 Pro)
+    /// at an unchanged cache hit rate, while Kimi K3 / K3.1 Pro showed no
+    /// difference (docs/reasoning-replay-and-prompt-cache.md). Thinking
+    /// switched off needs none, and other hosts keep the lean default.
+    fn replays_reasoning(&self) -> bool {
+        let thinking_off = self.cfg.thinking_enabled == Some(false)
+            || self
+                .cfg
+                .reasoning_effort
+                .as_deref()
+                .is_some_and(|effort| effort.trim().eq_ignore_ascii_case("none"));
+        !thinking_off && crate::provider::is_deepseek_endpoint(&self.cfg.base_url, &self.cfg.model)
+    }
+
     fn build_body(&self, messages: &[Message], tools: &[ToolSchema], stream: bool) -> Value {
         let tools_json: Vec<Value> = tools
             .iter()
@@ -181,7 +208,7 @@ impl OpenAiProvider {
             .collect();
         let mut body = json!({
             "model": self.cfg.model,
-            "messages": Self::sanitize(messages),
+            "messages": Self::sanitize(messages, self.replays_reasoning()),
             "stream": stream,
             "max_tokens": self.cfg.max_tokens,
         });
@@ -1206,11 +1233,14 @@ mod tests {
     fn native_tool_images_follow_the_complete_chat_tool_result_batch() {
         let mut asst = Message::assistant("");
         asst.tool_calls = vec![call("image"), call("text")];
-        let out = OpenAiProvider::sanitize(&[
-            asst,
-            image_tool_result("image"),
-            Message::tool("text", "read", "ok"),
-        ]);
+        let out = OpenAiProvider::sanitize(
+            &[
+                asst,
+                image_tool_result("image"),
+                Message::tool("text", "read", "ok"),
+            ],
+            false,
+        );
 
         let roles: Vec<_> = out.iter().map(|message| message["role"].as_str()).collect();
         assert_eq!(
@@ -1244,7 +1274,7 @@ mod tests {
             Message::tool("a", "read", "ok"),
             // no reply for "b"
         ];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         let asst_json = &out[1];
         let kept = asst_json["tool_calls"].as_array().unwrap();
         assert_eq!(kept.len(), 1);
@@ -1257,7 +1287,7 @@ mod tests {
     fn omits_tool_calls_when_none_answered() {
         let mut asst = Message::assistant("partial");
         asst.tool_calls = vec![call("x")];
-        let out = OpenAiProvider::sanitize(&[asst]);
+        let out = OpenAiProvider::sanitize(&[asst], false);
         assert!(out[0].get("tool_calls").is_none());
         assert_eq!(out[0]["content"], "partial");
     }
@@ -1267,7 +1297,7 @@ mod tests {
     #[test]
     fn drops_orphan_tool_message() {
         let msgs = vec![Message::user("hi"), Message::tool("ghost", "read", "stale")];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["role"], "user");
     }
@@ -1292,7 +1322,7 @@ mod tests {
             Message::tool("ok", "read", "x".repeat(8_000)),
             Message::assistant(""),
         ];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         assert_eq!(out[0]["role"], "user");
         assert_eq!(out[1]["role"], "assistant");
         let kept = out[1]["tool_calls"].as_array().unwrap();
@@ -1315,7 +1345,7 @@ mod tests {
         let mut asst = Message::assistant("");
         asst.tool_calls = vec![call("a")];
         let msgs = vec![asst, Message::tool("a", "read", "ok")];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         assert_eq!(out[0]["tool_calls"].as_array().unwrap().len(), 1);
         assert_eq!(out[1]["tool_call_id"], "a");
     }
@@ -1338,7 +1368,7 @@ mod tests {
             Message::tool("a", "read", "ok"),
             Message::tool("b", "read", "ok"),
         ];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         let kept = out[0]["tool_calls"].as_array().unwrap();
         assert_eq!(kept[0]["function"]["arguments"], "{}");
         assert_eq!(kept[1]["function"]["arguments"], "{}");
@@ -1351,7 +1381,7 @@ mod tests {
         let mut asst = Message::assistant("");
         asst.tool_calls = vec![valid];
         let msgs = vec![asst, Message::tool("a", "read", "ok")];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         assert_eq!(
             out[0]["tool_calls"][0]["function"]["arguments"],
             "{\"path\":\"/tmp/x\"}"
@@ -1369,7 +1399,7 @@ mod tests {
             Message::assistant(""),
             Message::user("continue"),
         ];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         assert_eq!(out.len(), 2);
         assert!(out.iter().all(|m| m["role"] != "assistant"));
     }
@@ -1381,7 +1411,7 @@ mod tests {
         let mut asst = Message::assistant("");
         asst.tool_calls = vec![call("a")];
         let msgs = vec![Message::user("run"), asst, Message::tool("a", "read", "ok")];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         assert_eq!(out.len(), 3);
         assert_eq!(out[1]["role"], "assistant");
         assert_eq!(out[1]["content"], "");
@@ -1407,7 +1437,7 @@ mod tests {
         let mut python_call = call("py");
         python_call.function.name = "python".into();
         asst.tool_calls = vec![python_call];
-        let history = OpenAiProvider::sanitize(&[asst, Message::tool("py", "python", "ok")]);
+        let history = OpenAiProvider::sanitize(&[asst, Message::tool("py", "python", "ok")], false);
         assert_eq!(
             history[0]["tool_calls"][0]["function"]["name"],
             "wisp_python"
@@ -1484,10 +1514,10 @@ mod tests {
         }
     }
 
-    // reasoning_content is never replayed — not even for the most recent turn.
-    // Bulk-replaying past CoT bloats context and reinforces repeat loops; keeping
-    // it off *every* assistant message keeps each one byte-stable across turns so
-    // the provider's prefix cache keeps hitting.
+    // By default reasoning_content is never replayed — not even for the most
+    // recent turn. Bulk-replaying past CoT bloats context; keeping it off
+    // *every* assistant message keeps each one byte-stable across turns so the
+    // provider's prefix cache keeps hitting.
     #[test]
     fn never_replays_reasoning() {
         let mut old = Message::assistant("first");
@@ -1495,12 +1525,112 @@ mod tests {
         let mut recent = Message::assistant("second");
         recent.reasoning = Some("fresh thinking".into());
         let msgs = vec![old, Message::user("more"), recent];
-        let out = OpenAiProvider::sanitize(&msgs);
+        let out = OpenAiProvider::sanitize(&msgs, false);
         assert!(out[0].get("reasoning_content").is_none());
         assert!(
             out[2].get("reasoning_content").is_none(),
             "even the last turn's reasoning is dropped for cache stability"
         );
+        // The default applies to every host that is not known to need it.
+        for (url, model) in [
+            ("https://api.openai.com/v1", "gpt-5.6-sol"),
+            ("https://api.kimi.com/coding/v1", "k3"),
+            ("http://127.0.0.1:3425/v1", "kimi/k3.1-pro"),
+        ] {
+            let mut cfg = crate::ProviderConfig::openai(url, "", model);
+            cfg.reasoning_effort = Some("high".into());
+            let body = OpenAiProvider::new(cfg).build_body(&msgs, &[], true);
+            assert!(
+                body["messages"][0].get("reasoning_content").is_none(),
+                "{url} {model}"
+            );
+        }
+    }
+
+    /// A DeepSeek turn that used tools: thinking, a tool call made without
+    /// thinking (DeepSeek returns `reasoning_content: ""` for it), the tool
+    /// result, the reply, then the next user message.
+    fn deepseek_tool_history() -> Vec<Message> {
+        let mut planned = Message::assistant("");
+        planned.reasoning = Some("need the file list first".into());
+        planned.tool_calls = vec![call("a")];
+        let mut unthought = Message::assistant("");
+        unthought.tool_calls = vec![call("b")];
+        let mut reply = Message::assistant("two files");
+        reply.reasoning = Some("both calls agree".into());
+        vec![
+            Message::user("list the project"),
+            planned,
+            Message::tool("a", "list", "a.txt"),
+            unthought,
+            Message::tool("b", "list", "b.txt"),
+            reply,
+            Message::user("and their sizes?"),
+        ]
+    }
+
+    // #1773: DeepSeek's thinking mode 400s ("The `reasoning_content` in the
+    // thinking mode must be passed back to the API") once a request with tools
+    // has an earlier assistant turn without it.
+    #[test]
+    fn deepseek_thinking_replays_reasoning_on_every_assistant_turn() {
+        let history = deepseek_tool_history();
+        for (url, model) in [
+            ("https://api.deepseek.com", "deepseek-flash"),
+            ("https://api.deepseek.com", "deepseek-v4-pro"),
+            // A gateway id is recognized by its last segment.
+            ("http://127.0.0.1:3425/v1", "deepseek/deepseek-flash"),
+        ] {
+            for effort in [None, Some("high"), Some("max")] {
+                let mut cfg = crate::ProviderConfig::openai(url, "", model);
+                cfg.reasoning_effort = effort.map(str::to_string);
+                let body = OpenAiProvider::new(cfg).build_body(&history, &[], true);
+                let sent = body["messages"].as_array().unwrap();
+                assert_eq!(sent[1]["reasoning_content"], "need the file list first");
+                assert_eq!(
+                    sent[3]["reasoning_content"], "",
+                    "a turn without stored reasoning still carries the key"
+                );
+                assert_eq!(sent[5]["reasoning_content"], "both calls agree");
+                for index in [0, 2, 4, 6] {
+                    assert!(sent[index].get("reasoning_content").is_none());
+                }
+            }
+        }
+    }
+
+    // What an earlier request sent must still be the start of a later one, or
+    // the provider's prompt cache misses from the first difference on.
+    #[test]
+    fn replayed_reasoning_keeps_earlier_requests_a_prefix_of_later_ones() {
+        let history = deepseek_tool_history();
+        for replay in [false, true] {
+            let later = OpenAiProvider::sanitize(&history, replay);
+            for (earlier_len, sent_len) in [(1, 1), (3, 3), (5, 5), (6, 6)] {
+                let earlier = OpenAiProvider::sanitize(&history[..earlier_len], replay);
+                assert_eq!(earlier.len(), sent_len);
+                assert_eq!(earlier[..], later[..sent_len], "replay={replay}");
+            }
+        }
+    }
+
+    // Thinking switched off has nothing to pass back, whichever way it was
+    // switched off; DeepSeek ignores the field there and it is only weight.
+    #[test]
+    fn deepseek_without_thinking_does_not_replay_reasoning() {
+        let history = deepseek_tool_history();
+        let mut reader =
+            crate::ProviderConfig::openai("https://api.deepseek.com", "", "deepseek-flash");
+        reader.thinking_enabled = Some(false);
+        let mut effort_none =
+            crate::ProviderConfig::openai("https://api.deepseek.com", "", "deepseek-flash");
+        effort_none.reasoning_effort = Some("None".into());
+        for cfg in [reader, effort_none] {
+            let body = OpenAiProvider::new(cfg).build_body(&history, &[], true);
+            for message in body["messages"].as_array().unwrap() {
+                assert!(message.get("reasoning_content").is_none());
+            }
+        }
     }
 
     #[test]
