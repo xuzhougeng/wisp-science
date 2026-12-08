@@ -2073,6 +2073,10 @@ fn App() -> impl IntoView {
     // Session history (left sidebar).
     let session_history_cursor = create_rw_signal::<Option<SessionCursor>>(None);
     let session_history_loading = create_rw_signal(false);
+    // Set while a project switch has emptied the sidebar and the new
+    // project's lists have not arrived: nothing is drawn rather than the
+    // previous project's rows or a premature "no conversations" hint.
+    let project_lists_pending = create_rw_signal(false);
     let refresh_session_history = move || {
         refresh_sessions(
             sessions,
@@ -2081,6 +2085,7 @@ fn App() -> impl IntoView {
             session_history_cursor,
             active_session,
             exploration_frames,
+            project_lists_pending,
         )
     };
     let folders = create_rw_signal::<Vec<FolderInfo>>(vec![]);
@@ -12075,6 +12080,23 @@ fn App() -> impl IntoView {
                 collapsed_folders.set(HashSet::new());
                 selecting_workspace_entries.set(false);
                 selected_workspace_paths.set(HashSet::new());
+                // The sidebar's conversations, groups and explorations belong
+                // to the project being left. They are refreshed only after
+                // the backend has opened the target, so empty them now rather
+                // than drawing the old project's rows inside the new shell.
+                // Reopening the project already on screen keeps its lists.
+                let leaving_project = project_info.with_untracked(|project| {
+                    project.as_ref().map(|project| project.id.as_str()) != Some(project_id.as_str())
+                });
+                if leaving_project {
+                    clear_project_lists(ProjectLists {
+                        sessions,
+                        folders,
+                        explorations,
+                        next_cursor: session_history_cursor,
+                        pending: project_lists_pending,
+                    });
+                }
                 project_info.set(None);
                 show_projects.set(false);
 
@@ -12103,6 +12125,16 @@ fn App() -> impl IntoView {
                     ) {
                         return;
                     }
+
+                    // The backend now reads from the target project, so its
+                    // lists can load alongside the metadata instead of after
+                    // the conversation. Anything requested while it was still
+                    // opening may have read the previous project: drop it.
+                    // A failed open reads whatever the backend still has open.
+                    invalidate_project_lists();
+                    refresh_session_history();
+                    refresh_folders(folders);
+                    refresh_explorations(explorations);
 
                     let project_result = match open_result {
                         Ok(_) => invoke_checked("get_project_info", JsValue::UNDEFINED).await,
@@ -12863,6 +12895,7 @@ fn App() -> impl IntoView {
                             session_history_cursor,
                             active_session,
                             exploration_frames,
+                            project_lists_pending,
                         );
                         refresh_folders(folders);
                         if summary.status != "skipped" && !summary.frame_id.is_empty() {
@@ -13494,6 +13527,7 @@ fn App() -> impl IntoView {
                     session_history_cursor,
                     active_session,
                     exploration_frames,
+                    project_lists_pending,
                 );
                 refresh_folders(folders);
             })
@@ -13557,6 +13591,7 @@ fn App() -> impl IntoView {
                 inbox_sessions,
                 rename_session_input, rename_session_target, collapsed_folders, folder_modal_input,
                 folder_modal, demos, session_history_cursor, session_history_loading,
+                project_lists_pending,
                 update_banner,
             }
             open_update=Callback::new(move |_| {
