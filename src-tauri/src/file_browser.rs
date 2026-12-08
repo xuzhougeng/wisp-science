@@ -19,7 +19,7 @@ const OOXML_MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const OOXML_MAX_COMPRESSION_RATIO: u64 = 100;
 
 pub(super) use wisp_dto::{DirEntry, DirectoryListing};
-// The remote file reads are shared with the GPUI host.
+// The remote file reads are shared with the embedded host.
 use wisp_runs::mime::{is_text_mime, is_text_preview_bytes};
 #[cfg(test)]
 use wisp_runs::remote_file::{

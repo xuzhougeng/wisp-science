@@ -1,7 +1,7 @@
 //! What the publication page says about where a piece of evidence came
 //! from: the run that made it, that run's inputs and code, whether its
 //! environment was captured, and how exact the lineage is. Shared by the
-//! WebView's publication workspace and the GPUI desktop's paper page.
+//! WebView's publication workspace and the embedded host.
 
 use crate::{
     canonical_json_sha256, ArtifactCaptureTiming, EvidenceBinding, EvidenceSourceKind,

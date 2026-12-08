@@ -93,8 +93,8 @@ mod timer_tests {
     }
 }
 
-/// The owner mark of a schedule the embedded host (the GPUI desktop's, or a
-/// headless server) made and fires. A row without a mark is the WebView
+/// The owner mark of a schedule the embedded host (a headless server, or the
+/// retired GPUI desktop) made and fires. A row without a mark is the WebView
 /// desktop's, or was made before the hosts were told apart.
 pub const EMBEDDED_SCHEDULE_HOST: &str = "embedded";
 

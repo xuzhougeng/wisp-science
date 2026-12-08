@@ -72,14 +72,6 @@ The workflows are two steps so platform builds cannot overwrite the notes.
    attaches `wisp-science_<version>_android.apk` the same way once
    `ANDROID_RELEASE_ENABLED` is set (see `apps/android/README.md`); the APK has
    no in-app updater, and users install new versions over the old one.
-   **GPUI Release** attaches the GPUI desktop preview the same way, named like
-   the WebView installers with `gpui` added to the product name:
-   `wisp-science-gpui_<version>_aarch64.app.zip` and `_x64.app.zip` (macOS),
-   `_x64.zip` (Windows) and `_amd64.tar.gz` (Linux). These are not update targets:
-   `latest.json` is written by the macOS WebView build from its own
-   `.app.tar.gz` files, and the website's download manifest selects files by
-   their exact `wisp-science_<version>_<suffix>` names, so neither can pick a
-   preview archive.
 
 Manual reruns of a platform workflow require the release from step 1 to
 already exist.
@@ -110,13 +102,12 @@ updater-capable releases use the in-app flow.
 
 ## Desktop frontend migration
 
-SwiftUI and WinUI desktop builds have been retired. Their source, packaging
-scripts and release jobs are removed. Existing published assets remain in
+SwiftUI, WinUI and GPUI desktop builds have been retired. Their source,
+packaging scripts and release jobs are removed. Existing published assets
+(including the GPUI preview archives attached to v1.26.0 and v1.27.0) remain in
 GitHub Releases; immutable download URLs remain readable for past installations.
 New manifests and the download picker offer the supported WebView installers
-and Android APK. GPUI is a preview: each release attaches one archive per
-platform, which the download picker does not offer and the updater does not
-install; see [GPUI desktop](gpui-desktop.md#preview-downloads).
+and Android APK.
 iOS and Android clients continue to use the existing remote-access contracts.
 
 ## Windows code signing

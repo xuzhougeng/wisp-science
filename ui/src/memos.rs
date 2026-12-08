@@ -97,8 +97,7 @@ pub(crate) fn memo_heading(memo: &ProjectMemo) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Case-insensitive match on title and body (`ProjectMemo::matches`, which
-/// the GPUI desktop's memo search uses too).
+/// Case-insensitive match on title and body (`ProjectMemo::matches`).
 pub(crate) fn filter_memos(memos: &[ProjectMemo], query: &str) -> Vec<ProjectMemo> {
     memos
         .iter()

@@ -1,5 +1,5 @@
 //! Reading one file of an SSH host for a preview, shared by the WebView
-//! desktop (`src-tauri/src/file_browser.rs`) and the GPUI host.
+//! desktop (`src-tauri/src/file_browser.rs`) and the embedded host.
 //!
 //! The host is asked with a small POSIX script passed as the remote command
 //! of `ssh`; the file's path goes into the script only single-quoted (or

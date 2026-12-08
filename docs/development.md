@@ -159,8 +159,6 @@ Prerequisites:
 ```bash
 cargo run build      # fast, one-shot desktop build; no watcher or installer
 cargo run build --preview  # optimized installers for local testing; about half the release compile
-cargo run build-gpui # cross-platform GPUI preview; see docs/gpui-desktop.md
-cargo run gpui       # launch the GPUI preview
 cargo run dev        # hot-reload: Trunk serves the UI, Tauri opens the window
 cargo tauri dev      # hot-reload: Trunk serves the UI, Tauri opens the window
 cargo tauri build    # installers under target/release/bundle
@@ -181,20 +179,13 @@ build command again. No development server is needed to launch the result:
 | `cargo run build` (Linux/macOS) | `./target/debug/wisp-tauri` |
 | `cargo run build` (Windows) | `.\target\debug\wisp-tauri.exe` |
 | `cargo run build --preview` | installers under `target/preview/bundle` |
-| `cargo run build-gpui` | `apps/gpui/target/debug/wisp-gpui` (`.exe` on Windows) |
 
-The SwiftUI and WinUI desktop clients and their release jobs have been retired.
-[GPUI desktop](gpui-desktop.md) documents the shared Rust frontend, dependencies,
-configuration, and migration coverage. `build-mac` and `build-win` now explain
-which command replaces them. Mobile clients are unchanged.
+The SwiftUI, WinUI and GPUI desktop clients and their release jobs have been
+retired; the Tauri WebView is the only desktop. `build-mac`, `build-win`,
+`build-gpui` and `gpui` now explain which command replaces them. Mobile clients
+are unchanged.
 
-Use `cargo run build --release` for existing Tauri installers, or
-`cargo run build-gpui --release` for the GPUI executable. The GPUI preview has
-its own Cargo workspace and lockfile; it does not change CLI, server, or Tauri
-build dependencies. WebView installers remain the supported release channel
-until the migration acceptance criteria are met; releases also attach a GPUI
-preview archive per platform, packed by `scripts/package_gpui.py`
-(see [Preview downloads](gpui-desktop.md#preview-downloads)).
+Use `cargo run build --release` for the Tauri installers.
 
 `cargo run build --preview` runs the release pipeline under the `preview`
 Cargo profile (`cargo tauri build -- --profile preview`). `release` compiles
@@ -218,8 +209,7 @@ launcher; use `-p wisp-cli` for the agent or `--workspace` for all Rust crates.
 
 Build routing checks: `cargo test -p wisp-dev` and
 `node --test ui/build-fast.test.mjs` use no real SDKs or network in their test
-cases. GPUI state checks and platform acceptance steps are listed in
-[GPUI desktop](gpui-desktop.md). Local test execution requires explicit permission.
+cases. Local test execution requires explicit permission.
 
 The desktop icon uses the three-wisp design by
 [SpicyChicken6 in Discussion #1154](https://github.com/xuzhougeng/wisp-science/discussions/1154),
@@ -493,8 +483,36 @@ Important data-contract changes after live acceptance:
   enabled public SmallWorld ZINC20 for-sale index and report its name; this is
   not exhaustive ZINC22 coverage. ID and 3D-tranche lookups still support ZINC22.
 
-See the [native migration design](superpowers/specs/2026-09-06-native-bio-services-design.md)
-for architecture and implementation provenance.
+Rules for adding or changing a provider:
+
+- Write it from the operator's published API documentation and record the
+  links and review date beside the implementation. Do not translate other
+  implementations, copy their docstrings or schema JSON, or import their
+  fixtures; tests use synthetic responses in the documented wire format, with
+  no live credentials or copied publications.
+- Each provider owns its endpoint paths, argument validation, pagination and
+  parsing. Tools take scientific identifiers and queries, never arbitrary
+  credential-bearing URLs. Clients and upstream pacing are shared within the
+  host process, not created per tool or conversation; 429 is still handled,
+  since other processes may share the quota.
+- Bound connect time, total duration, retries, response bytes and returned
+  records; retry only transient failures and honour a bounded Retry-After;
+  cancellation stops further pages and retries.
+- Report requested and returned identifiers, missing records and whether more
+  exists. An unknown total is not zero and a capped page is not a complete
+  dataset. Upstream errors returned with HTTP 200 are failures
+  (`ToolResult::fail`), not success-shaped text.
+- Results carry the provider, upstream identifiers and source links. Querying
+  does not persist `Paper`, `Artifact` or `DataAsset` records; large payloads
+  (full text, alignments, structures) need an explicit, bounded operation.
+  Metadata availability, accessible full text and reuse permission are
+  distinct.
+- Set `read_only()` per operation (a job submission or upload is not read-only)
+  and keep `defer_schema()` so discovery stays behind `search_mcp_tools`. Keep
+  domain slugs and the `mcp_bio` identity that connector settings, grants and
+  delegated capabilities depend on; native tools must not bypass tool denial,
+  planning mode, connector disabling or delegated limits. Never log URLs or
+  bodies that carry keys.
 
 `WISP_MCP_PKG=mcp_pubmed` (or any `mcp_<domain>`) selects the native catalog for
 that package. `mcp_bio` selects every implemented domain. `WISP_MCP_COMMAND`
@@ -536,7 +554,6 @@ wisp-science/
 │  ├─ wisp-dto/     Shared data contracts for UI and application services
 │  └─ wisp-cli/     `wisp-science` headless binary
 ├─ src-tauri/       Tauri v2 desktop shell (commands + agent event stream)
-├─ apps/gpui/       Cross-platform GPUI desktop preview
 ├─ apps/ios/        SwiftUI remote mobile client
 ├─ apps/android/    Kotlin / Compose remote mobile client
 ├─ ui/              Leptos CSR frontend (built by Trunk, loaded in WebView2)
@@ -556,9 +573,8 @@ wisp-science/
   counts, stars, sync metadata, and best-effort enrichment fallbacks are preserved.
   `projects::project_status_counts` also serves the desktop's individual project
   summaries. This crate has no Tauri or Leptos dependency and does not open a
-  separate database. GPUI uses the in-process Rust host and the shared DTOs;
-  the `wisp-service` JSONL boundary remains available for project-browser consumers.
-  See [GPUI desktop](gpui-desktop.md) and [project-browser protocol](native-project-browser.md).
+  separate database. The `wisp-service` JSONL boundary remains available for
+  project-browser consumers; see [project-browser protocol](native-project-browser.md).
 - **Agent loop** (`wisp-core::agent`): read → think → tool-call → verify,
   streaming tokens to an `Output` sink. Stops on `attempt_completion` or when
   the model returns no tool calls.

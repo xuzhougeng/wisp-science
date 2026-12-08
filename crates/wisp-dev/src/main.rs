@@ -6,9 +6,6 @@ const HELP: &str = "Repository commands:
   cargo run build                 Build the WebView desktop once (debug, no installer)
   cargo run build --preview       Build optimized installers faster for local testing
   cargo run build --release       Build release installers using the existing Tauri pipeline
-  cargo run build-gpui            Build the cross-platform GPUI desktop (debug)
-  cargo run build-gpui --release  Build the GPUI desktop in release mode
-  cargo run gpui                  Launch the GPUI desktop
   cargo run dev [TAURI OPTIONS]   Run the desktop with hot reload
 
 Builds do not launch the app or watch source changes. See docs/development.md
@@ -56,7 +53,7 @@ impl Step {
     }
 }
 
-fn plan(args: &[OsString], os: &str) -> Result<Step, String> {
+fn plan(args: &[OsString]) -> Result<Step, String> {
     let name = args.first().and_then(|arg| arg.to_str()).unwrap_or("");
     let options = args.get(1..).unwrap_or_default();
     let mut step = match name {
@@ -78,27 +75,8 @@ fn plan(args: &[OsString], os: &str) -> Result<Step, String> {
                 ],
             ),
         },
-        "build-gpui" | "gpui" => {
-            let release = release_option(options)?;
-            if !matches!(os, "macos" | "windows" | "linux") {
-                return Err("GPUI desktop requires macOS, Windows, or Linux.".into());
-            }
-            let mut step = Step::new(
-                "cargo",
-                &[
-                    if name == "gpui" { "run" } else { "build" },
-                    "--locked",
-                    "--manifest-path",
-                    "apps/gpui/Cargo.toml",
-                ],
-            );
-            if release {
-                step.args.push("--release".into());
-            }
-            step
-        }
-        "build-win" | "build-mac" => {
-            return Err("The SwiftUI and WinUI desktops have been retired. Use cargo run build-gpui on macOS, Windows, or Linux; see docs/gpui-desktop.md.".into());
+        "build-win" | "build-mac" | "build-gpui" | "gpui" => {
+            return Err("The SwiftUI, WinUI and GPUI desktops have been retired. Use cargo run build for the WebView desktop; see docs/development.md.".into());
         }
         "dev" => {
             let mut step = Step::new("cargo", &["tauri", "dev"]);
@@ -149,14 +127,6 @@ fn build_mode(args: &[OsString]) -> Result<BuildMode, String> {
     }
 }
 
-fn release_option(args: &[OsString]) -> Result<bool, String> {
-    match args {
-        [] => Ok(false),
-        [arg] if arg == "--release" => Ok(true),
-        _ => Err("expected no options or --release; use cargo run -- --help for usage".into()),
-    }
-}
-
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args
@@ -166,7 +136,7 @@ fn main() {
         print!("{HELP}");
         return;
     }
-    let step = match plan(&args, std::env::consts::OS) {
+    let step = match plan(&args) {
         Ok(step) => step,
         Err(error) => {
             eprintln!("{error}");
@@ -208,41 +178,39 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn task(args: &[&str], os: &str) -> Result<Step, String> {
-        plan(&args.iter().map(OsString::from).collect::<Vec<_>>(), os)
+    fn task(args: &[&str]) -> Result<Step, String> {
+        plan(&args.iter().map(OsString::from).collect::<Vec<_>>())
     }
 
     #[test]
-    fn fast_build_is_one_shot_and_uses_the_checked_in_catalog_on_all_hosts() {
-        for os in ["windows", "macos", "linux"] {
-            let step = task(&["build"], os).unwrap();
-            assert_eq!(step.program, "cargo");
-            assert_eq!(
-                step.args,
-                [
-                    "tauri",
-                    "build",
-                    "--debug",
-                    "--no-bundle",
-                    "--config",
-                    "src-tauri/tauri.fast.conf.json"
-                ]
-            );
-            let command = step.command(Path::new("repo with spaces"));
-            assert_eq!(
-                command.get_current_dir(),
-                Some(Path::new("repo with spaces"))
-            );
-            assert!(command
-                .get_envs()
-                .any(|(key, value)| key == "WISP_CATALOG_OFFLINE"
-                    && value == Some(std::ffi::OsStr::new("1"))));
-        }
+    fn fast_build_is_one_shot_and_uses_the_checked_in_catalog() {
+        let step = task(&["build"]).unwrap();
+        assert_eq!(step.program, "cargo");
+        assert_eq!(
+            step.args,
+            [
+                "tauri",
+                "build",
+                "--debug",
+                "--no-bundle",
+                "--config",
+                "src-tauri/tauri.fast.conf.json"
+            ]
+        );
+        let command = step.command(Path::new("repo with spaces"));
+        assert_eq!(
+            command.get_current_dir(),
+            Some(Path::new("repo with spaces"))
+        );
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "WISP_CATALOG_OFFLINE"
+                && value == Some(std::ffi::OsStr::new("1"))));
     }
 
     #[test]
     fn release_keeps_the_existing_tauri_pipeline() {
-        let step = task(&["build", "--release"], "linux").unwrap();
+        let step = task(&["build", "--release"]).unwrap();
         assert_eq!(step.args, ["tauri", "build"]);
         assert!(!step.fast_build);
         assert!(step.command(Path::new(".")).get_envs().next().is_none());
@@ -250,73 +218,39 @@ mod tests {
 
     #[test]
     fn preview_runs_the_release_pipeline_under_the_preview_profile() {
-        for os in ["windows", "macos", "linux"] {
-            let step = task(&["build", "--preview"], os).unwrap();
-            assert_eq!(step.program, "cargo");
-            assert_eq!(step.args, ["tauri", "build", "--", "--profile", "preview"]);
-            // Not the debug fast path: bundles are built and the catalog is fetched.
-            assert!(!step.fast_build);
-            assert!(step.command(Path::new(".")).get_envs().next().is_none());
-        }
+        let step = task(&["build", "--preview"]).unwrap();
+        assert_eq!(step.program, "cargo");
+        assert_eq!(step.args, ["tauri", "build", "--", "--profile", "preview"]);
+        // Not the debug fast path: bundles are built and the catalog is fetched.
+        assert!(!step.fast_build);
+        assert!(step.command(Path::new(".")).get_envs().next().is_none());
     }
 
     #[test]
-    fn gpui_build_and_launch_use_the_same_workspace_on_every_desktop() {
-        for os in ["macos", "windows", "linux"] {
-            for (name, command) in [("build-gpui", "build"), ("gpui", "run")] {
-                let debug = task(&[name], os).unwrap();
-                assert_eq!(debug.program, "cargo");
-                assert_eq!(
-                    debug.args,
-                    [
-                        command,
-                        "--locked",
-                        "--manifest-path",
-                        "apps/gpui/Cargo.toml"
-                    ]
-                );
-                assert!(!debug.fast_build);
-                let release = task(&[name, "--release"], os).unwrap();
-                assert_eq!(release.args.last().unwrap(), "--release");
-            }
-        }
-        assert!(task(&["build-gpui"], "android").is_err());
-    }
-
-    #[test]
-    fn retired_commands_explain_the_replacement_on_every_host() {
-        for os in ["macos", "windows", "linux"] {
-            for name in ["build-mac", "build-win"] {
-                assert!(task(&[name], os).unwrap_err().contains("build-gpui"));
-            }
+    fn retired_commands_explain_the_replacement() {
+        for name in ["build-mac", "build-win", "build-gpui", "gpui"] {
+            let error = task(&[name]).unwrap_err();
+            assert!(error.contains("retired"));
+            assert!(error.contains("cargo run build "));
         }
     }
 
     #[test]
     fn rejects_misspelled_or_conflicting_build_options() {
-        for name in ["build", "build-gpui", "gpui"] {
-            for args in [
-                vec![name, "--relase"],
-                vec![name, "--release", "--debug"],
-                vec![name, "--release", "--release"],
-            ] {
-                assert!(task(&args, "windows").is_err());
-            }
-        }
         for args in [
+            vec!["build", "--relase"],
+            vec!["build", "--release", "--debug"],
+            vec!["build", "--release", "--release"],
             vec!["build", "--preview", "--release"],
             vec!["build", "--preview", "--preview"],
-            // GPUI has its own workspace and no preview profile.
-            vec!["build-gpui", "--preview"],
-            vec!["gpui", "--preview"],
         ] {
-            assert!(task(&args, "windows").is_err());
+            assert!(task(&args).is_err());
         }
     }
 
     #[test]
     fn dev_preserves_tauri_options_without_building_the_cli() {
-        let step = task(&["dev", "--no-watch"], "linux").unwrap();
+        let step = task(&["dev", "--no-watch"]).unwrap();
         assert_eq!(step.args, ["tauri", "dev", "--no-watch"]);
         assert!(!step.fast_build);
     }
@@ -330,7 +264,7 @@ mod tests {
             vec!["rpc"],
             vec!["login", "chatgpt"],
         ] {
-            let step = task(&args, "linux").unwrap();
+            let step = task(&args).unwrap();
             assert_eq!(step.program, "cargo");
             assert!(step.args.contains(&"wisp-cli".into()));
             assert_eq!(&step.args[9..], args);

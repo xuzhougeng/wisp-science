@@ -1140,6 +1140,29 @@ fn renderer_health_accepts_partial_numeric_snapshots() {
             .media_blob_urls,
         0
     );
+    assert_eq!(snapshot.slow_frames, 0);
+    assert!(snapshot.hotspots.is_empty());
+    let attributed = serde_json::from_value::<wisp_dto::UiHealthSnapshot>(serde_json::json!({
+        "sampledFrames": 900, "slowFrames": 7,
+        "hotspots": [
+            { "kind": "stall", "label": "event:agent.ToolResult", "count": 4, "slow": 4,
+              "totalMs": 610, "slowMs": 610, "maxMs": 240 },
+            { "kind": "ipc", "label": "load_session" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(attributed.sampled_frames, 900);
+    assert_eq!(attributed.slow_frames, 7);
+    assert_eq!(attributed.hotspots.len(), 2);
+    assert_eq!(attributed.hotspots[0].kind, "stall");
+    assert_eq!(attributed.hotspots[0].label, "event:agent.ToolResult");
+    assert_eq!(attributed.hotspots[0].slow_ms, 610);
+    assert_eq!(attributed.hotspots[0].max_ms, 240);
+    assert_eq!(attributed.hotspots[1].count, 0);
+    assert_eq!(
+        serde_json::to_value(&attributed).unwrap()["hotspots"][0]["slowMs"],
+        610
+    );
     let encoded = serde_json::to_value(snapshot).unwrap();
     assert_eq!(encoded["timerLagMs"], 850);
     assert_eq!(encoded["firstFault"], "");

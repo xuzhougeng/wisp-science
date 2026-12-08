@@ -3509,6 +3509,7 @@ body { font-size: var(--ui-font-size, 14px); }
 .general-settings-pane > * { flex-shrink: 0; }
 .general-preferences,
 .general-settings-pane > .local-environment,
+.general-settings-pane > .perf-diagnostics,
 .network-settings-pane > .network-settings {
   min-width: 0; margin: 0; padding: 22px 24px;
   border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev);
@@ -3539,6 +3540,22 @@ body { font-size: var(--ui-font-size, 14px); }
 .general-settings-pane .row.general-preferences-footer { align-items: center; margin-top: 20px; padding-top: 16px; }
 .general-preferences-footer > .settings-field-hint { flex: 1; margin-right: auto; min-width: 160px; }
 .general-settings-pane .local-environment > .hint { margin: -4px 0 16px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.6; }
+/* General → Performance diagnostics: the attributed table from ui/src/perf.js. */
+.perf-diagnostics .perf-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.perf-diagnostics h3 { margin: 0; font-size: calc(15px * var(--ui-font-scale, 1)); font-weight: 600; }
+.perf-diagnostics .perf-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.perf-diagnostics .perf-actions button { padding: 7px 12px; font-size: calc(12px * var(--ui-font-scale, 1)); }
+.perf-diagnostics p { margin: 0 0 12px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.6; }
+.perf-diagnostics p:last-child { margin-bottom: 0; }
+.perf-diagnostics .perf-table-wrap { min-width: 0; max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.perf-diagnostics thead th { position: sticky; top: 0; background: var(--bg-elev); }
+.perf-diagnostics table { width: 100%; border-collapse: collapse; font-size: calc(12px * var(--ui-font-scale, 1)); }
+.perf-diagnostics th, .perf-diagnostics td { padding: 7px 10px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.perf-diagnostics tbody tr:last-child td { border-bottom: 0; }
+.perf-diagnostics th { color: var(--text-muted); font-weight: 500; }
+.perf-diagnostics .num { text-align: right; font-variant-numeric: tabular-nums; }
+.perf-diagnostics .perf-label { font-family: var(--font-mono); }
+.perf-diagnostics tr.slow .perf-label { color: var(--warn); }
 .general-settings-pane .environment-paths { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .general-settings-pane .environment-paths > div { padding: 9px 12px; grid-template-columns: 70px minmax(0, 1fr); border-bottom: 1px solid var(--border); }
 .general-settings-pane .environment-paths > div:last-child { border-bottom: 0; }
@@ -3571,7 +3588,7 @@ body { font-size: var(--ui-font-size, 14px); }
 }
 @media (max-width: 850px) {
   .general-settings-pane { padding: 16px; gap: 16px; }
-  .general-preferences, .general-settings-pane > .local-environment, .network-settings-pane > .network-settings { padding: 18px 16px; }
+  .general-preferences, .general-settings-pane > .local-environment, .general-settings-pane > .perf-diagnostics, .network-settings-pane > .network-settings { padding: 18px 16px; }
   .network-settings-pane { padding: 16px; gap: 16px; }
   .network-settings-pane .network-proxy { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .network-settings-pane .network-proxy > .settings-field-hint { margin-top: 0; }

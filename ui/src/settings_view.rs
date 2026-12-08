@@ -3433,6 +3433,7 @@ pub(super) fn SettingsView(
                         </div>
                         </section>
                         <crate::overlays::LocalEnvironmentPanel locale=locale bootstrap=bootstrap />
+                        <crate::perf_view::PerformanceDiagnosticsPanel locale=locale />
                     </div>
                 }.into_view())}
                 {move || (settings_section.get() == "network").then(|| view! {

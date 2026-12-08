@@ -42,8 +42,8 @@ pub(crate) fn start_scheduler(app: &AppHandle) {
 async fn fire_due_schedules(app: &AppHandle) {
     let state = app.state::<AppState>();
     let now = chrono::Utc::now().timestamp();
-    // Rows the embedded host (the GPUI desktop) marked as its own are fired
-    // there, never here.
+    // Rows the embedded host (a headless server, or the retired GPUI desktop)
+    // marked as its own are fired there, never here.
     let due = match state.store.due_schedules_for_host(now, None).await {
         Ok(due) => due,
         Err(error) => {
@@ -593,7 +593,7 @@ pub(crate) async fn run_schedule_now(
 ) -> Result<(), String> {
     let schedule = load_schedule(&state, &id).await?;
     if !wisp_store::schedule_fired_by(&schedule, None) {
-        return Err("This task belongs to the GPUI desktop and runs there.".into());
+        return Err("This task belongs to the embedded Wisp host and runs there.".into());
     }
     if schedule.replace_previous_turn {
         return fire_session_timer(&app, &state, schedule, false).await;

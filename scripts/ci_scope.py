@@ -8,13 +8,13 @@ import subprocess
 
 
 SCOPES = (
-    "rust", "headless", "desktop", "ui", "gpui", "ios", "release_notes",
+    "rust", "headless", "desktop", "ui", "ios", "release_notes",
     "frontend_assets", "relay_worker",
 )
 ALL = frozenset(SCOPES)
 APPLICATIONS = ALL - {"release_notes", "frontend_assets", "relay_worker"}
-BACKEND = frozenset({"rust", "headless", "desktop", "gpui"})
-TEST = ALL - {"gpui", "ios"}
+BACKEND = frozenset({"rust", "headless", "desktop"})
+TEST = ALL - {"ios"}
 
 
 def scopes_for_path(path):
@@ -25,13 +25,8 @@ def scopes_for_path(path):
         return TEST
     if path == ".github/workflows/ios.yml" or path.startswith("apps/ios/"):
         return {"ios"}
-    if path == ".github/workflows/gpui.yml" or path.startswith("apps/gpui/"):
-        return {"gpui"}
     if path.startswith("apps/android/") or path == ".github/workflows/android.yml":
         return set()  # android.yml has its own path filters.
-    if path in {".github/workflows/release-gpui.yml", "scripts/package_gpui.py",
-                "scripts/test_package_gpui.py"}:
-        return set()  # release-gpui.yml has its own path filters.
     if path.startswith("crates/wisp-sync/cloudflare/"):
         return {"relay_worker"}
     if path.startswith(("crates/wisp-dto/", "crates/wisp-sync/", "src-tauri/", "contracts/", ".cargo/")):

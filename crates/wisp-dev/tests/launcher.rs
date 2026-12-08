@@ -8,14 +8,13 @@ fn help_works_without_any_build_sdks() {
         .unwrap();
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
-    for command in ["cargo run build", "cargo run build-gpui", "cargo run gpui"] {
-        assert!(help.contains(command));
-    }
+    assert!(help.contains("cargo run build"));
+    assert!(!help.contains("gpui"));
 }
 
 #[test]
 fn retired_native_builds_explain_the_replacement_without_starting_a_build() {
-    for command in ["build-mac", "build-win"] {
+    for command in ["build-mac", "build-win", "build-gpui", "gpui"] {
         let output = Command::new(env!("CARGO_BIN_EXE_wisp-dev"))
             .env("CARGO", "this-build-tool-must-not-be-started")
             .arg(command)
@@ -23,7 +22,7 @@ fn retired_native_builds_explain_the_replacement_without_starting_a_build() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
         let error = String::from_utf8(output.stderr).unwrap();
-        assert!(error.contains("build-gpui"));
+        assert!(error.contains("cargo run build "));
         assert!(error.contains("retired"));
     }
 }

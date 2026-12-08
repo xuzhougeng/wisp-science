@@ -3,7 +3,7 @@
 //! by kind with the links leaving them, and the fixed overview layout — a
 //! column per kind that has nodes, a row per node in stored order, and each
 //! edge's route as lines and cubic curves. Drawing stays with the client:
-//! the WebView writes a route as an SVG path, the GPUI desktop paints it.
+//! the WebView writes a route as an SVG path.
 use crate::{ResearchEdge, ResearchGraph, ResearchNode};
 use std::collections::HashMap;
 

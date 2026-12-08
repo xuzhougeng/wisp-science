@@ -93,6 +93,11 @@ no message content or session identifiers are added. Feedback automatically
 attaches the current numeric performance summary alongside startup information. A switch may have a cache
 publication followed by a hydrated publication, so two projections can be normal.
 
+These counters say how long the worst stall was, not what caused it. The
+snapshot's `hotspots`, the same rows in feedback, and Settings → General →
+Performance diagnostics name the work that was over budget; see
+[Performance diagnostics](performance-diagnostics.md).
+
 With permission to run tests, use the store index/backup tests, shared app query
 tests, transcript projection/cache unit tests, and Playwright
 `session-hydration.spec.ts` and `performance-diagnostics.spec.ts`. For polling,

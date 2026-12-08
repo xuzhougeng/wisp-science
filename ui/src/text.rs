@@ -503,6 +503,7 @@ pub(crate) fn md_to_html(src: &str) -> String {
 
 fn md_to_html_uncached(src: &str) -> String {
     use pulldown_cmark::{html, Options, Parser};
+    let _perf = crate::bindings::perf_scope("markdown.render");
     let src = preprocess_markdown(src);
     let src = fence_identifier_line_runs(src.as_ref());
     let mut opts = Options::empty();
@@ -2005,7 +2006,7 @@ pub(crate) fn runtime_language(path: &str) -> Option<&'static str> {
     }
 }
 
-// Which code a caret or selection runs is shared with the GPUI desktop.
+// Which code a caret or selection runs lives in `wisp-dto`.
 #[cfg(test)]
 use wisp_dto::source_run::SourceExecution;
 pub(crate) use wisp_dto::source_run::{source_execution, source_selection};

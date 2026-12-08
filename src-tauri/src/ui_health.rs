@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
-use wisp_dto::UiHealthSnapshot;
+use wisp_dto::{UiHealthSnapshot, UiPerfHotspot};
 
 const STALE: Duration = Duration::from_secs(60);
 const COOLDOWN: Duration = Duration::from_secs(120);
@@ -13,6 +13,29 @@ const COOLDOWN: Duration = Duration::from_secs(120);
 /// Upper bound on the fault text kept from a heartbeat (the sender already
 /// sends one line of at most 160 characters).
 const FAULT_MAX_CHARS: usize = 200;
+
+/// Upper bounds on the attributed performance lines kept from a heartbeat (the
+/// sender already sends at most 8 lines with labels of at most 48 characters).
+const HOTSPOTS_MAX: usize = 8;
+const HOTSPOT_LABEL_MAX_CHARS: usize = 64;
+
+/// Keep only the characters a code-defined label can contain, so a heartbeat
+/// cannot carry free text into the log through a label.
+fn bounded_label(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '#' | '-' | ' '))
+        .take(HOTSPOT_LABEL_MAX_CHARS)
+        .collect()
+}
+
+fn bounded_hotspots(mut hotspots: Vec<UiPerfHotspot>) -> Vec<UiPerfHotspot> {
+    hotspots.truncate(HOTSPOTS_MAX);
+    for hotspot in &mut hotspots {
+        hotspot.kind = bounded_label(&hotspot.kind);
+        hotspot.label = bounded_label(&hotspot.label);
+    }
+    hotspots
+}
 
 fn bounded_fault(text: &str) -> String {
     text.lines()
@@ -119,6 +142,7 @@ pub(crate) fn ui_heartbeat(window: WorkspaceSurface, snapshot: Option<UiHealthSn
     let mut snapshot = snapshot.unwrap_or_default();
     snapshot.first_fault = bounded_fault(&snapshot.first_fault);
     snapshot.first_invalid_args = bounded_fault(&snapshot.first_invalid_args);
+    snapshot.hotspots = bounded_hotspots(std::mem::take(&mut snapshot.hotspots));
     // Once per document: the minute summary repeats the counters, the fault
     // text only needs one line to find.
     if health.snapshot.first_fault.is_empty() && !snapshot.first_fault.is_empty() {
@@ -236,6 +260,30 @@ mod tests {
         );
         let long = "字".repeat(FAULT_MAX_CHARS + 5);
         assert_eq!(bounded_fault(&long).chars().count(), FAULT_MAX_CHARS);
+    }
+
+    #[test]
+    fn hotspots_keep_a_bounded_count_of_code_shaped_labels() {
+        let hotspot = |label: &str| UiPerfHotspot {
+            kind: "block".into(),
+            label: label.into(),
+            slow: 1,
+            ..Default::default()
+        };
+        let mut sent = vec![
+            hotspot("event:agent.ToolResult"),
+            hotspot("click button.side-row#x"),
+            hotspot("private \"text\"\n/Users/me/笔记.md"),
+            hotspot(&"a".repeat(HOTSPOT_LABEL_MAX_CHARS + 5)),
+        ];
+        sent.extend((0..HOTSPOTS_MAX).map(|_| hotspot("transcript.project")));
+        let kept = bounded_hotspots(sent);
+        assert_eq!(kept.len(), HOTSPOTS_MAX);
+        assert_eq!(kept[0].label, "event:agent.ToolResult");
+        assert_eq!(kept[1].label, "click button.side-row#x");
+        assert_eq!(kept[2].label, "private textUsersme.md");
+        assert_eq!(kept[3].label.len(), HOTSPOT_LABEL_MAX_CHARS);
+        assert_eq!(kept[0].slow, 1);
     }
 
     #[test]
