@@ -13197,7 +13197,10 @@ fn App() -> impl IntoView {
         {move || uploads_open.get().then(|| project_info.get()).flatten().map(|project| view! {
             <uploads::UploadsModal locale=locale project_name=project.name
                 on_close=Callback::new(move |_| uploads_open.set(false))
-                on_open=Callback::new(move |target: ModalArtifact| modal_artifact.set(Some(target))) />
+                on_open=Callback::new(move |target: ModalArtifact| modal_artifact.set(Some(target)))
+                can_attach=Signal::derive(move || !composer_blocked())
+                attached_paths=Signal::derive(move || attachments.with(|items| attachment_paths(items)))
+                on_attach=Callback::new(move |path: String| { let _ = attach_ready_path(attachments, path); }) />
         })}
         {move || project_chat_search_open.get().then(|| project_info.get()).flatten().map(|project| view! {
             <project_chat_search::ProjectChatSearch project_id=project.id project_name=project.name locale=locale

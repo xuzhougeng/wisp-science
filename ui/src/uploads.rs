@@ -67,12 +67,28 @@ pub(crate) fn upload_preview_target(item: &ArtifactInfo) -> (String, String, Str
     )
 }
 
+/// Workspace path the composer attaches for one upload: the same path its
+/// original upload put on the message (`uploads/...`), so re-attaching an
+/// upload and uploading it fresh produce the same chip.
+pub(crate) fn upload_attachment_path(item: &ArtifactInfo) -> String {
+    item.location
+        .clone()
+        .or_else(|| item.logical_path.clone())
+        .unwrap_or_else(|| item.path.clone())
+}
+
 #[component]
 pub(crate) fn UploadsModal(
     locale: RwSignal<Locale>,
     project_name: String,
     on_close: Callback<()>,
     on_open: Callback<(String, String, String)>,
+    /// False while the composer cannot take attachments (archived or locked
+    /// conversation, review in progress, an upload already running).
+    can_attach: Signal<bool>,
+    /// Paths already attached to the message being written.
+    attached_paths: Signal<Vec<String>>,
+    on_attach: Callback<String>,
 ) -> impl IntoView {
     let query = create_rw_signal(String::new());
     let filter = create_rw_signal(UploadFilter::All);
@@ -229,21 +245,55 @@ pub(crate) fn UploadsModal(
                         let size = item.size_bytes.filter(|n| *n >= 0).map(|n| format_bytes(n as u64));
                         let location = item.logical_path.clone().or_else(|| item.location.clone()).unwrap_or_default();
                         let selected = item.clone();
+                        let attach_path = upload_attachment_path(&item);
+                        let attached_path = attach_path.clone();
+                        let attach_name = item.name.clone();
+                        let is_attached = Signal::derive(move || {
+                            attached_paths.with(|paths| paths.iter().any(|path| path == &attached_path))
+                        });
+                        let attach_label = move || {
+                            let loc = locale.get();
+                            if is_attached.get() {
+                                t(loc, "uploads.attached")
+                            } else if can_attach.get() {
+                                t(loc, "uploads.attach")
+                            } else {
+                                t(loc, "uploads.attach_unavailable")
+                            }
+                        };
                         view! {
-                            <button type="button" class="uploads-row" class:active=move || active.get() == index
-                                data-upload-id=item.id.clone() title=location
-                                on:mousemove=move |_| active.set(index)
-                                on:click=move |_| open_item(&selected)>
-                                <span class="uploads-preview">{preview}</span>
-                                <span class="uploads-text">
-                                    <span class="uploads-name">{item.name.clone()}</span>
-                                    <span class="uploads-meta">
-                                        <span class="uploads-session">{session}</span>
-                                        <time>{format_message_datetime(item.ts, loc)}</time>
-                                        {size.map(|size| view! { <span>{size}</span> })}
+                            <div class="uploads-row" class:active=move || active.get() == index
+                                data-upload-id=item.id.clone()
+                                on:mousemove=move |_| active.set(index)>
+                                <button type="button" class="uploads-open" title=location
+                                    on:click=move |_| open_item(&selected)>
+                                    <span class="uploads-preview">{preview}</span>
+                                    <span class="uploads-text">
+                                        <span class="uploads-name">{item.name.clone()}</span>
+                                        <span class="uploads-meta">
+                                            <span class="uploads-session">{session}</span>
+                                            <time>{format_message_datetime(item.ts, loc)}</time>
+                                            {size.map(|size| view! { <span>{size}</span> })}
+                                        </span>
                                     </span>
-                                </span>
-                            </button>
+                                </button>
+                                <button type="button" class="uploads-attach"
+                                    class:attached=move || is_attached.get()
+                                    disabled=move || is_attached.get() || !can_attach.get()
+                                    title=attach_label
+                                    aria-label=move || format!("{}: {attach_name}", attach_label())
+                                    on:click=move |ev| {
+                                        ev.stop_propagation();
+                                        on_attach.call(attach_path.clone());
+                                    }>
+                                    {move || compose_icon(if is_attached.get() { "check" } else { "attach" })}
+                                    <span>{move || if is_attached.get() {
+                                        t(locale.get(), "uploads.attached")
+                                    } else {
+                                        t(locale.get(), "uploads.attach")
+                                    }}</span>
+                                </button>
+                            </div>
                         }
                     }).collect_view()}
                 </div>
@@ -301,6 +351,17 @@ mod tests {
         for item in [&pasted, &table, &unnamed] {
             assert!(upload_matches_filter(item, UploadFilter::All));
         }
+    }
+
+    #[test]
+    fn reattaching_an_upload_uses_its_workspace_path() {
+        let mut item = upload("counts.csv", "text/csv");
+        item.location = Some("uploads/counts.csv".into());
+        assert_eq!(upload_attachment_path(&item), "uploads/counts.csv");
+        item.location = None;
+        assert_eq!(upload_attachment_path(&item), "uploads/counts.csv");
+        item.logical_path = None;
+        assert_eq!(upload_attachment_path(&item), "/project/uploads/counts.csv");
     }
 
     #[test]
