@@ -16,6 +16,7 @@
 use crate::output::Output;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::Arc;
 use wisp_llm::{Content, Message, Part, Provider, Role, ToolCall, ToolSchema};
 use wisp_tools::ToolSchemaOrigin;
 
@@ -375,6 +376,59 @@ fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
+/// Host context that was sent before `messages[at]` in an earlier turn and
+/// keeps that place in every later request.
+///
+/// A provider's prompt cache matches a request against the start of earlier
+/// ones. Context that is sent before the user's message for one turn and then
+/// taken away changes the request at that point, so everything after it (the
+/// whole turn it belonged to) is billed as uncached input on the next turn.
+/// Leaving it where it was sent keeps each request a continuation of the last.
+#[derive(Clone)]
+struct PinnedContext {
+    at: usize,
+    /// Fingerprints of `messages[at - 1]` and `messages[at]` when pinned. A
+    /// pin whose neighbours changed (rewind, repair, a replaced system prompt)
+    /// has lost its place and is dropped.
+    before: Option<u64>,
+    anchor: Option<u64>,
+    message: Arc<Message>,
+    standing: Option<StandingMark>,
+}
+
+#[derive(Clone)]
+enum StandingMark {
+    Set(String),
+    Retract(String),
+}
+
+/// A place in the history: before `messages[at]`, with the fingerprints of
+/// the messages on either side when it was taken.
+#[derive(Clone, Copy)]
+struct TurnAnchor {
+    at: usize,
+    before: Option<u64>,
+    anchor: Option<u64>,
+}
+
+/// Standing context queued for the turn being prepared; see
+/// [`ContextManager::inject_standing`].
+struct StandingEntry {
+    key: String,
+    message: Arc<Message>,
+    retract: bool,
+}
+
+fn message_fingerprint(message: &Message) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    message.role.hash(&mut hasher);
+    message.content.as_text().hash(&mut hasher);
+    message.tool_call_id.hash(&mut hasher);
+    message.tool_calls.len().hash(&mut hasher);
+    hasher.finish()
+}
+
 pub struct ContextManager {
     pub messages: Vec<Message>,
     pub max_context: usize,
@@ -399,6 +453,22 @@ pub struct ContextManager {
     /// Later injections (for example image observations or review corrections)
     /// stay at the tail where they were added.
     runtime_prefix_len: usize,
+    /// `messages.len()` when the host marked this turn's context as belonging
+    /// before the user's request; `None` for a turn with no new request (a
+    /// resume), whose context goes to the tail.
+    prefix_mark: Option<usize>,
+    /// Where this turn's prefixed context is sent: fixed at the turn's first
+    /// request so a user message appended mid-turn cannot move it.
+    turn_anchor: Option<TurnAnchor>,
+    /// A model request was prepared since the turn's context was cleared.
+    turn_requested: bool,
+    /// Standing context queued for this turn, before deduplication.
+    standing_queue: Vec<StandingEntry>,
+    /// This turn is sent without earlier turns' pinned context; see
+    /// `withhold_earlier_context`.
+    withhold_pinned: bool,
+    /// Earlier turns' context, ordered by `at`.
+    pinned_context: Vec<PinnedContext>,
     /// Whether the model this context is about to be sent to accepts image
     /// content parts. Set per turn from the active profile; `true` by default
     /// so anything that builds a context without asking keeps sending images.
@@ -407,8 +477,9 @@ pub struct ContextManager {
     /// Keeping only the prefix length avoids cloning the full conversation on
     /// every agent-loop iteration.
     last_request_message_count: Option<usize>,
-    last_request_runtime_injections: Vec<Message>,
-    last_request_runtime_prefix_len: usize,
+    /// Context sent before `messages[index]`, and after the last message.
+    last_request_inserts: Vec<(usize, Arc<Message>)>,
+    last_request_tail: Vec<Arc<Message>>,
     last_request_tool_schema_count: Option<usize>,
     /// Session-level multiplier applied to heuristic token estimates after
     /// comparing them to provider-reported input usage.
@@ -441,10 +512,16 @@ impl ContextManager {
             compaction_revision: 0,
             runtime_injections: vec![],
             runtime_prefix_len: 0,
+            prefix_mark: None,
+            turn_anchor: None,
+            turn_requested: false,
+            standing_queue: vec![],
+            withhold_pinned: false,
+            pinned_context: vec![],
             supports_vision: true,
             last_request_message_count: None,
-            last_request_runtime_injections: vec![],
-            last_request_runtime_prefix_len: 0,
+            last_request_inserts: vec![],
+            last_request_tail: vec![],
             last_request_tool_schema_count: None,
             token_estimate_factor: 1.0,
             last_request_estimated_tokens: 0,
@@ -463,6 +540,8 @@ impl ContextManager {
     }
     pub fn clear(&mut self) {
         self.messages.clear();
+        self.pinned_context.clear();
+        self.turn_anchor = None;
         self.invalidate_last_request();
     }
 
@@ -592,46 +671,280 @@ impl ContextManager {
         message.content = content;
         self.messages.push(message);
     }
+    /// Queue context for the turn being prepared. Once the host calls
+    /// [`prefix_runtime_injections_to_user`](Self::prefix_runtime_injections_to_user)
+    /// it is sent before the user's request and stays there in later turns;
+    /// context queued after that (observations, review corrections,
+    /// reminders) is sent at the tail and dropped when the turn ends.
     pub fn inject_user(&mut self, content: impl Into<String>) {
         self.runtime_injections.push(Message::user(content));
     }
+
+    /// Queue a snapshot of host state that stays true until it is replaced or
+    /// retracted: the user's memory, an archive index, the compute hosts.
+    ///
+    /// It is sent once. A later turn that queues the same `content` under the
+    /// same `key` sends nothing, because the copy already in the conversation
+    /// still holds; changed content is sent again and supersedes the earlier
+    /// copy. Re-sending it every turn would either repeat it in the history or,
+    /// if the old copy were removed, break the provider's prompt cache at that
+    /// point. Call this on every turn the state holds, not only when it
+    /// changes: after a compaction or a rewind the earlier copy may be gone.
+    pub fn inject_standing(&mut self, key: &str, content: impl Into<String>) {
+        self.standing_queue.push(StandingEntry {
+            key: key.to_string(),
+            message: Arc::new(Message::user(content)),
+            retract: false,
+        });
+    }
+
+    /// Tell the model that standing context `key` no longer holds. `note` is
+    /// sent only when a copy of that context is still in the conversation.
+    pub fn retract_standing(&mut self, key: &str, note: impl Into<String>) {
+        self.standing_queue.push(StandingEntry {
+            key: key.to_string(),
+            message: Arc::new(Message::user(note)),
+            retract: true,
+        });
+    }
+
+    /// Send the turn being prepared without the context pinned by earlier
+    /// turns, as if each had been dropped when its turn ended. For a turn that
+    /// answers someone other than the user (lab mail): what the user attached
+    /// or the host knew about them earlier is not that reader's to see. The
+    /// turn's own context is still sent, and standing context it queues is
+    /// sent in full.
+    pub fn withhold_earlier_context(&mut self) {
+        self.withhold_pinned = true;
+    }
+
     /// Mark the host context accumulated so far as belonging immediately
     /// before the next durable user request. Injections added later remain
     /// after durable history.
     pub fn prefix_runtime_injections_to_user(&mut self) {
         self.runtime_prefix_len = self.runtime_injections.len();
+        self.prefix_mark = Some(self.messages.len());
     }
+
+    /// End the turn's runtime context. What was sent before the user's request
+    /// keeps its place for later requests; tail injections are dropped.
     pub fn clear_runtime_injections(&mut self) {
+        self.pin_turn_context();
         self.runtime_injections.clear();
         self.runtime_prefix_len = 0;
+        self.standing_queue.clear();
+        self.withhold_pinned = false;
+        self.prefix_mark = None;
+        self.turn_anchor = None;
+        self.turn_requested = false;
     }
 
     fn invalidate_last_request(&mut self) {
         self.last_request_message_count = None;
-        self.last_request_runtime_injections.clear();
-        self.last_request_runtime_prefix_len = 0;
+        self.last_request_inserts.clear();
+        self.last_request_tail.clear();
         self.last_request_tool_schema_count = None;
     }
 
-    fn combine_runtime_injections(
-        messages: &[Message],
-        injections: &[Message],
-        prefix_len: usize,
-    ) -> Vec<Message> {
-        let prefix_len = prefix_len.min(injections.len());
-        let insert_at = if prefix_len == 0 {
-            messages.len()
+    fn fingerprint_before(&self, at: usize) -> Option<u64> {
+        at.checked_sub(1)
+            .and_then(|index| self.messages.get(index))
+            .map(message_fingerprint)
+    }
+
+    /// Whether `messages[at]` still has the neighbours it had.
+    fn place_holds(&self, at: usize, before: Option<u64>, anchor: Option<u64>) -> bool {
+        at <= self.messages.len()
+            && before == self.fingerprint_before(at)
+            && anchor
+                .is_none_or(|anchor| self.messages.get(at).map(message_fingerprint) == Some(anchor))
+    }
+
+    /// Drop pins whose place in the history no longer exists.
+    fn drop_stale_pins(&mut self) {
+        if self.pinned_context.is_empty() {
+            return;
+        }
+        let mut pinned = std::mem::take(&mut self.pinned_context);
+        pinned.retain(|pin| self.place_holds(pin.at, pin.before, pin.anchor));
+        self.pinned_context = pinned;
+    }
+
+    /// The queued standing context the conversation does not already hold.
+    fn standing_to_send(&self) -> Vec<&StandingEntry> {
+        if self.standing_queue.is_empty() {
+            return Vec::new();
+        }
+        let mut live = std::collections::HashMap::<&str, String>::new();
+        for pin in self.sent_pins() {
+            match &pin.standing {
+                Some(StandingMark::Set(key)) => {
+                    live.insert(key.as_str(), pin.message.content.as_text());
+                }
+                Some(StandingMark::Retract(key)) => {
+                    live.remove(key.as_str());
+                }
+                None => {}
+            }
+        }
+        let mut send = Vec::new();
+        for entry in &self.standing_queue {
+            if entry.retract {
+                if live.remove(entry.key.as_str()).is_some() {
+                    send.push(entry);
+                }
+            } else {
+                let content = entry.message.content.as_text();
+                if live.get(entry.key.as_str()) != Some(&content) {
+                    live.insert(entry.key.as_str(), content);
+                    send.push(entry);
+                }
+            }
+        }
+        send
+    }
+
+    /// Earlier turns' context as this turn sends it.
+    fn sent_pins(&self) -> &[PinnedContext] {
+        if self.withhold_pinned {
+            &[]
         } else {
-            messages
+            &self.pinned_context
+        }
+    }
+
+    /// Everything a request carries besides durable history.
+    fn request_extras(&self) -> impl Iterator<Item = &Message> + '_ {
+        self.sent_pins()
+            .iter()
+            .map(|pin| pin.message.as_ref())
+            .chain(
+                self.standing_to_send()
+                    .into_iter()
+                    .map(|entry| entry.message.as_ref()),
+            )
+            .chain(self.runtime_injections.iter())
+    }
+
+    /// Where this turn's prefixed context is sent, or `None` when the host
+    /// did not mark one (everything then goes to the tail).
+    fn resolve_turn_anchor(&mut self) -> Option<usize> {
+        let mark = self.prefix_mark?;
+        if let Some(place) = self.turn_anchor {
+            if self.place_holds(place.at, place.before, place.anchor) {
+                return Some(place.at);
+            }
+        }
+        let at = if !self.turn_requested && mark <= self.messages.len() {
+            // The request this context was resolved for: the first user
+            // message added after the mark. A turn with no new user message
+            // gets its context after the history that was already sent.
+            self.messages[mark..]
+                .iter()
+                .position(|message| message.role == Role::User)
+                .map_or(mark, |offset| mark + offset)
+        } else {
+            // The history was rewritten under this turn (a compaction).
+            self.messages
                 .iter()
                 .rposition(|message| message.role == Role::User)
-                .unwrap_or(messages.len())
+                .unwrap_or(self.messages.len())
         };
-        let mut combined = Vec::with_capacity(messages.len() + injections.len());
-        combined.extend_from_slice(&messages[..insert_at]);
-        combined.extend(injections[..prefix_len].iter().cloned());
-        combined.extend_from_slice(&messages[insert_at..]);
-        combined.extend(injections[prefix_len..].iter().cloned());
+        self.turn_anchor = Some(TurnAnchor {
+            at,
+            before: self.fingerprint_before(at),
+            anchor: self.messages.get(at).map(message_fingerprint),
+        });
+        Some(at)
+    }
+
+    /// Keep this turn's prefixed context where it was sent.
+    fn pin_turn_context(&mut self) {
+        if !self.turn_requested {
+            // Nothing reached the model: a cancelled turn leaves no trace.
+            return;
+        }
+        self.drop_stale_pins();
+        let (place, attached) = match self.prefix_mark {
+            Some(_) => {
+                // A place that no longer holds means the turn's request was
+                // rewound or rewritten away; its context goes with it.
+                let Some(place) = self
+                    .turn_anchor
+                    .filter(|place| self.place_holds(place.at, place.before, place.anchor))
+                else {
+                    return;
+                };
+                let attached = self.runtime_injections
+                    [..self.runtime_prefix_len.min(self.runtime_injections.len())]
+                    .iter()
+                    .map(|message| (Arc::new(message.clone()), None))
+                    .collect::<Vec<_>>();
+                (place, attached)
+            }
+            None => {
+                // Sent at the tail of a turn without a new request; it
+                // follows that turn's messages from now on.
+                if self
+                    .last_request_message_count
+                    .is_none_or(|count| count > self.messages.len())
+                {
+                    return;
+                }
+                let at = self.messages.len();
+                let place = TurnAnchor {
+                    at,
+                    before: self.fingerprint_before(at),
+                    anchor: None,
+                };
+                (place, Vec::new())
+            }
+        };
+        let standing = self
+            .standing_to_send()
+            .into_iter()
+            .map(|entry| {
+                let mark = if entry.retract {
+                    StandingMark::Retract(entry.key.clone())
+                } else {
+                    StandingMark::Set(entry.key.clone())
+                };
+                (entry.message.clone(), Some(mark))
+            })
+            .collect::<Vec<_>>();
+        let insert_at = self
+            .pinned_context
+            .partition_point(|pin| pin.at <= place.at);
+        self.pinned_context.splice(
+            insert_at..insert_at,
+            standing
+                .into_iter()
+                .chain(attached)
+                .map(|(message, standing)| PinnedContext {
+                    at: place.at,
+                    before: place.before,
+                    anchor: place.anchor,
+                    message,
+                    standing,
+                }),
+        );
+    }
+
+    fn combine_request(
+        messages: &[Message],
+        inserts: &[(usize, Arc<Message>)],
+        tail: &[Arc<Message>],
+    ) -> Vec<Message> {
+        let mut combined = Vec::with_capacity(messages.len() + inserts.len() + tail.len());
+        let mut pending = inserts.iter().peekable();
+        for (index, message) in messages.iter().enumerate() {
+            while let Some((_, insert)) = pending.next_if(|(at, _)| *at <= index) {
+                combined.push(insert.as_ref().clone());
+            }
+            combined.push(message.clone());
+        }
+        combined.extend(pending.map(|(_, insert)| insert.as_ref().clone()));
+        combined.extend(tail.iter().map(|message| message.as_ref().clone()));
         combined
     }
 
@@ -643,10 +956,10 @@ impl ContextManager {
         if count > self.messages.len() {
             return None;
         }
-        Some(Self::combine_runtime_injections(
+        Some(Self::combine_request(
             &self.messages[..count],
-            &self.last_request_runtime_injections,
-            self.last_request_runtime_prefix_len,
+            &self.last_request_inserts,
+            &self.last_request_tail,
         ))
     }
 
@@ -852,8 +1165,7 @@ impl ContextManager {
         Self::scaled_tokens(
             self.total_tokens()
                 + self
-                    .runtime_injections
-                    .iter()
+                    .request_extras()
                     .map(Self::estimated_tokens)
                     .sum::<usize>(),
             self.token_estimate_factor,
@@ -874,7 +1186,7 @@ impl ContextManager {
         origins: &[ToolSchemaOrigin],
     ) -> ContextUsage {
         let mut raw = [0usize; 5];
-        for message in self.messages.iter().chain(&self.runtime_injections) {
+        for message in self.messages.iter().chain(self.request_extras()) {
             let tokens = Self::estimated_tokens(message);
             if message.role == Role::System {
                 let weights = match &message.content {
@@ -933,7 +1245,7 @@ impl ContextManager {
     ) -> ContextUsageDetails {
         let mut details = ContextUsageDetails::default();
         let mut subagent_prompt = String::new();
-        for message in self.messages.iter().chain(&self.runtime_injections) {
+        for message in self.messages.iter().chain(self.request_extras()) {
             if message.role == Role::System {
                 let mut bucket = SYSTEM_BUCKET;
                 for line in message.content.as_text().split_inclusive('\n') {
@@ -1957,8 +2269,43 @@ impl ContextManager {
         if archive_reference.trim().is_empty() {
             return Err("compact archive reference cannot be empty".into());
         }
-        self.invalidate_last_request();
         let before = self.request_tokens_with_reserve(fixed_tokens);
+        // Context pinned in earlier turns goes with the history it was pinned
+        // to: its place is about to be rewritten, and it is weight the pruning
+        // below cannot reach. Standing context the turn still queues is sent
+        // again; a failed compaction puts everything back.
+        let pinned = std::mem::take(&mut self.pinned_context);
+        let turn_anchor = self.turn_anchor.take();
+        let result = self
+            .compact_unpinned(
+                provider,
+                archive_path,
+                fixed_tokens,
+                archive_reference,
+                custom_instruction,
+                intent,
+                before,
+            )
+            .await;
+        if result.is_err() {
+            self.pinned_context = pinned;
+            self.turn_anchor = turn_anchor;
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn compact_unpinned(
+        &mut self,
+        provider: &dyn Provider,
+        archive_path: &Path,
+        fixed_tokens: usize,
+        archive_reference: &str,
+        custom_instruction: Option<&str>,
+        intent: CompactIntent,
+        before: usize,
+    ) -> Result<(usize, usize), String> {
+        self.invalidate_last_request();
         if let Err(error) = self.try_save(archive_path) {
             // Never fold anything we failed to archive — retrievability is the
             // contract of /compact. A file that merely exists is not enough: a
@@ -1979,8 +2326,7 @@ impl ContextManager {
         let original_messages = self.messages.clone();
         let target = self.compaction_target();
         let injection_tokens = self
-            .runtime_injections
-            .iter()
+            .request_extras()
             .map(Self::estimated_tokens)
             .sum::<usize>();
         // `install_summary_checkpoint` budgets with raw (unscaled) estimates;
@@ -2114,18 +2460,56 @@ impl ContextManager {
         }
         self.last_request_estimated_tokens = total;
         self.last_request_message_count = Some(self.messages.len());
-        self.last_request_runtime_injections
-            .clone_from(&self.runtime_injections);
-        self.last_request_runtime_prefix_len = self.runtime_prefix_len;
-        let mut prepared = if self.runtime_injections.is_empty() {
-            std::borrow::Cow::Borrowed(&self.messages[..])
-        } else {
-            std::borrow::Cow::Owned(Self::combine_runtime_injections(
-                &self.messages,
-                &self.runtime_injections,
-                self.runtime_prefix_len,
-            ))
+        self.drop_stale_pins();
+        let turn_anchor = self.resolve_turn_anchor();
+        self.turn_requested = true;
+        let prefix_len = match turn_anchor {
+            Some(_) => self.runtime_prefix_len.min(self.runtime_injections.len()),
+            None => 0,
         };
+        let standing = self
+            .standing_to_send()
+            .into_iter()
+            .map(|entry| entry.message.clone())
+            .collect::<Vec<_>>();
+        let turn_context = standing.into_iter().chain(
+            self.runtime_injections[..prefix_len]
+                .iter()
+                .map(|message| Arc::new(message.clone())),
+        );
+        let later = self.runtime_injections[prefix_len..]
+            .iter()
+            .map(|message| Arc::new(message.clone()));
+        let mut inserts = self
+            .sent_pins()
+            .iter()
+            .map(|pin| (pin.at, pin.message.clone()))
+            .collect::<Vec<_>>();
+        let mut tail = Vec::new();
+        match turn_anchor {
+            Some(at) => {
+                // After the pins already at this place, before later ones.
+                let position = inserts.partition_point(|(pinned_at, _)| *pinned_at <= at);
+                inserts.splice(
+                    position..position,
+                    turn_context.map(|message| (at, message)),
+                );
+            }
+            None => tail.extend(turn_context),
+        }
+        tail.extend(later);
+        self.last_request_inserts = inserts;
+        self.last_request_tail = tail;
+        let mut prepared =
+            if self.last_request_inserts.is_empty() && self.last_request_tail.is_empty() {
+                std::borrow::Cow::Borrowed(&self.messages[..])
+            } else {
+                std::borrow::Cow::Owned(Self::combine_request(
+                    &self.messages,
+                    &self.last_request_inserts,
+                    &self.last_request_tail,
+                ))
+            };
         // A text-only model rejects the whole request over one image part, and
         // an image sent under an earlier vision model stays in history forever
         // — so the session would fail on every send until it is rewound. Drop
@@ -3223,6 +3607,368 @@ mod tests {
 
     fn has_image_part(messages: &[Message]) -> bool {
         messages.iter().any(ContextManager::has_image)
+    }
+
+    fn request_texts(ctx: &mut ContextManager) -> Vec<String> {
+        let counter = WarnCounter(std::sync::atomic::AtomicUsize::new(0));
+        ctx.prepare_for_api(&counter)
+            .iter()
+            .map(|message| message.content.as_text())
+            .collect()
+    }
+
+    /// What the desktop does before each turn: end the last turn's context,
+    /// queue this turn's, and mark it as preceding the request.
+    fn begin_turn(ctx: &mut ContextManager, standing: &[(&str, &str)], attached: &[&str]) {
+        ctx.clear_runtime_injections();
+        for (key, content) in standing {
+            ctx.inject_standing(key, *content);
+        }
+        for content in attached {
+            ctx.inject_user(*content);
+        }
+        ctx.prefix_runtime_injections_to_user();
+    }
+
+    // A provider's prompt cache serves a request only as far as it repeats an
+    // earlier one. Before, each turn's context was sent ahead of the user's
+    // message and gone on the next turn, so every turn re-billed the whole
+    // previous turn as uncached input.
+    #[test]
+    fn every_request_starts_with_the_previous_one_across_turns() {
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        let mut sent: Vec<Vec<String>> = Vec::new();
+
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &["@notes.md"]);
+        ctx.append_user("question 1");
+        sent.push(request_texts(&mut ctx));
+        assert_eq!(sent[0], ["system", "memory v1", "@notes.md", "question 1"]);
+        ctx.append_assistant("working".into(), vec![], None);
+        sent.push(request_texts(&mut ctx));
+        ctx.append_assistant("answer 1".into(), vec![], None);
+
+        // Unchanged standing context is not sent again; nothing is attached.
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &[]);
+        ctx.append_user("question 2");
+        sent.push(request_texts(&mut ctx));
+        assert_eq!(
+            sent[2],
+            [
+                "system",
+                "memory v1",
+                "@notes.md",
+                "question 1",
+                "working",
+                "answer 1",
+                "question 2"
+            ]
+        );
+        ctx.append_assistant("answer 2".into(), vec![], None);
+
+        // Changed standing context is sent with the turn that sees the change.
+        begin_turn(&mut ctx, &[("memory", "memory v2")], &["@table.csv"]);
+        ctx.append_user("question 3");
+        sent.push(request_texts(&mut ctx));
+        assert_eq!(
+            sent[3][7..],
+            ["answer 2", "memory v2", "@table.csv", "question 3"]
+        );
+        ctx.append_assistant("answer 3".into(), vec![], None);
+
+        begin_turn(&mut ctx, &[("memory", "memory v2")], &[]);
+        ctx.append_user("question 4");
+        sent.push(request_texts(&mut ctx));
+        assert_eq!(
+            sent[4].iter().filter(|text| *text == "memory v2").count(),
+            1
+        );
+
+        for pair in sent.windows(2) {
+            assert!(
+                pair[1].starts_with(&pair[0]),
+                "{:?}\nis not continued by\n{:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn standing_context_is_retracted_once_and_sent_again_when_it_returns() {
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        let turn = |ctx: &mut ContextManager, locked: bool, question: &str| {
+            ctx.clear_runtime_injections();
+            if locked {
+                ctx.inject_standing("lock", "project frozen");
+            } else {
+                ctx.retract_standing("lock", "freeze over");
+            }
+            ctx.prefix_runtime_injections_to_user();
+            ctx.append_user(question);
+            let sent = request_texts(ctx);
+            ctx.append_assistant(format!("re: {question}"), vec![], None);
+            sent
+        };
+        // Nothing to retract yet.
+        assert_eq!(turn(&mut ctx, false, "q1"), ["system", "q1"]);
+        assert_eq!(turn(&mut ctx, true, "q2")[3..], ["project frozen", "q2"]);
+        assert_eq!(turn(&mut ctx, true, "q3")[5..], ["re: q2", "q3"]);
+        assert_eq!(turn(&mut ctx, false, "q4")[8..], ["freeze over", "q4"]);
+        assert_eq!(turn(&mut ctx, false, "q5")[10..], ["re: q4", "q5"]);
+        // Frozen again: the earlier notice was retracted, so it is repeated.
+        assert_eq!(turn(&mut ctx, true, "q6")[13..], ["project frozen", "q6"]);
+    }
+
+    #[test]
+    fn turn_context_stays_put_when_a_user_message_arrives_mid_turn() {
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        begin_turn(&mut ctx, &[], &["@notes.md"]);
+        ctx.append_user("question");
+        let first = request_texts(&mut ctx);
+        ctx.append_assistant("working".into(), vec![], None);
+        ctx.append_user("guidance sent while working");
+        let second = request_texts(&mut ctx);
+        assert!(second.starts_with(&first));
+        assert_eq!(
+            second,
+            [
+                "system",
+                "@notes.md",
+                "question",
+                "working",
+                "guidance sent while working"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_turn_that_never_reached_the_model_leaves_no_context_behind() {
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &["@cancelled.md"]);
+        // Cancelled before its first request.
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &[]);
+        ctx.append_user("question");
+        assert_eq!(request_texts(&mut ctx), ["system", "memory v1", "question"]);
+    }
+
+    #[test]
+    fn rewinding_drops_the_context_of_the_removed_turns_only() {
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &["@first.md"]);
+        ctx.append_user("question 1");
+        request_texts(&mut ctx);
+        ctx.append_assistant("answer 1".into(), vec![], None);
+        begin_turn(&mut ctx, &[("memory", "memory v2")], &["@second.md"]);
+        ctx.append_user("question 2");
+        request_texts(&mut ctx);
+        ctx.append_assistant("answer 2".into(), vec![], None);
+
+        // Rewind to the end of the first turn, as a host does by truncating:
+        // once after the turn's context was pinned, once before.
+        for turn_ended in [true, false] {
+            if turn_ended {
+                ctx.clear_runtime_injections();
+            }
+            ctx.messages.truncate(3);
+            begin_turn(&mut ctx, &[("memory", "memory v2")], &["@retry.md"]);
+            ctx.append_user("question 2 again");
+            assert_eq!(
+                request_texts(&mut ctx),
+                [
+                    "system",
+                    "memory v1",
+                    "@first.md",
+                    "question 1",
+                    "answer 1",
+                    // Its earlier copy went with the removed turn.
+                    "memory v2",
+                    "@retry.md",
+                    "question 2 again"
+                ],
+                "turn_ended={turn_ended}"
+            );
+            ctx.append_assistant("answer 2 again".into(), vec![], None);
+        }
+    }
+
+    #[test]
+    fn a_turn_without_a_new_request_sends_standing_context_at_the_tail_then_keeps_it() {
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &[]);
+        ctx.append_user("question 1");
+        request_texts(&mut ctx);
+        ctx.append_assistant("partial".into(), vec![], None);
+
+        // A resume: context is queued but not marked as preceding a request.
+        ctx.clear_runtime_injections();
+        ctx.inject_standing("memory", "memory v1");
+        ctx.inject_standing("hosts", "hosts v1");
+        ctx.inject_user("resume note");
+        let resumed = request_texts(&mut ctx);
+        assert_eq!(
+            resumed,
+            [
+                "system",
+                "memory v1",
+                "question 1",
+                "partial",
+                "hosts v1",
+                "resume note"
+            ]
+        );
+        ctx.append_assistant("answer 1".into(), vec![], None);
+
+        begin_turn(
+            &mut ctx,
+            &[("memory", "memory v1"), ("hosts", "hosts v1")],
+            &[],
+        );
+        ctx.append_user("question 2");
+        let next = request_texts(&mut ctx);
+        assert_eq!(
+            next,
+            [
+                "system",
+                "memory v1",
+                "question 1",
+                "partial",
+                "answer 1",
+                "hosts v1",
+                "question 2"
+            ]
+        );
+        // Only the tail of the resumed request is not repeated.
+        assert!(next.starts_with(&resumed[..4]));
+    }
+
+    // A turn that answers lab mail must see what it saw before pinning
+    // existed: none of the context the user's own earlier turns were given.
+    #[test]
+    fn withholding_earlier_context_sends_only_the_turns_own() {
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        begin_turn(
+            &mut ctx,
+            &[("memory", "private memory"), ("index", "archive index")],
+            &["@private.md"],
+        );
+        ctx.append_user("my question");
+        request_texts(&mut ctx);
+        ctx.append_assistant("my answer".into(), vec![], None);
+
+        ctx.clear_runtime_injections();
+        ctx.withhold_earlier_context();
+        ctx.inject_standing("index", "archive index");
+        ctx.inject_user("lab context");
+        ctx.prefix_runtime_injections_to_user();
+        ctx.append_user("a colleague's mail");
+        assert_eq!(
+            request_texts(&mut ctx),
+            [
+                "system",
+                "my question",
+                "my answer",
+                // Sent in full: the earlier copy is withheld with the rest.
+                "archive index",
+                "lab context",
+                "a colleague's mail"
+            ]
+        );
+        assert_eq!(
+            ctx.last_request()
+                .unwrap()
+                .iter()
+                .filter(|message| message.content.as_text().contains("private"))
+                .count(),
+            0
+        );
+        ctx.append_assistant("reply to the colleague".into(), vec![], None);
+
+        begin_turn(&mut ctx, &[("memory", "private memory")], &[]);
+        ctx.append_user("my next question");
+        assert_eq!(
+            request_texts(&mut ctx),
+            [
+                "system",
+                "private memory",
+                "archive index",
+                "@private.md",
+                "my question",
+                "my answer",
+                "archive index",
+                "lab context",
+                "a colleague's mail",
+                "reply to the colleague",
+                "my next question"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_drops_pinned_context_and_resends_what_still_stands() {
+        let mut ctx = ContextManager::new(1_000_000);
+        ctx.append_system("sys");
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &["@old-notes.md"]);
+        ctx.append_user("first question");
+        request_texts(&mut ctx);
+        ctx.append_assistant("first answer".into(), vec![], None);
+        seed_turns(&mut ctx, 12);
+        begin_turn(&mut ctx, &[("memory", "memory v1")], &["@new-notes.md"]);
+        ctx.append_user("latest question");
+        let before = request_texts(&mut ctx);
+        assert!(before.contains(&"@old-notes.md".to_string()));
+
+        let provider = StubProvider {
+            allow_summary: false,
+        };
+        ctx.compact(&provider, &archive_path("pinned-context.json"))
+            .await
+            .unwrap();
+        let after = request_texts(&mut ctx);
+        assert!(!after.contains(&"@old-notes.md".to_string()));
+        let tail = &after[after.len() - 3..];
+        assert_eq!(tail, ["memory v1", "@new-notes.md", "latest question"]);
+        assert_eq!(after.iter().filter(|text| *text == "memory v1").count(), 1);
+    }
+
+    #[test]
+    fn last_request_and_the_token_estimate_include_pinned_context() {
+        let counter = WarnCounter(std::sync::atomic::AtomicUsize::new(0));
+        let mut ctx = ContextManager::new(100_000);
+        ctx.append_system("system");
+        let memory = "m".repeat(4_000);
+        begin_turn(&mut ctx, &[("memory", memory.as_str())], &["@notes.md"]);
+        ctx.append_user("question 1");
+        request_texts(&mut ctx);
+        ctx.append_assistant("answer 1".into(), vec![], None);
+        let first_turn = ctx.request_tokens();
+
+        begin_turn(&mut ctx, &[("memory", memory.as_str())], &[]);
+        ctx.append_user("question 2");
+        // One copy of the memory, not two and not none.
+        let second_turn = ctx.request_tokens();
+        assert!(second_turn >= first_turn);
+        assert!(
+            second_turn < first_turn + 500,
+            "{first_turn} -> {second_turn}"
+        );
+
+        let prepared = ctx.prepare_for_api(&counter).into_owned();
+        ctx.append_assistant("answer 2".into(), vec![], None);
+        ctx.clear_runtime_injections();
+        let captured = ctx.last_request().expect("last request");
+        assert_eq!(
+            serde_json::to_string(&captured).unwrap(),
+            serde_json::to_string(&prepared).unwrap()
+        );
+        assert_eq!(captured[2].content.as_text(), "@notes.md");
+        assert_eq!(captured.len(), 6);
     }
 
     #[test]

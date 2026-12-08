@@ -1533,16 +1533,26 @@ async fn send_message_inner_with_continuation(
             .await
             .map_err(|e| e.to_string())?;
         if !archive_index.is_empty() {
-            agent.ctx.inject_user(archive_index);
+            agent
+                .ctx
+                .inject_standing("research-archive-index", archive_index);
         }
     }
     // A turn started by another lab member's mail is answered from this
     // project alone: the user's global memory is not part of what the lab may
     // ask about, and the answer is mailed back without anyone reading it.
     let lab_turn = channels::lab_mail::turn_hop(&frame_id).is_some();
-    if !lab_turn {
-        if let Some(memory) = memory_commands::global_memory_runtime_injection(&state.store).await {
-            agent.ctx.inject_user(memory);
+    if lab_turn {
+        // Context from the user's own earlier turns here (their memory, what
+        // they attached) stays out of this turn as well.
+        agent.ctx.withhold_earlier_context();
+    } else {
+        match memory_commands::global_memory_runtime_injection(&state.store).await {
+            Some(memory) => agent.ctx.inject_standing("global-memory", memory),
+            None => agent.ctx.retract_standing(
+                "global-memory",
+                "The user's global memory is now empty or switched off. Disregard the global memory notes given earlier in this conversation.",
+            ),
         }
     }
     if lab_member {
@@ -1559,11 +1569,19 @@ async fn send_message_inner_with_continuation(
     if let Some(injection) =
         exploration_commands::exploration_runtime_injection(&ap.root, &frame_scope)?
     {
-        agent.ctx.inject_user(injection);
+        agent.ctx.inject_standing("exploration", injection);
     }
     if project_write_locked {
-        agent.ctx.inject_user(
+        agent.ctx.inject_standing(
+            "project-write-lock",
             "An active isolated exploration has frozen project state for possible promotion. This separate mainline conversation remains available for normal discussion and read-only inspection, but project-mutating tools are unavailable. Do not attempt to write files, run commands or jobs, change project records, or call mutating external tools until the exploration round finishes.",
+        );
+    } else {
+        // The freeze notice stays in the conversation where it was sent, so
+        // its end has to be said.
+        agent.ctx.retract_standing(
+            "project-write-lock",
+            "The exploration round that froze project state has finished. Project-mutating tools are available again in this conversation.",
         );
     }
     if let Some(continuation) = continuation {
@@ -1571,22 +1589,32 @@ async fn send_message_inner_with_continuation(
         // never used as the authority for reviewing another child's request.
         agent.ctx.inject_user(continuation.prompt.clone());
         if let Some(compute) = ssh_hosts::stored_compute_section(&state.store, &frame_id).await {
-            agent.ctx.inject_user(compute);
+            agent.ctx.inject_standing("compute-hosts", compute);
         }
     }
     if !resume {
         if assistant {
             agent.ctx.inject_user(research_assistant::now_note());
-            agent.ctx.inject_user(research_assistant::DISPATCH_POLICY);
-            agent.ctx.inject_user(research_assistant::MANDATE_POLICY);
+            agent.ctx.inject_standing(
+                "assistant-dispatch-policy",
+                research_assistant::DISPATCH_POLICY,
+            );
+            agent.ctx.inject_standing(
+                "assistant-mandate-policy",
+                research_assistant::MANDATE_POLICY,
+            );
         }
-        if let Some(context) = rt.mcp_app_context_injection() {
-            agent.ctx.inject_user(context);
+        match rt.mcp_app_context_injection() {
+            Some(context) => agent.ctx.inject_standing("mcp-app-state", context),
+            None => agent.ctx.retract_standing(
+                "mcp-app-state",
+                "No MCP App is open now. The live application state reported earlier in this conversation no longer applies.",
+            ),
         }
         let refs = references.unwrap_or_default();
         enable_referenced_contexts(&state.store, &refs, &frame_id).await;
         if let Some(compute) = ssh_hosts::stored_compute_section(&state.store, &frame_id).await {
-            agent.ctx.inject_user(compute);
+            agent.ctx.inject_standing("compute-hosts", compute);
         }
         let skills = active_skill_index(&state.store, &ap).await;
         for injection in

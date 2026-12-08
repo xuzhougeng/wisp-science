@@ -627,6 +627,13 @@ text within one message, the desktop chat joins the text fragments into one
 Markdown reply and groups the reasoning above it. Reopening the conversation
 applies the same grouping to saved events.
 
+DeepSeek models in thinking mode get their earlier `reasoning_content` back on
+every request, which the official API requires once tools are involved; a
+profile whose reasoning effort is `none` and every other endpoint are sent
+history without it. See
+[Reasoning replay and the prompt cache](reasoning-replay-and-prompt-cache.md)
+for the rules and the measurements behind them.
+
 If a provider ends a turn after returning only reasoning tokens—without visible
 text or a tool call—Wisp reports a resumable error instead of showing the turn
 as silently processed. Completed tool results remain in the conversation; use
