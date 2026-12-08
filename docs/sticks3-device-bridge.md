@@ -57,7 +57,7 @@ from the StickS3 Wi-Fi network.
 
 ## Enable LAN mode
 
-1. Open **Settings → Remote Access → StickS3 Device Bridge**.
+1. Open **Settings → Sync & Remote → StickS3 Device Bridge**.
 2. Select **Local network (LAN)**. Relay server is visible but unavailable in
    this phase.
 3. Enter one concrete IPv4 address belonging to this computer.

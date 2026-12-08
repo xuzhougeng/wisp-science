@@ -6032,6 +6032,11 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
           }
           case "set_settings": {
             const next = plain(arg("settings") ?? {});
+            // Mirrors the backend's validation so autosave error handling is testable.
+            const workspaceDir = String(next.workspace_dir ?? "").trim();
+            if (workspaceDir && !/^(\/|[A-Za-z]:[\\/])/.test(workspaceDir)) {
+              throw "Workspace directory must be an absolute path.";
+            }
             mockPetEnabled = Boolean(next.pet_enabled);
             mockPetDirectory = String(next.pet_directory ?? "");
             mockLocale = String(next.locale ?? mockLocale);

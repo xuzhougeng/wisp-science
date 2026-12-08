@@ -404,7 +404,7 @@ independent of biological retrieval. Python requirements now live in
 
 Startup, session initialization, and CLI startup never create Python virtualenvs
 or install dependencies. The desktop checks executable paths in the background
-and shows the results during first-run model setup, Settings → General → Local environment, and
+and shows the results during first-run model setup, Settings → Environments → Local environment, and
 Capabilities. Missing Python/R/uv/Node tools are optional setup suggestions,
 not startup errors. Found paths are persisted on the Local execution context;
 existing interpreter overrides survive detection and database reopen. The
@@ -417,7 +417,7 @@ excluded only while no Command Line Tools or Xcode Python exists at its default
 location (a file check; the stub is never launched to find out), because
 launching it then opens the installer; with them installed it runs their Python
 and is reported as found. The first-run guide lists Python, Rscript, uv, and
-Node only; Settings → General and Capabilities list every tool.
+Node only; Settings → Environments and Capabilities list every tool.
 
 Without a saved `locale` setting, the UI language follows the system's preferred
 language (`NSLocale.preferredLanguages` on macOS, the per-user UI language in

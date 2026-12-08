@@ -40,13 +40,13 @@ for (const locale of ["en", "zh"]) {
     await open(page, zh ? "模型" : "Models", locale);
     const nav = page.locator(".settings-nav");
     await expect(nav.locator(".settings-nav-label")).toHaveText(zh
-      ? ["基础偏好", "AI 配置", "工具与连接", "系统与资源"]
-      : ["Preferences", "AI configuration", "Tools & connections", "System & resources"]);
+      ? ["通用", "智能体", "能力扩展", "运行与数据"]
+      : ["Preferences", "Agent", "Extensions", "Runtime & data"]);
     const routes = [
-      ["general", "network", "session", "appearance", "pet"],
-      ["models", "quick-actions", "workflows", "specialists", "memory", "hooks"],
-      ["skills", "plugins", "browser", "connections", "channels"],
-      ["credentials", "permissions", "environments", "storage", "usage"],
+      ["general", "appearance", "session"],
+      ["models", "specialists", "memory", "permissions", "hooks"],
+      ["skills", "workflows", "quick-actions", "plugins", "browser", "connections", "credentials"],
+      ["environments", "servers", "storage", "channels", "network", "usage"],
     ];
     for (const [i, sections] of routes.entries()) {
       expect(await nav.getByRole("group").nth(i).locator("button").evaluateAll(
@@ -56,7 +56,7 @@ for (const locale of ["en", "zh"]) {
     const search = nav.getByRole("searchbox");
     await search.fill("  API KEY  ");
     await expect(nav.getByRole("group").locator("button")).toHaveText(zh ? ["模型", "凭据"] : ["Models", "Credentials"]);
-    // Network / proxy settings are their own Preferences item, below General.
+    // Network / proxy settings are their own Runtime & data item.
     await search.fill(zh ? "proxy" : "代理");
     await expect(nav.getByRole("group").locator("button")).toHaveText(zh ? ["网络"] : ["Network"]);
     await search.fill(zh ? "网络" : "network");
@@ -148,7 +148,7 @@ for (const locale of ["en", "zh"]) {
 
     for (const [label, first, second, filename] of [
       [zh ? "记忆" : "Memory", "memory-project-card", "memory-global-card", "memory"],
-      [zh ? "远程接入" : "Remote Access", "project-sync-card", "channels-overview", "remote"],
+      [zh ? "同步与远程" : "Sync & Remote", "project-sync-card", "channels-overview", "remote"],
     ]) {
       await page.setViewportSize({ width: 1440, height: 1000 });
       await page.locator(".settings-nav").getByRole("button", { name: label, exact: true }).click();

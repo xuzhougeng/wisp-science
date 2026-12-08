@@ -86,7 +86,7 @@ test("onboarding suggests installing only missing tools, with progress, stop, an
   await expect(toolRow(setup, "R")).toContainText("Not found · install suggested");
   await expect(toolCheckbox(setup, "Node.js")).toHaveCount(0);
   await expect(toolRow(setup, "Node.js")).toContainText("Found · used as is");
-  await expect(setup.locator(".toolchain-later")).toContainText("install later from Settings → General → Local environment");
+  await expect(setup.locator(".toolchain-later")).toContainText("install later from Settings → Environments → Local environment");
 
   await toolCheckbox(setup, "R").uncheck();
   await setup.getByRole("button", { name: "Install selected" }).click();
@@ -162,7 +162,7 @@ test("tool rows stay on one line in the first-run guide and in Settings", async 
   await expect(onboard).toBeHidden();
   await page.locator(".proj-card-main").first().click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-nav").getByRole("button", { name: "General", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Environments", exact: true }).click();
   await expectToolRowsInline(page.getByTestId("toolchain-setup"));
 });
 
@@ -170,7 +170,7 @@ test("detected tools are used as they are and nothing is offered", async ({ page
   await page.goto("/");
   await page.locator(".proj-card-main").first().click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-nav").getByRole("button", { name: "General", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Environments", exact: true }).click();
   // The default mock finds Python, Rscript, uv, and Node: the panel lists
   // their paths and offers no install section at all.
   const environment = page.getByTestId("local-environment");
@@ -196,7 +196,7 @@ test("a failed install explains itself in Chinese and keeps settings dismissible
   await page.goto("/?mockLocale=zh");
   await page.locator(".proj-card-main").first().click();
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.locator(".settings-nav").getByRole("button", { name: "常规", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "环境", exact: true }).click();
   const setup = page.getByTestId("toolchain-setup");
   await expect(setup).toContainText("安装到 Wisp");
   await expect(setup.getByRole("alert")).toContainText("无法从 GitHub 下载 pixi（connection refused）");

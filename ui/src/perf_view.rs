@@ -1,4 +1,4 @@
-//! Settings → General → Performance diagnostics: the attributed table that
+//! Settings → Usage → Performance diagnostics: the attributed table that
 //! `ui/src/perf.js` collects, shown so a slow window can say where it is slow.
 use crate::app_support::copy_text;
 use crate::bindings::{perf_report, perf_reset};

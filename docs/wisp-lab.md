@@ -80,7 +80,7 @@ token: hand that over separately, as with a project device code.
 ## Found a lab
 
 1. Deploy the relay with `WISP_LAB=1`.
-2. On your desktop open **Settings → Remote Access → Wisp Lab**.
+2. On your desktop open **Settings → Sync & Remote → Wisp Lab**.
 3. Leave **Invite code** empty. Enter the relay URL, the relay's
    `WISP_RELAY_TOKEN`, your name and a name for the lab, then press
    **Found lab**.
@@ -95,7 +95,7 @@ approval*; press **Approve** to let them in or **Reject** to turn them away.
 
 ## Join a lab
 
-1. Open **Settings → Remote Access → Wisp Lab**.
+1. Open **Settings → Sync & Remote → Wisp Lab**.
 2. Paste the invite code. The relay URL is part of it, so that field can stay
    empty. Enter the relay token and your name, then press **Request to join**.
 3. The page shows *Awaiting approval*. Once the leader has approved you,
@@ -142,7 +142,7 @@ folder is in ordinary conversations, so it consults the group's protocols and
 conventions before answering lab-specific questions.
 
 The knowledge base travels through [project sync](project-sync.md), which
-reads the relay token from **Settings → Remote Access → Manual project sync**. A
+reads the relay token from **Settings → Sync & Remote → Manual project sync**. A
 computer that never configured project sync gets the lab's relay URL and
 token filled in there when it joins, so **Sync now** works right away. An
 existing sync configuration is not changed: if it points at a different

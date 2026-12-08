@@ -1191,35 +1191,31 @@ pub(crate) fn model_form_to_settings(form: &ModelForm, has_api_key: bool) -> Set
 }
 
 /// Sidebar groups and search aliases. Network / proxy settings are their own
-/// item under Preferences, directly below General, and must not match Models.
+/// item under Runtime & data and must not match General or Models. Each page
+/// owns one concern: General has no storage, conversation, or environment
+/// settings, and SSH servers live on Servers rather than Environments.
 pub(crate) const SETTINGS_NAV_GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "settings.nav.preferences",
         &[
             (
                 "general",
-                "notifications updates language 通知 更新 语言",
+                "notifications updates language version 通知 更新 语言 版本",
             ),
-            (
-                "network",
-                "network proxy mirror 网络 代理 镜像",
-            ),
+            ("appearance", "theme font pet companion 主题 字体 宠物 桌宠"),
             (
                 "session",
-                "context tokens conversation compact semantic 语义压缩 上下文 对话",
+                "context tokens conversation compact semantic shortcut send selection resume 语义压缩 上下文 对话 快捷键 发送 划选 继续",
             ),
-            ("appearance", "theme font 主题 字体"),
-            ("pet", "companion 桌宠"),
         ],
     ),
     (
         "settings.nav.ai",
         &[
             ("models", "api key acp provider chatgpt xai subscription account login 模型 密钥 服务商 订阅 账号 登录"),
-            ("quick-actions", "shortcuts 快捷"),
-            ("workflows", "automation 自动化"),
             ("specialists", "agents 专家 智能体"),
             ("memory", "notes habits 笔记 习惯"),
+            ("permissions", "approval security 审批 安全"),
             (
                 "hooks",
                 "hook command stop tool review failure 钩子 命令 审查 工具失败",
@@ -1230,23 +1226,35 @@ pub(crate) const SETTINGS_NAV_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "settings.nav.tools",
         &[
             ("skills", "skill 技能"),
+            ("workflows", "automation 自动化"),
+            ("quick-actions", "shortcuts 快捷"),
             ("plugins", "mcp 插件"),
             ("browser", "web 浏览器"),
             ("connections", "connectors integrations 连接 集成"),
-            ("channels", "sync feishu weixin device 同步 飞书 微信 设备"),
+            ("credentials", "api key token secrets 密钥 令牌"),
         ],
     ),
     (
         "settings.nav.system",
         &[
-            ("credentials", "api key token secrets 密钥 令牌"),
-            ("permissions", "approval security 审批 安全"),
-            ("environments", "python ssh wsl runtime 环境 运行时"),
-            ("storage", "disk cache 磁盘 缓存"),
-            ("usage", "tokens cost 用量 费用"),
+            ("environments", "python rscript wsl runtime local 环境 运行时 本地"),
+            ("servers", "ssh server host remote gpu cluster 服务器 主机 远程 集群"),
+            ("storage", "disk cache workspace folder decentralized 磁盘 缓存 工作区 目录 去中心化"),
+            ("channels", "sync feishu weixin device remote 同步 飞书 微信 设备 远程"),
+            ("network", "network proxy mirror 网络 代理 镜像"),
+            ("usage", "tokens cost diagnostics performance 用量 费用 诊断 性能"),
         ],
     ),
 ];
+
+/// Section ids that no longer have a page of their own, mapped to the page
+/// that now holds their settings, so old deep links keep landing somewhere.
+pub(crate) fn canonical_settings_section(section: &str) -> &str {
+    match section {
+        "pet" => "appearance",
+        other => other,
+    }
+}
 
 pub(crate) fn settings_nav_entry_matches(
     query: &str,
@@ -1275,8 +1283,8 @@ pub(crate) fn settings_section_label(loc: Locale, section: &str) -> String {
         "network" => t(loc, "settings.nav.network"),
         "session" => t(loc, "settings.nav.session"),
         "appearance" => t(loc, "settings.nav.appearance"),
-        "pet" => t(loc, "settings.nav.pet"),
         "environments" => t(loc, "settings.nav.environments"),
+        "servers" => t(loc, "settings.nav.servers"),
         "models" => t(loc, "settings.nav.models"),
         "subscriptions" => t(loc, "settings.nav.subscriptions"),
         "quick-actions" => t(loc, "settings.nav.quick_actions"),
@@ -1318,6 +1326,67 @@ mod settings_section_label_tests {
             .unwrap()
     }
 
+    fn group_of(section: &str) -> &'static str {
+        SETTINGS_NAV_GROUPS
+            .iter()
+            .find(|(_, entries)| entries.iter().any(|(id, _)| *id == section))
+            .map(|(group, _)| *group)
+            .unwrap()
+    }
+
+    #[test]
+    fn every_section_appears_exactly_once() {
+        let mut ids: Vec<&str> = SETTINGS_NAV_GROUPS
+            .iter()
+            .flat_map(|(_, entries)| entries.iter().map(|(id, _)| *id))
+            .collect();
+        let total = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), total, "a section is listed twice");
+        assert!(!ids.contains(&"pet"), "the pet lives on Appearance now");
+    }
+
+    #[test]
+    fn sections_sit_in_the_group_that_names_their_concern() {
+        assert_eq!(group_of("permissions"), "settings.nav.ai");
+        assert_eq!(group_of("hooks"), "settings.nav.ai");
+        assert_eq!(group_of("workflows"), "settings.nav.tools");
+        assert_eq!(group_of("quick-actions"), "settings.nav.tools");
+        assert_eq!(group_of("credentials"), "settings.nav.tools");
+        assert_eq!(group_of("network"), "settings.nav.system");
+        assert_eq!(group_of("servers"), "settings.nav.system");
+        assert_eq!(group_of("environments"), "settings.nav.system");
+    }
+
+    #[test]
+    fn servers_page_has_its_own_label_and_ssh_matches_it_not_environments() {
+        assert_eq!(settings_section_label(Locale::En, "servers"), "Servers");
+        assert_eq!(settings_section_label(Locale::Zh, "servers"), "服务器");
+        for query in ["ssh", "服务器"] {
+            assert!(settings_nav_entry_matches(
+                query,
+                "settings.nav.system",
+                "servers",
+                aliases("servers"),
+                Locale::Zh
+            ));
+            assert!(!settings_nav_entry_matches(
+                query,
+                "settings.nav.system",
+                "environments",
+                aliases("environments"),
+                Locale::Zh
+            ));
+        }
+    }
+
+    #[test]
+    fn retired_pet_section_lands_on_appearance() {
+        assert_eq!(canonical_settings_section("pet"), "appearance");
+        assert_eq!(canonical_settings_section("servers"), "servers");
+    }
+
     #[test]
     fn network_nav_has_its_own_label() {
         assert_eq!(settings_section_label(Locale::En, "network"), "Network");
@@ -1330,7 +1399,7 @@ mod settings_section_label_tests {
             assert!(
                 settings_nav_entry_matches(
                     query,
-                    "settings.nav.preferences",
+                    "settings.nav.system",
                     "network",
                     aliases("network"),
                     Locale::Zh
@@ -1340,7 +1409,7 @@ mod settings_section_label_tests {
             assert!(
                 settings_nav_entry_matches(
                     query,
-                    "settings.nav.preferences",
+                    "settings.nav.system",
                     "network",
                     aliases("network"),
                     Locale::En

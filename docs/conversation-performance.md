@@ -152,7 +152,7 @@ attaches the current numeric performance summary alongside startup information. 
 publication followed by a hydrated publication, so two projections can be normal.
 
 These counters say how long the worst stall was, not what caused it. The
-snapshot's `hotspots`, the same rows in feedback, and Settings → General →
+snapshot's `hotspots`, the same rows in feedback, and Settings → Usage →
 Performance diagnostics name the work that was over budget; see
 [Performance diagnostics](performance-diagnostics.md).
 

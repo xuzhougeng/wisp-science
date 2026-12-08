@@ -1,5 +1,5 @@
 //! Install uv, Python, R, and Node into Wisp's own toolchain from the local
-//! environment panel (onboarding, Settings → General, Capabilities). The
+//! environment panel (onboarding, Settings → Environments, Capabilities). The
 //! backend keeps running after the panel closes; reopening it shows progress.
 
 use crate::app_support::{js_error_text, show_toast};

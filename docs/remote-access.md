@@ -203,7 +203,7 @@ docker run -d --name wisp-relay --restart unless-stopped \
 
 ## Connect a computer
 
-1. Desktop: **Settings → Remote Access → Remote web access**.
+1. Desktop: **Settings → Sync & Remote → Remote web access**.
 2. Enter the relay URL and the relay's `WISP_RELAY_TOKEN`, then enable it.
    The token is stored in the OS keyring. HTTP is accepted only for `localhost`.
    This also holds for a relay inside a private network: project sync and

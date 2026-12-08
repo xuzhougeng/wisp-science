@@ -1,4 +1,4 @@
-//! Settings → Remote Access pane: a bot list (Feishu, WeChat iLink) with
+//! Settings → Sync & Remote pane: a bot list (Feishu, WeChat iLink) with
 //! per-bot subpages, mirroring the Connections list → detail pattern. The
 //! `open` signal is hoisted so the shared settings breadcrumb can render it;
 //! everything else is self-contained and fetched on mount.

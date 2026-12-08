@@ -173,7 +173,7 @@ test("browser tutorial shows settings and turn-end tab selection", async ({ page
 
 test("server tutorial shows SSH settings, attachment, and terminal dock", async ({ page }, info) => {
   await enter(page);
-  await settings(page, tr("环境", "Environments"));
+  await settings(page, tr("服务器", "Servers"));
   await page.getByRole("button", { name: tr("添加 SSH 主机", "Add SSH host") }).click();
   await page.locator("#add-host-alias").fill("gpu-lab");
   await page.locator("#host-hostname").fill("gpu.example.org");
