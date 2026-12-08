@@ -73,6 +73,120 @@ pub(crate) fn completed_run_owners(
     owners
 }
 
+/// The run list's `output_fingerprint` for a record's output tails, computed
+/// the way `run_summaries_in_scope` computes it in SQL: byte length, first 64
+/// characters and last 128 characters of each tail.
+fn run_output_fingerprint(record: &RunRecord) -> String {
+    fn part(tail: Option<&str>) -> String {
+        let tail = tail.unwrap_or_default();
+        let head: String = tail.chars().take(64).collect();
+        let count = tail.chars().count();
+        let end: String = tail.chars().skip(count.saturating_sub(128)).collect();
+        format!("{}:{head}:{end}", tail.len())
+    }
+    format!(
+        "{}|{}",
+        part(record.stdout_tail.as_deref()),
+        part(record.stderr_tail.as_deref())
+    )
+}
+
+/// Whether `record` is already the Run that the list row `summary` describes:
+/// same lifecycle, progress, bookkeeping and output. A card holding such a
+/// record has nothing to gain from reading the Run again. Any difference,
+/// including output the list reports and the record lacks, says it does.
+pub(crate) fn run_record_matches_summary(record: &RunRecord, summary: &RunSummary) -> bool {
+    let mut expected = RunSummary::from(record);
+    // Not carried by a record; it is the list's to report.
+    expected.background_requested_at = summary.background_requested_at;
+    expected.output_fingerprint = run_output_fingerprint(record);
+    // The list bounds this text.
+    expected.last_poll_error = expected
+        .last_poll_error
+        .map(|error| error.chars().take(2048).collect());
+    expected == *summary
+}
+
+#[cfg(test)]
+mod run_record_freshness_tests {
+    use super::{run_output_fingerprint, run_record_matches_summary};
+    use crate::dto::{RunRecord, RunSummary};
+
+    fn record(status: &str, stdout: &str) -> RunRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": "run-1", "frame_id": "session", "context_id": "local",
+            "title": "Align reads", "kind": "command", "status": status,
+            "command": "bwa mem", "created_at": 1, "started_at": 2,
+            "ended_at": if status == "running" { serde_json::Value::Null } else { 9.into() },
+            "exit_code": if status == "running" { serde_json::Value::Null } else { 0.into() },
+            "stdout_tail": stdout, "stderr_tail": null, "remote_workdir": null,
+            "timeout_secs": null, "last_polled_at": 5, "last_poll_error": null,
+            "progress_json": "{}", "env_snapshot_json": "{}",
+        }))
+        .unwrap()
+    }
+
+    fn listed(record: &RunRecord) -> RunSummary {
+        let mut summary = RunSummary::from(record);
+        summary.output_fingerprint = run_output_fingerprint(record);
+        summary
+    }
+
+    #[test]
+    fn the_fingerprint_matches_the_list_query() {
+        // length(CAST(x AS BLOB)) : substr(x,1,64) : substr(x,-128), per tail.
+        let long = format!("{}中{}", "a".repeat(70), "z".repeat(130));
+        let run = record("succeeded", &long);
+        assert_eq!(
+            run_output_fingerprint(&run),
+            format!("{}:{}:{}|0::", long.len(), "a".repeat(64), "z".repeat(128))
+        );
+        assert_eq!(run_output_fingerprint(&record("running", "")), "0::|0::");
+        // A tail shorter than either window is repeated whole.
+        assert_eq!(
+            run_output_fingerprint(&record("running", "done")),
+            "4:done:done|0::"
+        );
+    }
+
+    #[test]
+    fn a_record_the_list_describes_needs_no_second_read() {
+        let run = record("succeeded", "finished\n");
+        let mut summary = listed(&run);
+        assert!(run_record_matches_summary(&run, &summary));
+        // Moving a Run to the background is the list's to report.
+        summary.background_requested_at = Some(7);
+        assert!(run_record_matches_summary(&run, &summary));
+    }
+
+    #[test]
+    fn any_newer_fact_in_the_list_asks_for_the_record_again() {
+        let submitted = record("running", "step 1\n");
+        let changes: [fn(&mut RunSummary); 7] = [
+            |summary: &mut RunSummary| summary.status = "succeeded".into(),
+            |summary: &mut RunSummary| summary.ended_at = Some(9),
+            |summary: &mut RunSummary| summary.exit_code = Some(0),
+            |summary: &mut RunSummary| summary.progress_json = r#"{"done":3}"#.into(),
+            |summary: &mut RunSummary| summary.harvested_at = Some(11),
+            |summary: &mut RunSummary| summary.last_poll_error = Some("ssh: timed out".into()),
+            |summary: &mut RunSummary| {
+                summary.output_fingerprint = "14:step 1\nstep 2\n:step 1\nstep 2\n|0::".into()
+            },
+        ];
+        for change in changes {
+            let mut summary = listed(&submitted);
+            change(&mut summary);
+            assert!(!run_record_matches_summary(&submitted, &summary));
+        }
+        // A list row built from the record itself carries no output
+        // fingerprint, so it never vouches for the record.
+        assert!(!run_record_matches_summary(
+            &submitted,
+            &RunSummary::from(&submitted)
+        ));
+    }
+}
+
 #[cfg(test)]
 mod submitted_run_id_tests {
     use super::{completed_run_owners, submitted_run_id};
@@ -2641,15 +2755,28 @@ pub(crate) fn RunMonitorCard(
     // Polls touch the shared run vector, but this memo only publishes when this
     // card's record changes. Unrelated run updates therefore leave its DOM and
     // disclosure state alone.
-    let selected_run = create_memo(move |_| {
+    let listed_run = create_memo(move |_| {
         runs.with(|records| {
             records
                 .iter()
                 .find(|record| record.id == selected_id)
                 .cloned()
         })
-        .or_else(|| fallback_for_selection.clone())
     });
+    let selected_run =
+        create_memo(move |_| listed_run.get().or_else(|| fallback_for_selection.clone()));
+    // A transcript card draws nothing once it is dismissed or its completed
+    // Run is shown by the row that submitted it.
+    let hidden_id = run_id.clone();
+    let hidden = move || {
+        !embedded
+            && (dismissed_runs.with(|ids| ids.contains(&hidden_id))
+                || completed_cards.is_some_and(|context| {
+                    context
+                        .owners
+                        .with(|owners| owners.contains_key(&hidden_id))
+                }))
+    };
     let detail_epoch = Rc::new(Cell::new(0_u64));
     let detail_pending = Rc::new(Cell::new(false));
     let last_requested_summary = Rc::new(RefCell::new(None::<RunSummary>));
@@ -2662,7 +2789,16 @@ pub(crate) fn RunMonitorCard(
         let detail_pending = Rc::clone(&detail_pending);
         let last_requested_summary = Rc::clone(&last_requested_summary);
         move |_| {
-            let Some(summary) = selected_run.get() else {
+            // Every card used to read its Run when it mounted, so opening a
+            // conversation with thirty finished Runs sent thirty reads, most
+            // of them for cards that draw nothing. A card now reads only when
+            // it is shown and the run list reports something the record it
+            // holds (from the tool result, or an earlier read) does not have.
+            if hidden() {
+                return;
+            }
+            // Until the list has this Run there is nothing newer to ask for.
+            let Some(summary) = listed_run.get() else {
                 return;
             };
             let retry_due = detail_retry_at
@@ -2670,6 +2806,15 @@ pub(crate) fn RunMonitorCard(
                 .is_some_and(|retry_at| clock.get() >= retry_at);
             let summary_changed = last_requested_summary.borrow().as_ref() != Some(&summary);
             if detail_pending.get() || (!summary_changed && !retry_due) {
+                return;
+            }
+            if !retry_due
+                && detail.with_untracked(|held| {
+                    held.as_ref()
+                        .is_some_and(|record| run_record_matches_summary(record, &summary))
+                })
+            {
+                *last_requested_summary.borrow_mut() = Some(summary);
                 return;
             }
             detail_pending.set(true);
