@@ -5,6 +5,15 @@ use wasm_bindgen::{prelude::*, JsCast};
 #[wasm_bindgen(module = "/src/chat_find.js")]
 extern "C" {
     pub(crate) fn can_find_chat() -> bool;
+    pub(crate) fn clear_project_match();
+    pub(crate) fn reveal_project_match(
+        index: usize,
+        role: &str,
+        before: &str,
+        matched: &str,
+        after: &str,
+        label: &str,
+    ) -> bool;
     pub(crate) fn focus_chat_find();
     fn start_chat_find(report: &js_sys::Function);
     fn query_chat_find(query: &str);

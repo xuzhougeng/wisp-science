@@ -88,6 +88,9 @@ fn project_chat_search_preserves_literal_snippets_and_paging_locator() {
     let target = wisp_dto::ProjectChatSearchTarget {
         user_index: 7,
         before_seq: Some(90),
+        tool_name: Some("read".into()),
+        peer_count: Some(2),
+        body_prefix: "output".into(),
     };
     let decoded: wisp_dto::ProjectChatSearchTarget = roundtrip(&target);
     assert_eq!(decoded, target);
@@ -1051,6 +1054,7 @@ fn research_journey_contract_preserves_version_and_occurrence_time() {
             ..Default::default()
         }],
         truncated: true,
+        latest_entry_at: None,
         recaps: vec![wisp_dto::ResearchRecap {
             id: "recap".into(),
             day_start: 0,

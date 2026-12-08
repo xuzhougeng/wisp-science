@@ -5,6 +5,13 @@ use wisp_dto::{
     ProjectChatSearchCursor, ProjectChatSearchHit, ProjectChatSearchPage, ProjectChatSearchTarget,
 };
 
+// Decode exactly the same searchable text for the result and its location hint.
+const MESSAGE_TEXT: &str = "CASE json_type(m.content) \
+    WHEN 'text' THEN json_extract(m.content, '$') \
+    WHEN 'array' THEN COALESCE((SELECT group_concat(json_extract(part.value, '$.text'), char(10)) \
+        FROM json_each(m.content) part WHERE json_extract(part.value, '$.type')='text'), '') \
+    ELSE '' END";
+
 impl Store {
     /// Visual event-backed outlines intentionally omit message cursors (legacy
     /// compaction could renumber them). Align the saved questions with the
@@ -20,15 +27,14 @@ impl Store {
             return Box::pin(store.locate_project_chat_match(project_id, session_id, message_seq))
                 .await;
         }
-        let exists: bool = sqlx::query_scalar(&format!(
-            "SELECT EXISTS(SELECT 1 FROM messages m JOIN frames f ON f.id=m.frame_id \
+        let identity: Option<(String, Option<String>, String)> = sqlx::query_as(&format!(
+            "SELECT m.role, m.tool_name, substr({MESSAGE_TEXT}, 1, 192) FROM messages m JOIN frames f ON f.id=m.frame_id \
              WHERE f.project_id=? AND f.parent_frame_id=f.id AND f.exploration_id IS NULL \
-             AND m.frame_id=? AND m.seq=? AND m.role IN ('user','assistant','tool') AND {LIVE_LOG_ROWS})"
-        )).bind(project_id).bind(session_id).bind(message_seq).fetch_one(&self.pool).await?;
-        anyhow::ensure!(
-            exists,
-            "The matching message is no longer available in this project"
-        );
+             AND m.frame_id=? AND m.seq=? AND m.role IN ('user','assistant','tool') AND {LIVE_LOG_ROWS}"
+        )).bind(project_id).bind(session_id).bind(message_seq).fetch_optional(&self.pool).await?;
+        let (role, tool_name, body_prefix) = identity.ok_or_else(|| {
+            anyhow::anyhow!("The matching message is no longer available in this project")
+        })?;
         let questions = self.load_session_user_messages(session_id).await?;
         let Some(index) = questions.iter().rposition(|(seq, ..)| *seq <= message_seq) else {
             return Ok(None);
@@ -58,9 +64,25 @@ impl Store {
             }
             base
         };
+        let before_seq = questions.get(index + 1).map(|(seq, ..)| *seq);
+        let peer_count: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM messages m WHERE m.frame_id=?1 AND m.seq>=?2 \
+             AND (?3 IS NULL OR m.seq<?3) AND m.role=?4 AND m.tool_name IS ?5 \
+             AND ({MESSAGE_TEXT})<>'' AND {LIVE_LOG_ROWS}"
+        ))
+        .bind(session_id)
+        .bind(questions[index].0)
+        .bind(before_seq)
+        .bind(role)
+        .bind(&tool_name)
+        .fetch_one(&self.pool)
+        .await?;
         Ok(Some(ProjectChatSearchTarget {
             user_index: outline[base + index].user_index,
-            before_seq: questions.get(index + 1).map(|(seq, ..)| *seq),
+            before_seq,
+            tool_name,
+            peer_count: Some(peer_count as usize),
+            body_prefix,
         }))
     }
 
@@ -94,13 +116,7 @@ impl Store {
         let rows = sqlx::query(&format!(
             "WITH texts AS (\
                 SELECT m.frame_id, m.seq, m.role, m.ts, \
-                    CASE json_type(m.content) \
-                        WHEN 'text' THEN json_extract(m.content, '$') \
-                        WHEN 'array' THEN COALESCE((\
-                            SELECT group_concat(json_extract(part.value, '$.text'), char(10)) \
-                            FROM json_each(m.content) part \
-                            WHERE json_extract(part.value, '$.type')='text'\
-                        ), '') ELSE '' END AS body \
+                    {MESSAGE_TEXT} AS body \
                 FROM messages m JOIN frames f ON f.id=m.frame_id \
                 WHERE f.project_id=?1 AND f.parent_frame_id=f.id \
                     AND f.exploration_id IS NULL \

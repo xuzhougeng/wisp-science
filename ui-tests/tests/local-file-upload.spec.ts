@@ -12,6 +12,11 @@ test.beforeEach(async ({ page }) => {
     const files: Record<string, string[]> = {};
     w.__TAURI__.core.invoke = async (cmd: string, args: any) => {
       const arg = (key: string) => args instanceof Map ? args.get(key) : args?.[key];
+      if (cmd === "open_workspace_path") { w.__openedLocalFolder = arg("path"); return; }
+      if (cmd === "list_dir" && arg("path") === "data" && w.__emptyFolderMode) {
+        if (w.__emptyFolderMode === "failed") throw new Error("Cannot read directory");
+        return [];
+      }
       if (cmd === "upload_local_files") {
         const destinationDir = arg("destinationDir");
         const sourcePaths = arg("sourcePaths");
@@ -46,6 +51,22 @@ async function dropEvent(page: Page, kind: string, selector = ".rp-files", paths
     (window as any).__tauriEmit("native-file-drop", { kind, paths, x: (rect.left + rect.width / 2) * window.devicePixelRatio, y: (rect.top + rect.height / 2) * window.devicePixelRatio });
   }, { kind, paths });
 }
+
+test("an empty project directory shows its path and opens that directory", async ({ page }) => {
+  await openFiles(page);
+  await page.evaluate(() => { (window as any).__emptyFolderMode = "failed"; });
+  await page.locator('.fb-row.dir[data-workspace-path="data"]').click();
+  await expect(page.locator(".rp-files").getByRole("alert")).toContainText("Cannot read directory");
+  await expect(page.getByTestId("empty-directory")).toHaveCount(0);
+  await page.evaluate(() => { (window as any).__emptyFolderMode = "empty"; });
+  await page.locator(".rp-files").getByRole("alert").getByRole("button", { name: "Refresh" }).click();
+  const empty = page.getByTestId("empty-directory");
+  await expect(empty.locator("code")).toHaveText(/[/\\]data$/);
+  await empty.getByRole("button", { name: "Open folder in file manager" }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__openedLocalFolder)).toBe("data");
+  await page.locator(".fb-search").fill("no-such-entry");
+  await expect(empty).toHaveCount(0);
+});
 
 test("local Upload copies to the current subdirectory and refreshes the listing", async ({ page }) => {
   await openFiles(page);

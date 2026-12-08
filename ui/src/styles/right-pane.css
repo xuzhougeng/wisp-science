@@ -73,10 +73,7 @@
 .rp-tab:hover:not(.active) { background: var(--surface-hover); color: var(--text); }
 .rp-doc { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg-elev); }
 .rp-empty { margin: auto; text-align: center; display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-6); color: var(--text-faint); }
-.rp-empty-clickable { width: 100%; margin: auto 0; border: none; background: transparent; font: inherit; color: inherit; cursor: pointer; }
-.rp-empty-clickable:hover { background: var(--bg-sunken); }
-.rp-empty-clickable:focus-visible { outline: 2px solid var(--clay); outline-offset: -2px; }
-.rp-empty-action { font-size: var(--text-sm); font-weight: 600; color: var(--clay-strong); text-decoration: underline; text-underline-offset: 2px; }
+.rp-empty code { max-width: 100%; overflow-wrap: anywhere; }
 .rp-empty-icon { width: 28px; height: 28px; border-radius: var(--radius-xs); border: 1.5px dashed var(--border-strong); background: var(--bg-sunken); }
 .rp-empty-icon.brand {
   border: none; background: center / contain no-repeat url("logo.svg");

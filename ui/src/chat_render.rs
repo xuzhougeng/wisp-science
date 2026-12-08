@@ -1133,6 +1133,7 @@ pub(crate) fn render_steps_group(
     turn_duration_ms: Option<u64>,
     group_id: String,
     disclosure_state: RwSignal<HashMap<String, bool>>,
+    search_row: ReadSignal<Option<usize>>,
 ) -> impl IntoView {
     let locale = use_locale();
     let now = now_ms();
@@ -1255,6 +1256,25 @@ pub(crate) fn render_steps_group(
     let group_open = create_memo(move |_| disclosure_open(disclosure_state, &class_group_id, live));
     let visible_steps = create_rw_signal(100usize);
     let step_count = indices.len();
+    let search_indices = indices.clone();
+    let search_group = rows_group_id.clone();
+    create_effect(move |_| {
+        let Some(index) = search_row.get() else {
+            return;
+        };
+        let Ok(position) = search_indices.binary_search(&index) else {
+            return;
+        };
+        visible_steps.update(|count| *count = (*count).max(step_count - position));
+        disclosure_state.update(|state| {
+            state.insert(search_group.clone(), true);
+            let kind = source.with_untracked(|items| match items.get(index) {
+                Some(ChatItem::Assistant { .. }) => "progress",
+                _ => "tool",
+            });
+            state.insert(format!("{search_group}:{kind}:{index}"), true);
+        });
+    });
     // A settled group can contain failed or interrupted tools. Keep those
     // neutral instead of turning their activity indicator into a success tick.
     let settled_ok = source.with_untracked(|items| {
@@ -1371,7 +1391,7 @@ fn render_step_row(
                 disclosure_open(disclosure_state, &step_id, false)
             });
             view! {
-                <div class="step step-progress" class:open=move || step_open.get()>
+                <div class="step step-progress" data-step-index=index.to_string() class:open=move || step_open.get()>
                     <button type="button" class="step-head"
                         aria-expanded=move || step_open.get().to_string()
                         on:click=move |_| toggle_disclosure(disclosure_state, &toggle_id, false)>
@@ -1490,7 +1510,7 @@ fn render_step_row(
                 has_body && disclosure_open(disclosure_state, &step_id, automatic)
             });
             view! {
-                <div class="step" class:open=move || step_open.get() class=("no-body", !has_body)>
+                <div class="step" data-step-index=index.to_string() class:open=move || step_open.get() class=("no-body", !has_body)>
                     <button type="button" class="step-head" disabled=!has_body
                         aria-expanded=move || step_open.get().to_string()
                         on:click=move |_| {

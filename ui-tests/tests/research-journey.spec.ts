@@ -206,11 +206,13 @@ test("calendar selects days and months; search and empty dates are explicit", as
   await search.fill("normalized_counts");
   await expect(journey.locator(".journey-day")).toHaveCount(1);
   await search.fill("not-present");
-  await expect(journey).toContainText("No records in this view");
+  await expect(journey).toContainText("No records match your search.");
+  await expect(journey.getByRole("button", { name: /View latest record/ })).toHaveCount(0);
   await journey.getByRole("button", { name: "Previous month" }).click();
   await expect(calendar).toContainText("2026 / 08");
   await expect(journey).toContainText("No records in this view");
-  await journey.getByRole("button", { name: "Back to today" }).click();
+  await journey.getByRole("button", { name: "View latest record · 2026-09-09" }).click();
+  await expect(calendar).toContainText("2026 / 09");
   await expect(journey.locator(".journey-day")).toHaveCount(3);
   await calendar.getByRole("button", { name: "2026-09-06", exact: true }).click();
   await expect(journey).toContainText("No records in this view");

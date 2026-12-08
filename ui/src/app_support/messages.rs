@@ -1009,6 +1009,7 @@ pub(crate) fn UserMessage(
         <button
             type="button"
             class="msg-btn body-toggle"
+            aria-expanded=move || expanded.get().to_string()
             on:click=move |_| set_expanded.update(|v| *v = !*v)
         >{move || t(locale.get(), if expanded.get() { "msg.show_less" } else { "msg.show_all" })}</button>
     });

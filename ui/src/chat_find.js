@@ -25,11 +25,11 @@ export function focus_chat_find() {
   input?.select();
 }
 
-function collect(query) {
-  if (!query || !state) return [];
+function bodyMatches(bodies, query, firstOnly = false) {
+  if (!query) return [];
   const matches = [];
-  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
-  for (const body of state.root.querySelectorAll(".msg .body")) {
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), firstOnly ? "gu" : "giu");
+  for (const body of bodies) {
     // Don't double-count nested message bodies or hidden/collapsed content.
     if (body.parentElement.closest(".body")) continue;
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -63,9 +63,54 @@ function collect(query) {
       range.setEnd(end.node, endOffset - end.start);
       const row = body.closest("[data-ui-index]");
       matches.push({ range, key: `${row?.dataset.uiIndex ?? ""}:${ordinal++}` });
+      if (firstOnly) return matches;
     }
   }
   return matches;
+}
+
+// Project search resolves the saved message before touching the DOM. Keep its
+// highlight separate from Ctrl+F, and restrict tool matches to output text.
+export function clear_project_match() {
+  CSS.highlights?.delete("wisp-project-match");
+  document.getElementById("project-match-excerpt")?.remove();
+}
+
+export function reveal_project_match(index, role, before, matched, after, label) {
+  clear_project_match();
+  const thread = document.getElementById("chat-thread");
+  const row = thread?.querySelector(`[data-step-index="${index}"], [data-ui-index="${index}"]`);
+  if (!row) return false;
+  const bodies = row.querySelectorAll(role === "tool" ? ".tool-output" : ".body");
+  let [match] = bodyMatches(bodies, matched, true);
+  if (!match && role === "user") {
+    const expand = row.querySelector('.body-toggle[aria-expanded="false"]');
+    if (expand) {
+      expand.click();
+      [match] = bodyMatches(row.querySelectorAll(".body"), matched, true);
+    }
+  }
+  if (match && CSS.highlights && typeof Highlight !== "undefined") {
+    CSS.highlights.set("wisp-project-match", new Highlight(match.range));
+    // An output can have its own scrollbar inside the transcript scroller.
+    const pre = match.range.startContainer.parentElement?.closest("pre");
+    if (pre && pre.scrollHeight > pre.clientHeight) {
+      pre.scrollTop += match.range.getBoundingClientRect().top - pre.getBoundingClientRect().top - pre.clientHeight / 2;
+    }
+    reveal_chat_range(match.range);
+    return true;
+  }
+  // Truncated tool output or Markdown syntax can hide the original literal.
+  const excerpt = document.createElement("aside");
+  excerpt.id = "project-match-excerpt";
+  const caption = document.createElement("strong");
+  caption.textContent = label;
+  const mark = document.createElement("mark");
+  mark.textContent = matched;
+  excerpt.append(caption, before, mark, after);
+  row.append(excerpt);
+  reveal_chat_range(mark);
+  return true;
 }
 
 function paint(reveal) {
@@ -83,7 +128,7 @@ function paint(reveal) {
 function rebuild(reset = false, reveal = false) {
   if (!state) return;
   const previous = state.matches[state.index];
-  state.matches = collect(state.query);
+  state.matches = bodyMatches(state.root.querySelectorAll(".msg .body"), state.query);
   const retained = reset || !previous ? -1 : state.matches.findIndex(match =>
     (match.range.startContainer === previous.range.startContainer
       && match.range.startOffset === previous.range.startOffset)

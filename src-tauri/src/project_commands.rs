@@ -58,11 +58,12 @@ pub(super) async fn get_research_journey(
     window: crate::workspace_surface::WorkspaceSurface,
     from: i64,
     until: i64,
+    include_latest: Option<bool>,
 ) -> Result<wisp_dto::ResearchJourney, String> {
     let scope = exploration_commands::active_frame_scope(&state, window.label()).await?;
     state
         .store
-        .research_journey(&scope, from, until)
+        .research_journey_range(&scope, from, until, include_latest.unwrap_or(false))
         .await
         .map_err(|e| e.to_string())
 }

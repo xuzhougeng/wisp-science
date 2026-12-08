@@ -11,6 +11,11 @@ entry; deleting a non-empty folder requires an explicit confirmation.
 Right-clicking a local folder can also add its path to chat, allowing the agent
 to inspect its files and directory structure with the normal project tools.
 
+When a local directory has no visible entries, Files shows its full path.
+Choose **Open folder in file manager** to open that directory in the system
+file manager, or use the toolbar to upload or create a file. A directory
+read error offers **Refresh**.
+
 Selecting an SSH context opens the remote user's home directory and supports:
 
 - entering an absolute path (or `~` / `~/...`) and pressing Enter;

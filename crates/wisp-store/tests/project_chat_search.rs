@@ -119,6 +119,14 @@ async fn verify_project_history(routed: bool) {
         .unwrap();
     assert_eq!(target.user_index, 0);
     assert_eq!(target.before_seq, Some(3));
+    let tool = store
+        .locate_project_chat_match("project", "z", 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tool.tool_name.as_deref(), Some("read"));
+    assert_eq!(tool.peer_count, Some(1));
+    assert_eq!(tool.body_prefix, "needle in tool output");
     assert!(store
         .locate_project_chat_match("project", "foreign", 2)
         .await

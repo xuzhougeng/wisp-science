@@ -106,8 +106,19 @@ impl Store {
         from: i64,
         until: i64,
     ) -> Result<ResearchJourney> {
+        self.research_journey_range(scope, from, until, false).await
+    }
+
+    pub async fn research_journey_range(
+        &self,
+        scope: &StateScope,
+        from: i64,
+        until: i64,
+        include_latest: bool,
+    ) -> Result<ResearchJourney> {
         if let Some(store) = self.route_project(scope.project_id()).await? {
-            return Box::pin(store.research_journey(scope, from, until)).await;
+            return Box::pin(store.research_journey_range(scope, from, until, include_latest))
+                .await;
         }
         scope.validate()?;
         if from >= until || until.saturating_sub(from) > 32 * 86400 {
@@ -121,9 +132,8 @@ impl Store {
         let nodes = visible("n", "research_node");
         // Only baseline artifact versions are visible from an exploration.
         let artifacts = "a.project_id=?1 AND ((?2 IS NULL AND a.exploration_id IS NULL) OR a.exploration_id=?2 OR (a.exploration_id IS NULL AND EXISTS(SELECT 1 FROM explorations x JOIN exploration_baseline_artifact_heads b ON b.checkpoint_id=x.checkpoint_id WHERE x.id=?2 AND b.artifact_version_id=v.id)))";
-        let query = format!(
+        let events = format!(
             r#"
-            SELECT * FROM (
               SELECT 'run-start:'||r.id AS id, 'run' AS kind, r.title, '' AS summary,
                 COALESCE(r.started_at,r.created_at) AS occurred_at, r.created_at AS recorded_at,
                 r.id AS source_id, r.frame_id, CASE WHEN r.started_at IS NULL THEN 'submitted' ELSE 'started' END AS status, '' AS content_type,
@@ -176,9 +186,9 @@ impl Store {
                 q.created_at,q.created_at,q.id,m.frame_id,q.status,'',NULL,0,0,NULL
               FROM mandate_requests q JOIN mandates m ON m.id=q.mandate_id
               WHERE m.project_id=?1 AND ?2 IS NULL AND q.status<>'withdrawn'
-            ) WHERE occurred_at>=?3 AND occurred_at<?4 ORDER BY occurred_at DESC, id DESC LIMIT 2001
         "#
         );
+        let query = format!("SELECT * FROM ({events}) WHERE occurred_at>=?3 AND occurred_at<?4 ORDER BY occurred_at DESC, id DESC LIMIT 2001");
         let rows = sqlx::query(&query)
             .bind(scope.project_id())
             .bind(exploration)
@@ -186,6 +196,15 @@ impl Store {
             .bind(until)
             .fetch_all(&self.pool)
             .await?;
+        let latest_entry_at = if include_latest && rows.is_empty() {
+            sqlx::query_scalar(&format!("SELECT MAX(occurred_at) FROM ({events})"))
+                .bind(scope.project_id())
+                .bind(exploration)
+                .fetch_one(&self.pool)
+                .await?
+        } else {
+            None
+        };
         let truncated = rows.len() > ENTRY_LIMIT;
         // Recaps summarize the mainline only.
         let recaps = match exploration {
@@ -218,6 +237,7 @@ impl Store {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(ResearchJourney {
+            latest_entry_at,
             entries,
             truncated,
             recaps,
@@ -796,6 +816,49 @@ mod tests {
             .is_empty());
         store.pool.close().await;
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn empty_month_links_to_latest_entry_in_the_requested_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("journey.db")).await.unwrap();
+        for (project, ts) in [("older", 100), ("newer", 200)] {
+            store.create_project(project, project, "").await.unwrap();
+            let input = ResearchJournalInput {
+                title: "Recorded finding".into(),
+                body: "Results".into(),
+                category: "finding".into(),
+                occurred_at: ts,
+            };
+            store
+                .add_research_journal_entry(&StateScope::mainline(project), &input)
+                .await
+                .unwrap();
+        }
+        let scope = StateScope::mainline("older");
+        let empty = store
+            .research_journey_range(&scope, 1000, 2000, true)
+            .await
+            .unwrap();
+        assert!(empty.entries.is_empty());
+        assert_eq!(empty.latest_entry_at, Some(100));
+        assert_eq!(
+            store
+                .research_journey_range(&scope, 0, 500, true)
+                .await
+                .unwrap()
+                .latest_entry_at,
+            None
+        );
+        let branch = StateScope::exploration("older", "unrelated");
+        assert_eq!(
+            store
+                .research_journey_range(&branch, 1000, 2000, true)
+                .await
+                .unwrap()
+                .latest_entry_at,
+            None
+        );
     }
 
     #[tokio::test]

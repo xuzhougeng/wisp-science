@@ -133,9 +133,9 @@ fn begin_request(
 }
 
 /// Clear the local listing and drop any reply still in flight.
-pub(crate) fn clear_dir_listing(entries: RwSignal<Vec<DirEntry>>) {
+pub(crate) fn clear_dir_listing(entries: RwSignal<LocalDirectory>) {
     let _ = begin_request(&DIR_REQUEST);
-    entries.set(vec![]);
+    entries.set(LocalDirectory::Loading);
 }
 
 /// Clear search hits and drop any search still in flight.
@@ -144,11 +144,19 @@ pub(crate) fn clear_file_search(hits: RwSignal<Vec<FileSearchHit>>) {
     hits.set(vec![]);
 }
 
-pub(crate) fn refresh_dir(cwd: RwSignal<String>, entries: RwSignal<Vec<DirEntry>>) {
+#[derive(Clone)]
+pub(crate) enum LocalDirectory {
+    Loading,
+    Ready(Vec<DirEntry>),
+    Failed(String),
+}
+
+pub(crate) fn refresh_dir(cwd: RwSignal<String>, entries: RwSignal<LocalDirectory>) {
     let path = cwd.get_untracked();
     let is_current = begin_request(&DIR_REQUEST);
+    entries.set(LocalDirectory::Loading);
     spawn_local(async move {
-        let v = invoke(
+        let result = invoke_checked(
             "list_dir",
             to_value(&serde_json::json!({ "path": path })).unwrap(),
         )
@@ -156,9 +164,14 @@ pub(crate) fn refresh_dir(cwd: RwSignal<String>, entries: RwSignal<Vec<DirEntry>
         if !is_current() {
             return;
         }
-        if let Ok(list) = serde_wasm_bindgen::from_value::<Vec<DirEntry>>(v) {
-            entries.set(list);
-        }
+        entries.set(
+            match result.map_err(js_error_text).and_then(|value| {
+                serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
+            }) {
+                Ok(list) => LocalDirectory::Ready(list),
+                Err(error) => LocalDirectory::Failed(error),
+            },
+        );
     });
 }
 
@@ -204,7 +217,7 @@ pub(crate) fn refresh_remote_dir(
 pub(crate) fn refresh_active_file_dir(
     source: RwSignal<String>,
     local_cwd: RwSignal<String>,
-    local_entries: RwSignal<Vec<DirEntry>>,
+    local_entries: RwSignal<LocalDirectory>,
     remote_cwd: RwSignal<String>,
     remote_entries: RwSignal<Vec<DirEntry>>,
     remote_loading: RwSignal<bool>,
@@ -705,7 +718,7 @@ pub(crate) fn reveal_in_files(
     file_source: RwSignal<String>,
     file_cwd: RwSignal<String>,
     file_query: RwSignal<String>,
-    file_entries: RwSignal<Vec<DirEntry>>,
+    file_entries: RwSignal<LocalDirectory>,
     show_right: RwSignal<bool>,
     open_right_tabs: RwSignal<Vec<RightTab>>,
     right_tab: RwSignal<RightTab>,

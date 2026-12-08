@@ -11,6 +11,11 @@ its folders open, and each current image file is shown as an inline thumbnail
 lists start collapsed, with images as rows in the tree. Either form can be
 collapsed or expanded from the entry's summary.
 
+Selecting a generated table with five or more columns in the reply opens a
+window-width preview. Escape or **Close preview** returns to the reply at the
+same scroll position. Tables in the Artifacts pane also have an **Expand table**
+button, including tables with fewer columns.
+
 In a collapsed list, folders start collapsed and show their total descendant
 artifact count. Root
 files and inline outputs appear directly in the list. Open nested folders to

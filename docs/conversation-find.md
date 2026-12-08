@@ -20,8 +20,12 @@ keywords are limited to 256 characters. Results show one excerpt per matching
 message, highlighting its first match, with the conversation title, author and
 time. The newest 50 matches appear first; **Load more matches** continues through
 the remaining history. Select a result (or use arrows and Enter) to open its
-conversation and jump to the corresponding question/response turn. Search
-failures offer **Retry search**. Escape closes the topmost open surface first.
+conversation. The sidebar passes your keyword into history search. Opening a match
+reveals its text and expands the matching tool step when needed. If the displayed
+output was shortened or an older record cannot be mapped uniquely, the saved
+excerpt shows the match. **Back to search results** or **Ctrl/Command+Shift+F**
+restores the keyword, loaded pages, selection and scroll position for that project.
+Search failures offer **Retry search**. Escape closes the topmost open surface first.
 If a legacy record has an ambiguous turn location, the conversation opens with
 a notice so its outline can be used. While that conversation is generating a
 reply, jumping to an unloaded older turn waits until you reopen the result after
