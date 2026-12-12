@@ -120,6 +120,29 @@ instead.
 - **Read-only workers.** Workers have no write, shell or network tools; an
   instruction hidden in a paper can at worst spoil that paper's own row.
 
+## Screening again after the goal changes
+
+Cheapest first:
+
+1. **Only the strictness changed:** `resume` with new `decide.pass_at` /
+   `reject_at`. No model call.
+2. **New questions, facts already extracted:** a new run over
+   `items: {run: "<id>"}`. Only the structured rows are sent, not the papers. Leave
+   `verdict` out when the goal itself changed: a paper rejected before may fit
+   now. The old verdict and scores are part of each row, so tell the new pass to
+   ignore them.
+3. **New facts needed from the papers:** a new run over the same files. The
+   worker request starts with the item's text and ends with the instruction, and
+   each item keeps the same session ID across runs, so a provider with automatic
+   prefix caching can serve the paper from its prompt cache. This needs
+   the same model, `worker.tools` and `limits.max_chars`, an unchanged file, and a
+   second run before the provider's cache expires; a hit is never guaranteed.
+   Wisp sends no `cache_control`, so the Anthropic API itself does not cache these
+   requests.
+
+To make the second case likely, have the first worker extract general facts
+(design, species, sample size, methods, outcomes) instead of one yes/no answer.
+
 ## Files
 
 ```text
