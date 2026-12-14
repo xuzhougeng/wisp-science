@@ -1019,6 +1019,7 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::En, "sidebar.more") => Some("More"),
         (Locale::En, "sidebar.nav_collapse") => Some("Collapse navigation"),
         (Locale::En, "sidebar.nav_expand") => Some("Expand navigation"),
+        (Locale::En, "sidebar.nav_resize") => Some("Drag to show more or fewer shortcuts"),
         (Locale::En, "sidebar.new_folder") => Some("New group"),
         (Locale::En, "sidebar.sessions") => Some("Sessions"),
         (Locale::En, "sidebar.search_sessions") => Some("Search sessions"),
@@ -4933,6 +4934,7 @@ Do not leave generated files in the project root.",
         (Locale::Zh, "sidebar.more") => Some("更多"),
         (Locale::Zh, "sidebar.nav_collapse") => Some("收起导航"),
         (Locale::Zh, "sidebar.nav_expand") => Some("展开导航"),
+        (Locale::Zh, "sidebar.nav_resize") => Some("拖动可调整导航入口的数量，给会话列表让出空间"),
         (Locale::Zh, "sidebar.new_folder") => Some("新建分组"),
         (Locale::Zh, "sidebar.sessions") => Some("会话"),
         (Locale::Zh, "sidebar.search_sessions") => Some("搜索会话"),
@@ -9951,6 +9953,14 @@ mod queue_label_tests {
         assert_eq!(t(Locale::Zh, "sidebar.nav_collapse"), "收起导航");
         assert_eq!(t(Locale::En, "sidebar.nav_expand"), "Expand navigation");
         assert_eq!(t(Locale::Zh, "sidebar.nav_expand"), "展开导航");
+        assert_eq!(
+            t(Locale::En, "sidebar.nav_resize"),
+            "Drag to show more or fewer shortcuts"
+        );
+        assert_eq!(
+            t(Locale::Zh, "sidebar.nav_resize"),
+            "拖动可调整导航入口的数量，给会话列表让出空间"
+        );
     }
 }
 

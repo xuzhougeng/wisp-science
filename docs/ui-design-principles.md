@@ -26,6 +26,8 @@
 
 - The sidebar shows one current place. An open project page (Research journey, Paper organizer) covers the conversation, so its nav entry is the filled row and the active conversation row keeps its ink but drops its fill. A right-pane tool such as Memos lights its entry only while its pane is on screen.
 - Nav rows are places. An action on the session list (New group) lives in the list header with Select, Shelved and Sort; the compact rail hides that header, so the rail keeps the action in its nav.
+- The nav never scrolls. Short windows move its tail into a More flyout, and the bar under it gives the session list more room two ways: the button folds every secondary entry into More, and dragging the rule beside it moves the bar one nav row at a time. Hidden entries share the single More row, so the first row up hides two entries. A dragged height is kept on this device and outranks the 820 px height tier; dragging back to what the window would show anyway returns to following the window. Below 640 px the bar is hidden and everything folds regardless.
+- Which session groups are collapsed is remembered per project on this device, so a project reopens the way it was left. A project that was never touched shows its groups open.
 
 ## Project pages
 

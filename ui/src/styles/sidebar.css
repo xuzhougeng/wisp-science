@@ -108,11 +108,16 @@
 .nav-fold-bar {
   display: flex; align-items: center; gap: 6px;
   margin: -2px 2px -4px;
+  /* The rule drags to resize; the button in the middle only toggles. */
+  cursor: row-resize;
 }
 .nav-fold-bar::before,
 .nav-fold-bar::after {
   content: ""; flex: 1 1 auto; height: 1px; background: var(--border);
+  transition: background .12s ease;
 }
+.nav-fold-bar:hover::before,
+.nav-fold-bar:hover::after { background: var(--clay); }
 .nav-fold-btn {
   display: inline-flex; align-items: center; justify-content: center;
   flex: 0 0 auto; width: 28px; height: 16px; padding: 0;
@@ -126,18 +131,33 @@
 }
 .nav-fold-btn:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; }
 .nav-fold-btn svg { width: 13px; height: 13px; }
-@media (max-height: 820px) {
-  .nav > .nav-tier-1 { display: none; }
-  .nav-more, .nav-more-menu .nav-tier-1 { display: flex; }
+/* Dragging the fold bar picks how many entries stay inline (.sized). Entries
+   past that count carry .nav-out and move to More; the height tier below
+   stands down. auto_nav_inline() in sidebar.rs mirrors the two breakpoints. */
+@media (min-height: 641px) {
+  .nav.sized > .nav-out { display: none; }
+  .nav.sized:has(> .nav-out) > .nav-more,
+  .nav-more-menu.sized .nav-out { display: flex; }
+  .nav.sized:has(> .nav-out.active) > .nav-more { background: var(--clay-soft); }
+  .nav.sized:has(> .nav-out.active) > .nav-more,
+  .nav.sized:has(> .nav-out.active) > .nav-more > svg { color: var(--clay-strong); }
+}
+@media (min-height: 641px) and (max-height: 820px) {
+  .nav:not(.sized) > .nav-tier-1 { display: none; }
+  .nav:not(.sized) > .nav-more, .nav-more-menu:not(.sized) .nav-tier-1 { display: flex; }
   /* A folded entry that is open (e.g. Publication) lights up More instead. */
+  .nav:not(.sized):has(> .nav-tier-1.active) > .nav-more { background: var(--clay-soft); }
+  .nav:not(.sized):has(> .nav-tier-1.active) > .nav-more,
+  .nav:not(.sized):has(> .nav-tier-1.active) > .nav-more > svg { color: var(--clay-strong); }
+}
+@media (max-height: 640px) {
+  .nav > .nav-tier-1, .nav > .nav-tier-2 { display: none; }
+  .nav-more, .nav-more-menu .nav-tier-1, .nav-more-menu .nav-tier-2 { display: flex; }
   .nav:has(> .nav-tier-1.active) > .nav-more { background: var(--clay-soft); }
   .nav:has(> .nav-tier-1.active) > .nav-more,
   .nav:has(> .nav-tier-1.active) > .nav-more > svg { color: var(--clay-strong); }
-}
-@media (max-height: 640px) {
-  .nav > .nav-tier-2 { display: none; }
-  .nav-more-menu .nav-tier-2 { display: flex; }
-  /* Below 640px every secondary entry is already folded by window height. */
+  /* Below 640px every secondary entry is already folded by window height,
+     whatever count was dragged: the bar that would change it is gone. */
   .nav-fold-bar { display: none; }
 }
 

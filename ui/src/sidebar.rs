@@ -1,7 +1,8 @@
 use crate::app_support::{
     allow_drop, attention_label, attention_reason_key, bucket_sessions_by_date, compose_icon,
-    drag_session_id, load_view_pref, nest_branch_sessions, save_view_pref, start_conversation_drag,
-    start_folder_drag, AvailableUpdate, FolderModal,
+    drag_session_id, load_collapsed_folders, load_view_pref, nest_branch_sessions,
+    save_collapsed_folders, save_view_pref, start_conversation_drag, start_folder_drag,
+    AvailableUpdate, FolderModal,
 };
 use crate::bindings::is_mac;
 use crate::dto::*;
@@ -125,37 +126,150 @@ type NavEntry = (
 );
 
 const SIDEBAR_NAV_FOLD_PREF_KEY: &str = "wisp-sidebar-nav";
+/// The tiered entries in `nav_entries`: the most the inline nav can show.
+const NAV_INLINE_MAX: usize = 5;
+const NAV_INLINE_PREFS: [&str; 6] = ["auto", "folded", "1", "2", "3", "5"];
 
-fn parse_nav_folded_pref(value: &str) -> bool {
-    value == "folded"
+/// How many tiered entries stay inline. `None` follows the window height,
+/// `Some(0)` is the manual fold, and any other count was dragged. One short of
+/// all is never stored: see `nav_inline_rows`.
+fn parse_nav_inline_pref(value: &str) -> Option<usize> {
+    match value {
+        "folded" => Some(0),
+        other => other
+            .parse()
+            .ok()
+            .filter(|count| (1..=NAV_INLINE_MAX).contains(count) && *count != NAV_INLINE_MAX - 1),
+    }
 }
 
-fn nav_folded_pref_value(folded: bool) -> &'static str {
-    if folded {
-        "folded"
-    } else {
-        "auto"
+fn nav_inline_pref_value(inline: Option<usize>) -> String {
+    match inline {
+        None => "auto".into(),
+        Some(0) => "folded".into(),
+        Some(count) => count.to_string(),
     }
+}
+
+/// The count the height tiers in sidebar.css leave inline at this window
+/// height. Keep the two breakpoints in step with that file.
+fn auto_nav_inline(window_height: f64) -> usize {
+    if window_height <= 640.0 {
+        0
+    } else if window_height <= 820.0 {
+        1
+    } else {
+        NAV_INLINE_MAX
+    }
+}
+
+/// The nav rows the tiered entries take at this count. Hidden entries share
+/// one "More" row, so hiding a single entry would free nothing.
+fn nav_inline_rows(count: usize) -> usize {
+    if count >= NAV_INLINE_MAX {
+        NAV_INLINE_MAX
+    } else {
+        count + 1
+    }
+}
+
+/// The count a drag of `dy` px lands on when it started at `start` entries
+/// and one nav row is `step` px tall: the bar follows the pointer row by row.
+fn dragged_nav_inline(start: usize, dy: f64, step: f64) -> usize {
+    let moved = if step > 0.0 { (dy / step).round() } else { 0.0 };
+    let rows = (nav_inline_rows(start) as f64 + moved).clamp(1.0, NAV_INLINE_MAX as f64) as usize;
+    if rows == NAV_INLINE_MAX {
+        NAV_INLINE_MAX
+    } else {
+        rows - 1
+    }
+}
+
+/// A drag that ends where the window height would put the nav anyway goes
+/// back to following the window.
+fn settle_nav_inline(count: usize, window_height: f64) -> Option<usize> {
+    (count != auto_nav_inline(window_height)).then_some(count)
+}
+
+fn window_height() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.inner_height().ok())
+        .and_then(|height| height.as_f64())
+        .unwrap_or(900.0)
 }
 
 #[cfg(test)]
-mod nav_fold_pref_tests {
-    use super::{nav_folded_pref_value, parse_nav_folded_pref};
+mod nav_inline_tests {
+    use super::{
+        auto_nav_inline, dragged_nav_inline, nav_inline_pref_value, parse_nav_inline_pref,
+        settle_nav_inline, NAV_INLINE_MAX, NAV_INLINE_PREFS,
+    };
 
     #[test]
-    fn nav_fold_pref_round_trips_and_defaults_to_auto() {
-        assert!(!parse_nav_folded_pref("auto"));
-        assert!(!parse_nav_folded_pref(""));
-        assert!(!parse_nav_folded_pref("unknown"));
-        assert!(parse_nav_folded_pref(nav_folded_pref_value(true)));
-        assert!(!parse_nav_folded_pref(nav_folded_pref_value(false)));
+    fn nav_inline_pref_round_trips_and_defaults_to_auto() {
+        assert_eq!(parse_nav_inline_pref("auto"), None);
+        assert_eq!(parse_nav_inline_pref(""), None);
+        assert_eq!(parse_nav_inline_pref("unknown"), None);
+        assert_eq!(parse_nav_inline_pref("0"), None);
+        assert_eq!(parse_nav_inline_pref("6"), None);
+        // Four inline plus "More" is as tall as all five, so it is not a state.
+        assert_eq!(parse_nav_inline_pref("4"), None);
+        for inline in [None, Some(0), Some(1), Some(3), Some(NAV_INLINE_MAX)] {
+            let value = nav_inline_pref_value(inline);
+            assert!(NAV_INLINE_PREFS.contains(&value.as_str()));
+            assert_eq!(parse_nav_inline_pref(&value), inline);
+        }
+    }
+
+    #[test]
+    fn a_drag_moves_the_nav_one_row_at_a_time_and_stops_at_both_ends() {
+        // The first row up trades two entries for the "More" row.
+        assert_eq!(dragged_nav_inline(5, -36.0, 36.0), 3);
+        assert_eq!(dragged_nav_inline(5, -80.0, 36.0), 2);
+        assert_eq!(dragged_nav_inline(5, -10.0, 36.0), 5);
+        assert_eq!(dragged_nav_inline(1, 72.0, 36.0), 3);
+        assert_eq!(dragged_nav_inline(3, 36.0, 36.0), NAV_INLINE_MAX);
+        assert_eq!(dragged_nav_inline(0, 36.0, 36.0), 1);
+        assert_eq!(dragged_nav_inline(2, -500.0, 36.0), 0);
+        assert_eq!(dragged_nav_inline(2, 500.0, 36.0), NAV_INLINE_MAX);
+        assert_eq!(dragged_nav_inline(2, 40.0, 0.0), 2);
+    }
+
+    #[test]
+    fn a_drag_back_to_the_window_default_follows_the_window_again() {
+        assert_eq!(auto_nav_inline(900.0), NAV_INLINE_MAX);
+        assert_eq!(auto_nav_inline(820.0), 1);
+        assert_eq!(auto_nav_inline(640.0), 0);
+        assert_eq!(settle_nav_inline(NAV_INLINE_MAX, 900.0), None);
+        assert_eq!(settle_nav_inline(3, 900.0), Some(3));
+        assert_eq!(settle_nav_inline(0, 900.0), Some(0));
+        assert_eq!(settle_nav_inline(1, 720.0), None);
+        assert_eq!(
+            settle_nav_inline(NAV_INLINE_MAX, 720.0),
+            Some(NAV_INLINE_MAX)
+        );
     }
 }
 
-fn nav_entry_button(locale: RwSignal<Locale>, entry: NavEntry) -> impl IntoView {
+/// `slot` is the entry's 1-based place among the tiered entries. A dragged
+/// count below it sends the entry to the "More" flyout (`.nav-out`).
+fn nav_entry_button(
+    locale: RwSignal<Locale>,
+    entry: NavEntry,
+    slot: Option<usize>,
+    nav_inline: RwSignal<Option<usize>>,
+) -> impl IntoView {
     let (icon, label_key, tier, active, on_click) = entry;
+    let out = move || {
+        slot.is_some_and(|slot| {
+            nav_inline
+                .get()
+                .is_some_and(|count| count != 0 && slot > count)
+        })
+    };
     view! {
         <button class=format!("side-btn {tier}") class:active=move || active.get()
+            class:nav-out=out
             aria-current=move || active.get().then_some("page")
             title=move || t(locale.get(), label_key)
             on:click=move |ev| on_click.call(ev)>
@@ -163,6 +277,25 @@ fn nav_entry_button(locale: RwSignal<Locale>, entry: NavEntry) -> impl IntoView 
             <span class="side-btn-label">{move || t(locale.get(), label_key)}</span>
         </button>
     }
+}
+
+fn nav_entry_buttons<const N: usize>(
+    locale: RwSignal<Locale>,
+    entries: [NavEntry; N],
+    nav_inline: RwSignal<Option<usize>>,
+) -> impl IntoView {
+    let mut tiered = 0;
+    entries
+        .into_iter()
+        .map(|entry| {
+            let slot = entry.2.starts_with("nav-tier-").then(|| {
+                tiered += 1;
+                tiered
+            });
+            debug_assert!(tiered <= NAV_INLINE_MAX);
+            nav_entry_button(locale, entry, slot, nav_inline)
+        })
+        .collect_view()
 }
 
 #[derive(Clone, Copy)]
@@ -330,11 +463,27 @@ pub(super) fn Sidebar(
         "folder",
         &["folder", "date", "none"],
     ));
-    let nav_folded = create_rw_signal(parse_nav_folded_pref(&load_view_pref(
+    let nav_inline = create_rw_signal(parse_nav_inline_pref(&load_view_pref(
         SIDEBAR_NAV_FOLD_PREF_KEY,
         "auto",
-        &["auto", "folded"],
+        &NAV_INLINE_PREFS,
     )));
+    let nav_folded = create_memo(move |_| nav_inline.get() == Some(0));
+    let nav_sized = create_memo(move |_| nav_inline.get().is_some_and(|count| count != 0));
+    // A drag of the bar under the nav: the pointer's start y, the inline count
+    // it started from, and the height of one nav row.
+    let nav_drag = create_rw_signal::<Option<(f64, usize, f64)>>(None);
+    // Which groups are collapsed is kept per project, so a project reopens the
+    // way it was left rather than with every group expanded. A switch clears
+    // the set first; this restores it once the target project is known.
+    let project_id = create_memo(move |_| {
+        project_info.with(|project| project.as_ref().map(|project| project.id.clone()))
+    });
+    create_effect(move |_| {
+        if let Some(id) = project_id.get() {
+            collapsed_folders.set(load_collapsed_folders(&id));
+        }
+    });
     let sort_menu_open = create_rw_signal(false);
     // Nested explorations / branches / subagents fold under their parent. A nest is
     // open while its family is in use; a manual toggle (keyed by parent id) overrides that.
@@ -525,8 +674,10 @@ pub(super) fn Sidebar(
             {move || (!demo_mode.get()).then(|| {
                 // Fresh per render: this closure rebuilds the nav whenever demo_mode is set.
                 let nav_more_ref = create_node_ref::<html::Button>();
+                let nav_ref = create_node_ref::<html::Nav>();
                 view! {
-                    <nav class="nav" class:folded=move || nav_folded.get()>
+                    <nav class="nav" class:folded=move || nav_folded.get()
+                        class:sized=move || nav_sized.get() node_ref=nav_ref>
                         <button class="side-btn primary" title=move || t(locale.get(), "sidebar.new_session")
                             aria-label=move || t(locale.get(), "sidebar.new_session")
                             on:click=move |ev| new_session.call(ev)>
@@ -541,7 +692,7 @@ pub(super) fn Sidebar(
                             <span class="side-btn-label">{move || t(locale.get(), "sidebar.search")}</span>
                             <kbd class="side-shortcut" aria-hidden="true">{search_shortcut}</kbd>
                         </button>
-                        {nav_entries.into_iter().map(|entry| nav_entry_button(locale, entry)).collect_view()}
+                        {nav_entry_buttons(locale, nav_entries, nav_inline)}
                         <button type="button" class="side-btn nav-more"
                             class:open=move || nav_more_at.get().is_some()
                             aria-haspopup="menu"
@@ -559,7 +710,38 @@ pub(super) fn Sidebar(
                             <span class="nav-more-caret" aria-hidden="true">{compose_icon("chevron-right")}</span>
                         </button>
                     </nav>
-                    <div class="nav-fold-bar" class:folded=move || nav_folded.get()>
+                    // The rule either side of the fold button drags: the nav grows or
+                    // shrinks one row at a time, trading entries with "More".
+                    <div class="nav-fold-bar" class:folded=move || nav_folded.get()
+                        data-testid="sidebar-nav-resize"
+                        title=move || t(locale.get(), "sidebar.nav_resize")
+                        on:mousedown=move |ev: web_sys::MouseEvent| {
+                            use wasm_bindgen::JsCast;
+                            let on_button = ev
+                                .target()
+                                .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+                                .is_some_and(|el| el.closest(".nav-fold-btn").ok().flatten().is_some());
+                            if on_button || ev.button() != 0 {
+                                return;
+                            }
+                            ev.prevent_default();
+                            nav_more_at.set(None);
+                            // The first two rows are always shown, so their spacing is one row.
+                            let step = nav_ref
+                                .get_untracked()
+                                .and_then(|nav| {
+                                    let first = nav.first_element_child()?;
+                                    let second = first.next_element_sibling()?;
+                                    let step = second.get_bounding_client_rect().top()
+                                        - first.get_bounding_client_rect().top();
+                                    (step > 0.0).then_some(step)
+                                })
+                                .unwrap_or(36.0);
+                            let start = nav_inline
+                                .get_untracked()
+                                .unwrap_or_else(|| auto_nav_inline(window_height()));
+                            nav_drag.set(Some((ev.client_y() as f64, start, step)));
+                        }>
                         <button type="button" class="nav-fold-btn"
                             data-testid="sidebar-nav-fold"
                             aria-expanded=move || (!nav_folded.get()).to_string()
@@ -581,11 +763,12 @@ pub(super) fn Sidebar(
                             )
                             on:click=move |_| {
                                 nav_more_at.set(None);
-                                let next = !nav_folded.get_untracked();
-                                nav_folded.set(next);
+                                // Unfolding goes back to following the window height.
+                                let next = if nav_folded.get_untracked() { None } else { Some(0) };
+                                nav_inline.set(next);
                                 save_view_pref(
                                     SIDEBAR_NAV_FOLD_PREF_KEY,
-                                    nav_folded_pref_value(next),
+                                    &nav_inline_pref_value(next),
                                 );
                             }>
                             {move || compose_icon(if nav_folded.get() {
@@ -1326,6 +1509,13 @@ pub(super) fn Sidebar(
                                             if set.contains(&fid_toggle) { set.remove(&fid_toggle); }
                                             else { set.insert(fid_toggle.clone()); }
                                         });
+                                        if let Some(project) = project_id.get_untracked() {
+                                            let existing: Vec<String> = folders
+                                                .with_untracked(|list| list.iter().map(|f| f.id.clone()).collect());
+                                            collapsed_folders.with_untracked(|set| {
+                                                save_collapsed_folders(&project, set, &existing)
+                                            });
+                                        }
                                     }
                                     on:dblclick=move |ev: web_sys::MouseEvent| {
                                         ev.prevent_default();
@@ -1581,11 +1771,29 @@ pub(super) fn Sidebar(
         {move || nav_more_at.get().map(|(left, top)| view! {
             <div class="nav-more-backdrop" on:click=move |_| nav_more_at.set(None)></div>
             <div class="nav-more-menu" class:folded=move || nav_folded.get()
+                class:sized=move || nav_sized.get()
                 role="menu" data-testid="sidebar-more-menu"
                 style=format!("left:{left}px;top:{top}px")
                 on:click=move |_| nav_more_at.set(None)>
-                {nav_entries.into_iter().map(|entry| nav_entry_button(locale, entry)).collect_view()}
+                {nav_entry_buttons(locale, nav_entries, nav_inline)}
             </div>
+        })}
+        {move || nav_drag.get().map(|(start_y, start, step)| view! {
+            <div class="drag-overlay drag-overlay-row"
+                on:mousemove=move |ev: web_sys::MouseEvent| {
+                    let count = dragged_nav_inline(start, ev.client_y() as f64 - start_y, step);
+                    if nav_inline.get_untracked() != Some(count) {
+                        nav_inline.set(Some(count));
+                    }
+                }
+                on:mouseup=move |_| {
+                    nav_drag.set(None);
+                    let settled = nav_inline
+                        .get_untracked()
+                        .and_then(|count| settle_nav_inline(count, window_height()));
+                    nav_inline.set(settled);
+                    save_view_pref(SIDEBAR_NAV_FOLD_PREF_KEY, &nav_inline_pref_value(settled));
+                }></div>
         })}
         {move || show_sidebar.get().then(|| view! {
             <div class="sidebar-resizer" on:mousedown=move |ev| on_sidebar_resize_start.call(ev)></div>

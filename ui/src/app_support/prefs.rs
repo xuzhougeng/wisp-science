@@ -193,6 +193,85 @@ pub(crate) fn save_view_pref(key: &str, value: &str) {
     }
 }
 
+const COLLAPSED_FOLDERS_PREF_PREFIX: &str = "wisp-collapsed-folders:";
+
+/// The group ids a stored collapsed-groups entry names. Anything that is not a
+/// JSON list of strings reads as nothing collapsed.
+pub(crate) fn parse_collapsed_folders(raw: &str) -> HashSet<String> {
+    serde_json::from_str::<Vec<String>>(raw)
+        .map(|ids| ids.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// The stored form of a project's collapsed groups, in list order and limited
+/// to groups that still exist. `None` when nothing is collapsed.
+pub(crate) fn collapsed_folders_pref(
+    collapsed: &HashSet<String>,
+    existing: &[String],
+) -> Option<String> {
+    let ids: Vec<&String> = existing
+        .iter()
+        .filter(|id| collapsed.contains(*id))
+        .collect();
+    (!ids.is_empty()).then(|| serde_json::to_string(&ids).unwrap_or_default())
+}
+
+/// The session groups left collapsed in this project on this device.
+pub(crate) fn load_collapsed_folders(project_id: &str) -> HashSet<String> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| {
+            s.get_item(&format!("{COLLAPSED_FOLDERS_PREF_PREFIX}{project_id}"))
+                .ok()
+                .flatten()
+        })
+        .map(|raw| parse_collapsed_folders(&raw))
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_collapsed_folders(
+    project_id: &str,
+    collapsed: &HashSet<String>,
+    existing: &[String],
+) {
+    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+        return;
+    };
+    let key = format!("{COLLAPSED_FOLDERS_PREF_PREFIX}{project_id}");
+    let _ = match collapsed_folders_pref(collapsed, existing) {
+        Some(value) => storage.set_item(&key, &value),
+        None => storage.remove_item(&key),
+    };
+}
+
+#[cfg(test)]
+mod collapsed_folders_tests {
+    use super::{collapsed_folders_pref, parse_collapsed_folders};
+    use std::collections::HashSet;
+
+    #[test]
+    fn collapsed_groups_round_trip_and_drop_deleted_groups() {
+        let collapsed: HashSet<String> = ["b", "gone", "a"].map(String::from).into();
+        let existing = ["a", "b", "c"].map(String::from);
+        let stored = collapsed_folders_pref(&collapsed, &existing).unwrap();
+        assert_eq!(stored, r#"["a","b"]"#);
+        assert_eq!(
+            parse_collapsed_folders(&stored),
+            ["a", "b"].map(String::from).into()
+        );
+        assert_eq!(collapsed_folders_pref(&HashSet::new(), &existing), None);
+        assert_eq!(collapsed_folders_pref(&collapsed, &[]), None);
+    }
+
+    #[test]
+    fn a_garbled_entry_reads_as_nothing_collapsed() {
+        assert!(parse_collapsed_folders("").is_empty());
+        assert!(parse_collapsed_folders("not json").is_empty());
+        assert!(parse_collapsed_folders(r#"{"a":true}"#).is_empty());
+        assert!(parse_collapsed_folders("[1,2]").is_empty());
+    }
+}
+
 fn load_font_size(key: &str, fallback: u16, min: u16, max: u16) -> u16 {
     web_sys::window()
         .and_then(|w| w.local_storage().ok().flatten())

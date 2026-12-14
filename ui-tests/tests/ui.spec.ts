@@ -14221,6 +14221,143 @@ test("sidebar nav can be manually folded into More on tall windows and persists"
   await expect(nav.getByRole("button", { name: "Library", exact: true })).toBeVisible();
 });
 
+test("dragging the bar under the sidebar nav trades nav rows for session list height and persists", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await page.goto("/?mockManySessions=1");
+  await page.locator(".proj-card-main").first().click();
+
+  const nav = page.locator(".sidebar .nav");
+  const bar = page.getByTestId("sidebar-nav-resize");
+  const foldBtn = page.getByTestId("sidebar-nav-fold");
+  const more = nav.getByRole("button", { name: "More", exact: true });
+  const menu = page.getByTestId("sidebar-more-menu");
+  const list = page.locator(".sidebar .side-list");
+  const entry = (name: string) => nav.getByRole("button", { name, exact: true });
+  const listHeight = async () => (await list.boundingBox())!.height;
+  const stored = () => page.evaluate(() => localStorage.getItem("wisp-sidebar-nav"));
+
+  await expect(entry("Library")).toBeVisible();
+  await expect(more).toBeHidden();
+  const row = await nav.evaluate((el) =>
+    el.children[1].getBoundingClientRect().top - el.children[0].getBoundingClientRect().top);
+  const fullHeight = await listHeight();
+  // Drag from the rule beside the fold button; the button itself only toggles.
+  const dragBar = async (rows: number) => {
+    const box = (await bar.boundingBox())!;
+    const x = box.x + 12;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + rows * row, { steps: 6 });
+    await page.mouse.up();
+  };
+
+  // One row up: hidden entries share the More row, so two leave for one row gained.
+  await dragBar(-1);
+  await expect(entry("Memos")).toBeVisible();
+  await expect(entry("Publication")).toBeHidden();
+  await expect(entry("Library")).toBeHidden();
+  await expect(more).toBeVisible();
+  await expect.poll(listHeight).toBeGreaterThan(fullHeight + row - 2);
+  await expect.poll(listHeight).toBeLessThan(fullHeight + row + 2);
+  expect(await stored()).toBe("3");
+  await more.click();
+  await expect(menu.getByRole("button")).toHaveText(["Publication", "Library"]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator(".sidebar")).toBeVisible();
+
+  // Two more rows up leave only Uploads inline, and the choice survives a reload.
+  await dragBar(-2);
+  await expect(entry("Uploads")).toBeVisible();
+  await expect(entry("Research journey")).toBeHidden();
+  await expect.poll(listHeight).toBeGreaterThan(fullHeight + 3 * row - 2);
+  expect(await stored()).toBe("1");
+  await page.reload();
+  await page.locator(".proj-card-main").first().click();
+  await expect(entry("Uploads")).toBeVisible();
+  await expect(entry("Research journey")).toBeHidden();
+  await expect(more).toBeVisible();
+  await expect(foldBtn).toHaveAttribute("aria-expanded", "true");
+
+  // A dragged height outranks the height tier that would fold the nav at 720px...
+  await dragBar(1);
+  await expect(entry("Research journey")).toBeVisible();
+  await expect(entry("Memos")).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(entry("Research journey")).toBeVisible();
+  // ...but not the one below 640px, where the bar that would undo it is gone.
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await expect(bar).toBeHidden();
+  await expect(entry("Uploads")).toBeHidden();
+  await expect(entry("Research journey")).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await expect(entry("Research journey")).toBeVisible();
+
+  // The fold button still folds everything, and unfolding follows the window again.
+  await foldBtn.click();
+  await expect(foldBtn).toHaveAttribute("aria-expanded", "false");
+  await expect(entry("Uploads")).toBeHidden();
+  await foldBtn.click();
+  await expect(entry("Library")).toBeVisible();
+  await expect(more).toBeHidden();
+  expect(await stored()).toBe("auto");
+
+  // Dragging down to the full nav is the window default, so it is stored as that.
+  await dragBar(-2);
+  await expect(entry("Memos")).toBeHidden();
+  expect(await stored()).toBe("2");
+  await dragBar(6);
+  await expect(entry("Library")).toBeVisible();
+  await expect(more).toBeHidden();
+  expect(await stored()).toBe("auto");
+  await expect.poll(listHeight).toBeLessThan(fullHeight + 2);
+});
+
+test("a collapsed session group stays collapsed when its project is reopened", async ({ page }) => {
+  await enterApp(page, "/?mockContextDrag=1");
+  const sidebar = page.locator(".sidebar");
+  const group = sidebar.locator('.side-folder[data-folder-name="Reviews"]');
+  const caret = group.locator(".side-folder-caret");
+  const members = sidebar.locator(".side-folder-sessions .side-item.ses");
+  const switchTo = async (name: string) => {
+    await page.locator(".proj-switch").click();
+    await page.locator(".proj-menu .pm-name").getByText(name, { exact: true }).click();
+    await expect(page.locator(".proj-name")).toHaveText(name);
+    await expect(group).toBeVisible();
+  };
+
+  // A project nobody has touched shows its groups open.
+  await expect(group).toBeVisible();
+  await expect(caret).not.toHaveClass(/collapsed/);
+  await expect(members).not.toHaveCount(0);
+  await group.click();
+  await expect(caret).toHaveClass(/collapsed/);
+  await expect(members).toHaveCount(0);
+
+  // The choice belongs to this project: another one keeps its own groups open.
+  await switchTo("Other project");
+  await expect(caret).not.toHaveClass(/collapsed/);
+
+  // Coming back restores it, and so does restarting the app.
+  await switchTo("wisp-science");
+  await expect(caret).toHaveClass(/collapsed/);
+  await expect(members).toHaveCount(0);
+  await page.reload();
+  await page.locator(".proj-card-main").first().click();
+  await expect(group).toBeVisible();
+  await expect(caret).toHaveClass(/collapsed/);
+
+  // Opening the group again is remembered the same way.
+  await group.click();
+  await expect(caret).not.toHaveClass(/collapsed/);
+  await page.reload();
+  await page.locator(".proj-card-main").first().click();
+  await expect(group).toBeVisible();
+  await expect(caret).not.toHaveClass(/collapsed/);
+  expect(await page.evaluate(() => localStorage.getItem("wisp-collapsed-folders:default"))).toBeNull();
+});
+
 test("the UI font size scales every font size proportionally instead of flattening controls", async ({ page }) => {
   // A raw px font size would ignore the UI font size setting (settings.css).
   const stylesDir = resolve(__dirname, "../../ui/src/styles");
