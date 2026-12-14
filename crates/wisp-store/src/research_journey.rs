@@ -306,6 +306,11 @@ impl Store {
     /// Store a generated recap for its day. Without `replace`, any existing
     /// recap for that day wins, including a dismissed one, and `None` is
     /// returned, so scheduled drafting never overwrites the researcher.
+    ///
+    /// A recap is a summary of the records, and promotion neither reads nor
+    /// writes it, so like the progress memory it never touches the state
+    /// generation: a draft written while an exploration is open must not make
+    /// the mainline look changed to that exploration.
     pub async fn save_research_recap(
         &self,
         project_id: &str,
@@ -345,13 +350,12 @@ impl Store {
                 .bind(&saved.id).bind(project_id).bind(saved.day_start).bind(&saved.status).bind(&json).bind(now).bind(now)
                 .execute(&mut *tx).await?;
         }
-        self.bump_state_generation_in_tx(&mut tx, &StateScope::mainline(project_id))
-            .await?;
         tx.commit().await?;
         Ok(Some(saved))
     }
 
-    /// Apply the researcher's review. Sources stay as generated.
+    /// Apply the researcher's review. Sources stay as generated. Like saving,
+    /// this leaves the state generation alone.
     pub async fn update_research_recap(
         &self,
         project_id: &str,
@@ -385,8 +389,6 @@ impl Store {
             .bind(chrono::Utc::now().timestamp())
             .bind(&recap.id)
             .execute(&mut *tx)
-            .await?;
-        self.bump_state_generation_in_tx(&mut tx, &StateScope::mainline(project_id))
             .await?;
         tx.commit().await?;
         Ok(recap)
@@ -642,11 +644,18 @@ mod tests {
             "an empty recap table must not change published fingerprints"
         );
 
+        let mainline = StateScope::mainline("p");
+        let generation = store.state_generation(&mainline).await.unwrap();
         let first = store
             .save_research_recap("p", &recap(86400, "First"), false)
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(
+            store.state_generation(&mainline).await.unwrap(),
+            generation,
+            "a drafted recap is not a mainline change"
+        );
         // Scheduled drafting never replaces an existing day.
         assert!(store
             .save_research_recap("p", &recap(86400, "Second"), false)
@@ -726,6 +735,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(regenerated.id, first.id);
+        assert_eq!(
+            store.state_generation(&mainline).await.unwrap(),
+            generation,
+            "reviewing or regenerating a recap is not a mainline change either"
+        );
         let mut bad = recap(0, "Bad");
         bad.done[0].refs = vec![3];
         assert!(store.save_research_recap("p", &bad, true).await.is_err());

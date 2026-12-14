@@ -2504,6 +2504,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_recap_drafted_or_reviewed_after_the_checkpoint_does_not_block_promotion() {
+        let (creator, store, base, project, app_data) = fixture("recap_guard").await;
+        let checkpoint = creator.create_checkpoint("p", "main").await.unwrap();
+        let exploration = creator
+            .create_exploration(&checkpoint.id, "Recap guard")
+            .await
+            .unwrap();
+        std::fs::write(
+            PathBuf::from(&exploration.workspace_dir).join("branch-result.txt"),
+            b"selected exploration",
+        )
+        .unwrap();
+
+        // The daily automation drafts a recap while the exploration is open,
+        // and the researcher reviews it. Neither is a change promotion could
+        // overwrite, so neither may read as the mainline having moved on.
+        let draft = store
+            .save_research_recap(
+                "p",
+                &wisp_dto::ResearchRecap {
+                    day_start: 86_400,
+                    status: "draft".into(),
+                    headline: "Compared normalization methods".into(),
+                    model: "m".into(),
+                    generated_at: 5,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .update_research_recap(
+                "p",
+                &wisp_dto::ResearchRecapEdit {
+                    id: draft.id.clone(),
+                    status: "confirmed".into(),
+                    headline: "Normalization settled".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let promotion = ExplorationPromotionService::new(store.clone(), app_data);
+        let preview = promotion.preview(&exploration.id).await.unwrap();
+        assert_eq!(
+            preview.mainline_changes.state_generation,
+            checkpoint.source_state_generation
+        );
+        assert!(preview.eligibility.eligible, "{:?}", preview.eligibility);
+        promotion
+            .promote_locked(&exploration.id, &preview.eligibility.expected_guard_hash)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(project.join("branch-result.txt")).unwrap(),
+            b"selected exploration"
+        );
+        // The recap is still there, as reviewed.
+        let recaps = store.research_recaps("p", 0, i64::MAX).await.unwrap();
+        assert_eq!(recaps.len(), 1);
+        assert_eq!(recaps[0].id, draft.id);
+        assert_eq!(recaps[0].status, "confirmed");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
     async fn source_messages_artifacts_runs_and_decisions_each_advance_mainline() {
         let (creator, store, base, _project, app_data) = fixture("message_guard").await;
         let checkpoint = creator.create_checkpoint("p", "main").await.unwrap();

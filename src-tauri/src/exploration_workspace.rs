@@ -833,7 +833,9 @@ impl ExplorationWorkspaceBackend for PersistentExplorationWorkspace {
                 .map_err(|error| format!("cannot resolve exploration workspace: {error}"))?;
             let nodes = scan_workspace(&canonical_root, &backend.scan_options(None))?;
             let (entries, _) = backend.snapshot_entries(nodes, false, Some(&base), None)?;
-            Ok(diff_entries(&base.entries, &entries, false))
+            let mut deltas = diff_entries(&base.entries, &entries, false);
+            deltas.retain(|delta| !is_file_manager_metadata(&delta.path));
+            Ok(deltas)
         })
         .await
         .map_err(|error| format!("workspace diff task failed: {error}"))?
@@ -939,6 +941,22 @@ fn entries_equivalent(before: &WorkspaceSnapshotEntry, after: &WorkspaceSnapshot
                     && before.modified_unix_millis == after.modified_unix_millis
             }
         }
+}
+
+/// Files a file manager writes on its own into any folder it shows: Finder's
+/// `.DS_Store`, Explorer's `Thumbs.db` and `desktop.ini`. They record how a
+/// folder is displayed, not research, so a diff never reports them: opening
+/// the mainline and an exploration side by side must not read as both having
+/// changed the same file, and promotion must not carry one into the mainline.
+/// They are filtered here rather than left out of the scan so that a
+/// checkpoint already holding one does not turn into a deletion.
+const FILE_MANAGER_METADATA: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+
+fn is_file_manager_metadata(relative_path: &str) -> bool {
+    let name = relative_path.rsplit('/').next().unwrap_or(relative_path);
+    FILE_MANAGER_METADATA
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 fn diff_entries(
@@ -1294,6 +1312,50 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&app_data).unwrap();
         (base, project, app_data)
+    }
+
+    #[tokio::test]
+    async fn file_manager_metadata_never_shows_up_in_a_diff() {
+        let (base, project, app_data) = roots("file_manager");
+        std::fs::create_dir_all(project.join("figures")).unwrap();
+        std::fs::write(project.join("notes.txt"), b"baseline").unwrap();
+        // One the checkpoint already holds, as an older checkpoint might.
+        std::fs::write(project.join("figures/.DS_Store"), b"checkpointed view").unwrap();
+        let backend = PersistentExplorationWorkspace::new(app_data);
+        let snapshot = backend.checkpoint(&project).await.unwrap();
+        let branch = backend.materialize(&snapshot, "branch").await.unwrap();
+
+        // Finder and Explorer write these wherever a folder is opened: new in
+        // both roots, rewritten in one and removed in the other.
+        for root in [&project, &branch.root] {
+            std::fs::write(root.join(".DS_Store"), b"root view").unwrap();
+            std::fs::write(root.join("figures/Thumbs.db"), b"thumbnails").unwrap();
+            std::fs::write(root.join("figures/desktop.ini"), b"[view]").unwrap();
+        }
+        std::fs::write(branch.root.join("figures/.DS_Store"), b"branch view").unwrap();
+        std::fs::remove_file(project.join("figures/.DS_Store")).unwrap();
+        std::fs::write(branch.root.join("notes.txt"), b"branch").unwrap();
+        // A research file that merely resembles one is still reported.
+        std::fs::write(branch.root.join("figures/DS_Store.csv"), b"data").unwrap();
+
+        let paths = |deltas: Vec<FileDelta>| {
+            deltas
+                .into_iter()
+                .map(|delta| (delta.path, delta.kind))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(backend.diff(&snapshot, &branch.root).await.unwrap()),
+            vec![
+                ("figures/DS_Store.csv".to_string(), FileDeltaKind::Added),
+                ("notes.txt".to_string(), FileDeltaKind::Modified),
+            ]
+        );
+        assert!(backend.diff(&snapshot, &project).await.unwrap().is_empty());
+        assert!(is_file_manager_metadata("a/b/.ds_store"));
+        assert!(is_file_manager_metadata("THUMBS.DB"));
+        assert!(!is_file_manager_metadata(".DS_Store/kept.txt"));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[tokio::test]
