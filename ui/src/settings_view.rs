@@ -349,6 +349,43 @@ fn notification_sound_label(locale: Locale, sound: &NotificationSound) -> String
     }
 }
 
+/// The choices of **Browser to open**: value, label, and whether it is the
+/// chosen one. A program chosen by its path is listed under that path.
+fn browser_launch_options(
+    locale: Locale,
+    current: &BrowserLaunchSettings,
+) -> Vec<(String, String, bool)> {
+    let system = match &current.system_default {
+        Some(name) => tf(
+            locale,
+            "browser.launch_target_system_named",
+            &[("name", name)],
+        ),
+        None => t(locale, "browser.launch_target_system").into(),
+    };
+    let mut options = vec![("system".to_string(), system)];
+    options.extend(
+        current
+            .browsers
+            .iter()
+            .map(|browser| (browser.id.clone(), browser.label.clone())),
+    );
+    let target = match current.target.as_str() {
+        "" => "system",
+        target => target,
+    };
+    if !options.iter().any(|(value, _)| value == target) {
+        options.push((target.to_string(), target.to_string()));
+    }
+    options
+        .into_iter()
+        .map(|(value, label)| {
+            let selected = value == target;
+            (value, label, selected)
+        })
+        .collect()
+}
+
 fn trust_alias(context_id: &str) -> &str {
     context_id.strip_prefix("ssh:").unwrap_or(context_id)
 }
@@ -2485,6 +2522,7 @@ pub(super) fn SettingsView(
     let browser_prefer_host = create_rw_signal(String::new());
     let browser_prefer_reason = create_rw_signal(String::new());
     let browser_auto_launch = create_rw_signal(true);
+    let browser_launch = create_rw_signal(BrowserLaunchSettings::default());
     let browser_auto_close_tabs = create_rw_signal(false);
     // The platform's sound catalog for the notification-sound picker (#1595).
     // It stays empty where the backend has no sounds, which hides the picker.
@@ -2536,6 +2574,15 @@ pub(super) fn SettingsView(
                     }
                 }
                 if let Ok(value) =
+                    invoke_checked("get_browser_launch_target", JsValue::UNDEFINED).await
+                {
+                    if let Ok(current) =
+                        serde_wasm_bindgen::from_value::<BrowserLaunchSettings>(value)
+                    {
+                        browser_launch.set(current);
+                    }
+                }
+                if let Ok(value) =
                     invoke_checked("get_browser_auto_close_tabs", JsValue::UNDEFINED).await
                 {
                     if let Ok(enabled) = serde_wasm_bindgen::from_value::<bool>(value) {
@@ -2580,6 +2627,43 @@ pub(super) fn SettingsView(
             browser_filters_busy.set(false);
         });
     });
+    let save_browser_launch_target = Callback::new(move |target: String| {
+        browser_filters_busy.set(true);
+        spawn_local(async move {
+            let arg = to_value(&serde_json::json!({ "target": target })).unwrap();
+            match invoke_checked("set_browser_launch_target", arg).await {
+                Ok(value) => {
+                    if let Ok(saved) =
+                        serde_wasm_bindgen::from_value::<BrowserLaunchSettings>(value)
+                    {
+                        browser_launch.set(saved);
+                    }
+                    browser_filters_msg.set(Some((
+                        true,
+                        t(locale.get_untracked(), "browser.launch_target_saved").into(),
+                    )));
+                }
+                Err(err) => {
+                    // Draw the options again, so the list shows what is kept.
+                    browser_launch.update(|_| {});
+                    browser_filters_msg.set(Some((false, js_error_text(err))));
+                }
+            }
+            browser_filters_busy.set(false);
+        });
+    });
+    let pick_browser_program = move |_| {
+        spawn_local(async move {
+            match invoke_checked("pick_executable_file", JsValue::UNDEFINED).await {
+                Ok(value) => {
+                    if let Some(path) = value.as_string().filter(|path| !path.is_empty()) {
+                        save_browser_launch_target.call(path);
+                    }
+                }
+                Err(err) => browser_filters_msg.set(Some((false, js_error_text(err)))),
+            }
+        });
+    };
     let save_browser_auto_close_tabs = Callback::new(move |enabled: bool| {
         browser_auto_close_tabs.set(enabled);
         browser_filters_busy.set(true);
@@ -7658,6 +7742,29 @@ pub(super) fn SettingsView(
                                     on:change=move |ev| save_browser_auto_launch.call(event_target_checked(&ev)) />
                                 <span class="toggle-track" aria-hidden="true"></span>
                             </label>
+                        </div>
+                        <div class="appearance-config-row">
+                            <div>
+                                <strong id="browser-launch-target-label">{move || t(locale.get(), "browser.launch_target")}</strong>
+                                <span>{move || t(locale.get(), "browser.launch_target_hint")}</span>
+                            </div>
+                            <div class="browser-launch-target">
+                                <select data-testid="browser-launch-target" aria-labelledby="browser-launch-target-label"
+                                    disabled=move || browser_filters_busy.get()
+                                    on:change=move |ev| save_browser_launch_target.call(dom_value(&ev))>
+                                    {move || browser_launch_options(locale.get(), &browser_launch.get())
+                                        .into_iter()
+                                        .map(|(value, label, selected)| view! {
+                                            <option value=value prop:selected=selected>{label}</option>
+                                        })
+                                        .collect_view()}
+                                </select>
+                                <button type="button" class="settings-add-btn" data-testid="browser-launch-pick"
+                                    disabled=move || browser_filters_busy.get()
+                                    on:click=pick_browser_program>
+                                    {move || t(locale.get(), "browser.launch_target_pick")}
+                                </button>
+                            </div>
                         </div>
                         <div class="appearance-config-row">
                             <div>

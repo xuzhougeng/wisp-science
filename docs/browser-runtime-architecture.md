@@ -15,7 +15,7 @@ Agent tools
 
 | Session | Browser | Login state | Port |
 |---|---|---|---|
-| `shared` | User's existing Chrome/Edge profile | Daily cookies and extensions | 18765 |
+| `shared` | User's existing profile in the browser set under **Settings → Browser → Browser to open** | Daily cookies and extensions | 18765 |
 | `workspace` | Per-project Chrome-family profile under the app data directory, `browser-workspaces/<SHA-256(project_id)>/profile` | Persistent for that project | OS-allocated loopback port |
 
 Both can be connected at once. Omitting `session` always selects `shared`;

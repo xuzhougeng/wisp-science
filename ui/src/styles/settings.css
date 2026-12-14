@@ -3684,6 +3684,8 @@ body { font-size: var(--ui-font-size, 14px); }
 .memory-collections .memory-note-icon { width: 20px; }
 .browser-behavior-card .appearance-config-row { flex-direction: row; align-items: center; padding: 14px 0; }
 .browser-behavior-card .toggle { flex-shrink: 0; }
+.browser-behavior-card .appearance-config-row > .browser-launch-target { flex: 0 1 auto; flex-direction: row; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 60%; }
+.browser-launch-target select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 .browser-filter-card .browser-filter-add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
 .browser-filter-card input { min-width: 0; }
 .remote-settings-pane { padding-top: 24px; }

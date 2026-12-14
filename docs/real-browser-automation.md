@@ -44,10 +44,21 @@ and the popup shows **Connected to Wisp**, use **Retry after connecting**
 to run the same request again.
 
 **Settings → Browser → Open browser automatically** is on by default. When a
-browser tool needs the real session and Chrome/Chromium/Edge is not running,
-Wisp starts that installed browser with the existing user profile so the
-unpacked extension can reconnect. Turn the setting off to keep Wisp from
-launching a browser.
+browser tool needs the real session and the extension is not connected, Wisp
+starts the browser with the existing user profile so the unpacked extension
+can reconnect. Turn the setting off to keep Wisp from launching a browser.
+
+**Settings → Browser → Browser to open** decides which one is started, here
+and when Wisp opens the extension page. Install the extension in that browser.
+
+- **System default** (the default) starts the system's default browser when it
+  is Chrome, Edge, Brave, or Chromium. With any other default, such as Firefox
+  or Safari, the extension could not run, so the first of those found is
+  started instead.
+- A browser from the list is always the one started. If it is gone, nothing is
+  started in its place.
+- **Choose program…** takes any other Chromium-based browser, or one outside
+  the standard install folders, by its executable (an `.app` on macOS).
 
 **Settings → Browser → Automatically close browser tabs** is off by default.
 Wisp records tabs it created during the current turn (by `tab_id`, including
