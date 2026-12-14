@@ -51,8 +51,8 @@ use wisp_dto::{
 };
 use wisp_llm::ToolSchema;
 use wisp_runs::browser::{
-    self as shared, extension, human_verification_handoff, needs_human_block_message, EXTENSION_ID,
-    EXTENSION_ORIGIN, REQUIRED_PROTOCOL,
+    self as shared, extension, human_verification_handoff, launch::BrowserTarget,
+    needs_human_block_message, EXTENSION_ID, EXTENSION_ORIGIN, REQUIRED_PROTOCOL,
 };
 use wisp_store::Store;
 use wisp_tools::{Approval, ImageData, Tool, ToolEnv, ToolResult};
@@ -197,10 +197,11 @@ pub struct BrowserStatus {
     pub refused_origin: Option<String>,
 }
 
-/// Starts the user's own browser, on `url` or its new-tab page.
-pub(crate) type LaunchBrowser = Arc<dyn Fn(Option<String>) -> Result<(), String> + Send + Sync>;
+/// Starts the browser the user chose, on `url` or its new-tab page.
+pub(crate) type LaunchBrowser =
+    Arc<dyn Fn(&BrowserTarget, Option<String>) -> Result<(), String> + Send + Sync>;
 /// Opens the user's browser on its extension-manager page; whether it did.
-pub(crate) type OpenExtensionPage = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type OpenExtensionPage = Arc<dyn Fn(&BrowserTarget) -> bool + Send + Sync>;
 
 /// How the host's own browser is started. None in a test, which must not
 /// start one.
@@ -213,7 +214,9 @@ pub(crate) struct Launcher {
 impl Launcher {
     fn system() -> Self {
         Self {
-            browser: Arc::new(|url| shared::launch::spawn_user_browser(url.as_deref())),
+            browser: Arc::new(|target, url| {
+                shared::launch::spawn_user_browser(target, url.as_deref())
+            }),
             extension_page: Arc::new(shared::launch::open_extension_page),
         }
     }
@@ -661,7 +664,8 @@ impl Bridge {
         if self.connected() {
             return;
         }
-        if let Err(error) = (launcher.browser)(url.map(str::to_owned)) {
+        let target = shared::launch_target(store).await;
+        if let Err(error) = (launcher.browser)(&target, url.map(str::to_owned)) {
             tracing::warn!(target: "wisp", "browser auto-launch failed: {error}");
             return;
         }
@@ -1402,14 +1406,18 @@ impl Bridge {
     }
 
     /// Opens the user's browser on its extension-manager page.
-    pub(crate) fn open_extension_setup(&self) -> BrowserExtensionSetup {
+    pub(crate) async fn open_extension_setup(&self) -> BrowserExtensionSetup {
+        let target = match &self.options.store {
+            Some(store) => shared::launch_target(store).await,
+            None => BrowserTarget::System,
+        };
         BrowserExtensionSetup {
             extension_path: self.options.extension.verified_path(),
             opened: self
                 .options
                 .launcher
                 .as_ref()
-                .is_some_and(|launcher| (launcher.extension_page)()),
+                .is_some_and(|launcher| (launcher.extension_page)(&target)),
         }
     }
 
@@ -1463,7 +1471,7 @@ impl Bridge {
                 }
             }
         }
-        let setup = self.open_extension_setup();
+        let setup = self.open_extension_setup().await;
         BrowserExtensionUpdateResult {
             outcome: "manual_reload_required".into(),
             status: self.extension_status(),
@@ -2232,8 +2240,9 @@ impl crate::Server {
 
     /// Opens the user's browser on its extension page.
     pub async fn open_browser_extension_page(&self) -> Result<BrowserExtensionSetup> {
+        let target = shared::launch_target(&self.0.store).await;
         Ok(match self.0.browser.bridge() {
-            Some(bridge) => bridge.open_extension_setup(),
+            Some(bridge) => bridge.open_extension_setup().await,
             None => BrowserExtensionSetup {
                 extension_path: self.extension_dirs().verified_path(),
                 opened: self
@@ -2243,7 +2252,7 @@ impl crate::Server {
                     .lock()
                     .unwrap()
                     .clone()
-                    .is_some_and(|launcher| (launcher.extension_page)()),
+                    .is_some_and(|launcher| (launcher.extension_page)(&target)),
             },
         })
     }
@@ -3104,28 +3113,35 @@ mod tests {
     #[tokio::test]
     async fn open_browser_automatically_starts_the_browser_only_when_on_and_away() {
         let (store, _temp) = settings_store().await;
-        let launches: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let launches: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
         let seen = launches.clone();
         let bridge = bridge_with(Options {
             store: Some(store.clone()),
             launcher: Some(Launcher {
-                browser: Arc::new(move |url| {
-                    seen.lock().unwrap().push(url);
+                browser: Arc::new(move |target, url| {
+                    seen.lock().unwrap().push((target.as_setting(), url));
                     Ok(())
                 }),
-                extension_page: Arc::new(|| false),
+                extension_page: Arc::new(|_| false),
             }),
             launch_wait: Duration::ZERO,
             ..Default::default()
         })
         .await;
         // On by default, and the extension is away: the browser is started,
-        // on the address given.
+        // on the address given, the system's default until one is chosen.
         bridge.ensure_extension(None).await;
+        store
+            .set_setting(shared::LAUNCH_TARGET_KEY, "edge")
+            .await
+            .unwrap();
         bridge.ensure_extension(Some("https://example.org/")).await;
         assert_eq!(
             *launches.lock().unwrap(),
-            vec![None, Some("https://example.org/".to_owned())]
+            vec![
+                ("system".to_owned(), None),
+                ("edge".to_owned(), Some("https://example.org/".to_owned()))
+            ]
         );
         // A request that finds it away starts it too, then fails as before.
         assert!(bridge

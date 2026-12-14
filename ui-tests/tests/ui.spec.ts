@@ -13484,6 +13484,35 @@ test("browser URL filters persist block and prefer hosts", async ({ page }) => {
   await expect(page.getByTestId("browser-block-list")).toContainText("No blocked hosts.");
 });
 
+test("browser to open follows the system default until one is chosen", async ({ page }) => {
+  await enterApp(page);
+  await openSettingsSection(page, "Browser");
+  const target = page.getByTestId("browser-launch-target");
+  await expect(target).toHaveValue("system");
+  await expect(target.locator("option:checked")).toHaveText("System default (Microsoft Edge)");
+  await target.selectOption({ label: "Google Chrome" });
+  await expect(page.getByText("Browser to open saved.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".settings-page")).toHaveCount(0);
+
+  await openSettingsSection(page, "Browser");
+  await expect(page.getByTestId("browser-launch-target")).toHaveValue("chrome");
+  // A browser that is not in the list is chosen by its program.
+  await page.getByTestId("browser-launch-pick").click();
+  await expect(page.getByTestId("browser-launch-target")).toHaveValue("/mock/picked/Rscript");
+  await expect(page.getByTestId("browser-launch-target").locator("option:checked")).toHaveText("/mock/picked/Rscript");
+});
+
+test("a browser that cannot be saved leaves the previous choice shown", async ({ page }) => {
+  await enterApp(page, "/?mockBrowserLaunchError=1");
+  await openSettingsSection(page, "Browser");
+  const target = page.getByTestId("browser-launch-target");
+  await expect(target).toHaveValue("system");
+  await target.selectOption("chrome");
+  await expect(page.getByTestId("browser-url-filters")).toContainText("no browser program there");
+  await expect(target).toHaveValue("system");
+});
+
 test("browser auto-close tabs setting persists", async ({ page }) => {
   await enterApp(page);
   await openSettingsSection(page, "Browser");

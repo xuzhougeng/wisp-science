@@ -39,7 +39,7 @@ use wisp_tools::{Approval, ImageData, Tool, ToolEnv, ToolResult};
 
 use crate::browser_url_filters::{self, BrowserUrlFilters};
 use wisp_runs::browser::extension as extension_manager;
-use wisp_runs::browser::launch::{open_extension_page, spawn_user_browser};
+use wisp_runs::browser::launch::{open_extension_page, spawn_user_browser, BrowserTarget};
 use wisp_runs::browser::{
     bundled_manifest_version, close_ids_from_script, human_verification_handoff, is_tabs_create,
     json_command, needs_human_block_message, project_relative_path,
@@ -704,6 +704,7 @@ impl BrowserBridge {
             Some(store) => browser_url_filters::auto_close_tabs_enabled(store).await,
             None => false,
         };
+        let launch_target = self.launch_target().await;
         let state = self.state.lock().await;
         let extension_path = self.verified_extension_path();
         let extension_ready = extension_path.is_some();
@@ -730,7 +731,7 @@ impl BrowserBridge {
         let steps = extension_path.as_ref().map_or_else(Vec::new, |path| {
             vec![
                 "Start Wisp Science and keep it running.".to_string(),
-                "Open chrome://extensions in the Chrome/Chromium profile Wisp should control."
+                "Open chrome://extensions (edge://extensions in Microsoft Edge) in the Chrome/Edge/Chromium profile Wisp should control."
                     .to_string(),
                 "Enable Developer mode.".to_string(),
                 format!("Click Load unpacked and select this exact folder: {path}"),
@@ -806,6 +807,7 @@ impl BrowserBridge {
                 "effect": "Downloads save to the browser's configured default download directory without opening a native location prompt. Authorized filesystem tools may process the saved file afterward."
             },
             "auto_launch_browser": auto_launch,
+            "auto_launch_target": launch_target.as_setting(),
             "auto_close_tabs": auto_close_tabs,
             "error": state.startup_error
         })
@@ -1638,17 +1640,29 @@ impl BrowserBridge {
     }
 
     /// If the extension is down and auto-launch is on, start the user's
-    /// Chrome/Chromium/Edge so the already-installed unpacked extension can
-    /// reconnect. Never used from tests (`can_launch` is false on `new()`).
+    /// browser (the one set in Settings > Browser, or the system default) so
+    /// the already-installed unpacked extension can reconnect. Never used from
+    /// tests (`can_launch` is false on `new()`).
     async fn ensure_extension(&self, session: Option<&str>) {
-        self.ensure_extension_with(session, || spawn_user_browser(None), AUTO_LAUNCH_WAIT)
-            .await;
+        self.ensure_extension_with(
+            session,
+            |target| spawn_user_browser(target, None),
+            AUTO_LAUNCH_WAIT,
+        )
+        .await;
+    }
+
+    async fn launch_target(&self) -> BrowserTarget {
+        match &self.store {
+            Some(store) => wisp_runs::browser::launch_target(store).await,
+            None => BrowserTarget::System,
+        }
     }
 
     async fn ensure_extension_with(
         &self,
         session: Option<&str>,
-        launch: impl FnOnce() -> Result<(), String>,
+        launch: impl FnOnce(&BrowserTarget) -> Result<(), String>,
         wait: Duration,
     ) {
         // Auto-launch owns only the default shared profile. Workspace mode is
@@ -1673,7 +1687,7 @@ impl BrowserBridge {
         if self.session_connected("shared").await {
             return;
         }
-        if let Err(error) = launch() {
+        if let Err(error) = launch(&self.launch_target().await) {
             tracing::warn!(target: "wisp", "browser auto-launch failed: {error}");
             return;
         }
@@ -2354,11 +2368,11 @@ impl BrowserBridge {
         self.persist_pending().await;
     }
 
-    /// Open the first available browser on its extension-manager page.
+    /// Open the user's browser on its extension-manager page.
     /// Tests never spawn a browser (`can_launch` is false on `new()`).
-    pub fn open_extension_setup(&self) -> BrowserExtensionSetup {
+    pub async fn open_extension_setup(&self) -> BrowserExtensionSetup {
         let extension_path = self.verified_extension_path();
-        let opened = self.can_launch && open_extension_page();
+        let opened = self.can_launch && open_extension_page(&self.launch_target().await);
         BrowserExtensionSetup {
             extension_path,
             opened,
@@ -2455,7 +2469,7 @@ impl BrowserBridge {
             }
         }
 
-        let setup = self.open_extension_setup();
+        let setup = self.open_extension_setup().await;
         BrowserExtensionUpdateResult {
             outcome: "manual_reload_required".into(),
             status: self.extension_status().await,
@@ -3077,7 +3091,11 @@ impl Tool for BrowserSetupTool {
             }
         }
         self.bridge
-            .ensure_extension_with(None, || spawn_user_browser(url), AUTO_LAUNCH_WAIT)
+            .ensure_extension_with(
+                None,
+                |target| spawn_user_browser(target, url),
+                AUTO_LAUNCH_WAIT,
+            )
             .await;
         let mut info = self.bridge.setup_info().await;
         info["workspace"] = self.bridge.workspace_status(env.project_id()).await;
@@ -4656,6 +4674,7 @@ mod tests {
         assert_eq!(info["extension_path_verified"], true);
         assert_eq!(info["install_scope"], "once_per_browser_profile");
         assert_eq!(info["auto_launch_browser"], false);
+        assert_eq!(info["auto_launch_target"], "system");
         assert_eq!(info["auto_close_tabs"], false);
         assert_eq!(
             info["download_automation"]["chrome_settings_url"],
@@ -4735,14 +4754,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&incomplete);
     }
 
-    #[test]
-    fn extension_setup_never_launches_a_browser_from_tests() {
+    #[tokio::test]
+    async fn extension_setup_never_launches_a_browser_from_tests() {
         let missing = std::env::temp_dir().join(format!(
             "wisp-browser-extension-setup-missing-{}",
             std::process::id()
         ));
         let bridge = BrowserBridge::new(missing);
-        let setup = bridge.open_extension_setup();
+        let setup = bridge.open_extension_setup().await;
 
         assert!(!setup.opened);
         assert!(setup.extension_path.is_none());
@@ -5211,8 +5230,13 @@ mod tests {
             BrowserBridge::construct(PathBuf::from("extension"), Some(store.clone()), true);
         let (tx, _rx) = mpsc::unbounded_channel();
         bridge.install_client_on(1, tx, "workspace").await;
+        store
+            .set_setting(wisp_runs::browser::LAUNCH_TARGET_KEY, "edge")
+            .await
+            .unwrap();
         let launches = std::sync::atomic::AtomicUsize::new(0);
-        let launch = || {
+        let launch = |target: &BrowserTarget| {
+            assert_eq!(target.as_setting(), "edge");
             launches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         };

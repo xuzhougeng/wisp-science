@@ -1,6 +1,6 @@
-//! What both desktops' real-browser bridges share: the two Browser
-//! settings, the human-verification handoff, the extension's version check,
-//! the managed copy of the extension (`extension`) and how the user's own
+//! What both desktops' real-browser bridges share: the Browser settings,
+//! the human-verification handoff, the extension's version check, the managed
+//! copy of the extension (`extension`) and how the user's own
 //! browser is started (`launch`).
 //!
 //! The bridges themselves differ (the Tauri shell's in `src-tauri/src/
@@ -28,6 +28,8 @@ pub const REQUIRED_PROTOCOL: i64 = 2;
 pub const AUTO_LAUNCH_KEY: &str = "browser_auto_launch";
 /// Settings key of **Automatically close browser tabs** (off unless set on).
 pub const AUTO_CLOSE_TABS_KEY: &str = "browser_auto_close_tabs";
+/// Settings key of **Browser to open** (see [`launch::BrowserTarget`]).
+pub const LAUNCH_TARGET_KEY: &str = "browser_launch_target";
 
 pub fn parse_auto_launch(raw: Option<&str>) -> bool {
     match raw.map(str::trim) {
@@ -41,6 +43,18 @@ pub async fn auto_launch_enabled(store: &Store) -> bool {
     parse_auto_launch(
         store
             .get_setting(AUTO_LAUNCH_KEY)
+            .await
+            .ok()
+            .flatten()
+            .as_deref(),
+    )
+}
+
+/// The browser the user wants started, the system default unless set.
+pub async fn launch_target(store: &Store) -> launch::BrowserTarget {
+    launch::BrowserTarget::parse(
+        store
+            .get_setting(LAUNCH_TARGET_KEY)
             .await
             .ok()
             .flatten()

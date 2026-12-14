@@ -832,14 +832,14 @@ pub(super) fn open_external_url(app: tauri::AppHandle, url: String) -> Result<()
         .map_err(|e| e.to_string())
 }
 
-/// Open the first available browser on its extension manager page for the
+/// Open the user's browser on its extension manager page for the
 /// offline banner's setup button. Never fails: `opened` reports whether a
 /// browser was actually launched, so the UI can fall back to manual steps.
 #[tauri::command]
-pub(super) fn open_browser_extension_page(
+pub(super) async fn open_browser_extension_page(
     state: State<'_, AppState>,
-) -> wisp_dto::BrowserExtensionSetup {
-    state.browser_bridge.open_extension_setup()
+) -> Result<wisp_dto::BrowserExtensionSetup, String> {
+    Ok(state.browser_bridge.open_extension_setup().await)
 }
 
 /// Report whether the connected shared-browser extension matches this build.

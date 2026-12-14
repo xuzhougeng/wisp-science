@@ -2307,6 +2307,26 @@ pub struct BrowserNeedsHumanConfirmResult {
     pub cleared: Vec<BrowserNeedsHumanTab>,
 }
 
+/// Which browser Wisp starts (Settings > Browser) and what this computer has.
+/// Reply of `get_browser_launch_target` and `set_browser_launch_target`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BrowserLaunchSettings {
+    /// `system`, a [`BrowserChoice::id`], or the path of a browser program.
+    pub target: String,
+    /// The system default browser's name, when the extension can run in it.
+    #[serde(default)]
+    pub system_default: Option<String>,
+    /// The browsers to choose from: those found, and the chosen one.
+    #[serde(default)]
+    pub browsers: Vec<BrowserChoice>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BrowserChoice {
+    pub id: String,
+    pub label: String,
+}
+
 /// Reply of `open_browser_extension_page`: managed extension path and whether
 /// a browser was launched on its extension-manager page.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

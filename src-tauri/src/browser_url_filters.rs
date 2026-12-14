@@ -12,8 +12,11 @@ use url::Url;
 use wisp_store::Store;
 
 pub const SETTING_KEY: &str = "browser_url_filters";
+use wisp_dto::{BrowserChoice, BrowserLaunchSettings};
+use wisp_runs::browser::launch::{self, BrowserTarget};
 pub use wisp_runs::browser::{
-    auto_close_tabs_enabled, auto_launch_enabled, AUTO_CLOSE_TABS_KEY, AUTO_LAUNCH_KEY,
+    auto_close_tabs_enabled, auto_launch_enabled, launch_target, AUTO_CLOSE_TABS_KEY,
+    AUTO_LAUNCH_KEY, LAUNCH_TARGET_KEY,
 };
 const MAX_RULES: usize = 200;
 const MAX_REASON_CHARS: usize = 240;
@@ -125,6 +128,64 @@ pub async fn set_browser_auto_launch(
         .await
         .map_err(|error| error.to_string())?;
     Ok(enabled)
+}
+
+/// The chosen browser, with what there is to choose from. A chosen browser
+/// that is no longer found stays in the list, so the setting shows as it is.
+fn launch_settings(
+    target: &BrowserTarget,
+    system_default: Option<launch::Browser>,
+    mut installed: Vec<launch::Browser>,
+) -> BrowserLaunchSettings {
+    if let BrowserTarget::Named(browser) = target {
+        if !installed.contains(browser) {
+            installed.push(*browser);
+        }
+    }
+    BrowserLaunchSettings {
+        target: target.as_setting(),
+        system_default: system_default.map(|browser| browser.label().to_string()),
+        browsers: installed
+            .into_iter()
+            .map(|browser| BrowserChoice {
+                id: browser.id().into(),
+                label: browser.label().into(),
+            })
+            .collect(),
+    }
+}
+
+async fn save_launch_target(store: &Store, raw: &str) -> Result<BrowserTarget, String> {
+    let target = BrowserTarget::from_setting(raw)?;
+    target.check()?;
+    store
+        .set_setting(LAUNCH_TARGET_KEY, &target.as_setting())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(target)
+}
+
+#[tauri::command]
+pub async fn get_browser_launch_target(
+    state: State<'_, crate::AppState>,
+) -> Result<BrowserLaunchSettings, String> {
+    Ok(launch_settings(
+        &launch_target(&state.store).await,
+        launch::system_default_browser(),
+        launch::installed_browsers(),
+    ))
+}
+
+#[tauri::command]
+pub async fn set_browser_launch_target(
+    state: State<'_, crate::AppState>,
+    target: String,
+) -> Result<BrowserLaunchSettings, String> {
+    Ok(launch_settings(
+        &save_launch_target(&state.store, &target).await?,
+        launch::system_default_browser(),
+        launch::installed_browsers(),
+    ))
 }
 
 #[tauri::command]
@@ -448,6 +509,51 @@ mod tests {
         store.set_setting(AUTO_LAUNCH_KEY, "true").await.unwrap();
         assert!(auto_launch_enabled(&store).await);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[tokio::test]
+    async fn launch_target_is_checked_before_it_is_saved() {
+        let tmp = std::env::temp_dir().join(format!(
+            "wisp_browser_launch_target_{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&tmp).await.unwrap();
+        assert_eq!(launch_target(&store).await, BrowserTarget::System);
+        save_launch_target(&store, "edge").await.unwrap();
+        let edge = BrowserTarget::Named(launch::Browser::Edge);
+        assert_eq!(launch_target(&store).await, edge);
+        // Neither an unknown name nor a program that is not there is kept.
+        assert!(save_launch_target(&store, "netscape").await.is_err());
+        let missing = std::env::temp_dir().join("wisp-no-such-browser");
+        assert!(save_launch_target(&store, &missing.display().to_string())
+            .await
+            .is_err());
+        assert_eq!(launch_target(&store).await, edge);
+        // The database file stands in for an installed program.
+        let program = tmp.display().to_string();
+        save_launch_target(&store, &program).await.unwrap();
+        assert_eq!(launch_target(&store).await.as_setting(), program);
+        save_launch_target(&store, "system").await.unwrap();
+        assert_eq!(launch_target(&store).await, BrowserTarget::System);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn a_chosen_browser_stays_listed_when_it_is_not_found() {
+        use launch::Browser;
+        let settings = launch_settings(
+            &BrowserTarget::Named(Browser::Brave),
+            Some(Browser::Edge),
+            vec![Browser::Chrome, Browser::Edge],
+        );
+        assert_eq!(settings.target, "brave");
+        assert_eq!(settings.system_default.as_deref(), Some("Microsoft Edge"));
+        let ids: Vec<&str> = settings
+            .browsers
+            .iter()
+            .map(|browser| browser.id.as_str())
+            .collect();
+        assert_eq!(ids, ["chrome", "edge", "brave"]);
     }
 
     #[tokio::test]

@@ -8498,6 +8498,8 @@ pub fn run() {
             browser_url_filters::set_browser_url_filters,
             browser_url_filters::get_browser_auto_launch,
             browser_url_filters::set_browser_auto_launch,
+            browser_url_filters::get_browser_launch_target,
+            browser_url_filters::set_browser_launch_target,
             browser_url_filters::get_browser_auto_close_tabs,
             browser_url_filters::set_browser_auto_close_tabs,
             browser_bridge::list_pending_browser_tab_cleanups,

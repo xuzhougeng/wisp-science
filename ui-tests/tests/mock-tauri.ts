@@ -730,6 +730,16 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   let sessionSpecialists: Record<string, string> = {};
   let mockBrowserUrlFilters = { block: [] as { host: string; reason?: string }[], prefer: [] as { host: string; reason?: string }[] };
   let mockBrowserAutoLaunch = true;
+  let mockBrowserLaunchTarget = "system";
+  // A PC as in #1819: Chrome is installed, Edge is the default.
+  const browserLaunchSettings = () => ({
+    target: mockBrowserLaunchTarget,
+    system_default: "Microsoft Edge",
+    browsers: [
+      { id: "chrome", label: "Google Chrome" },
+      { id: "edge", label: "Microsoft Edge" },
+    ],
+  });
   let mockBrowserAutoCloseTabs = false;
   let mockPendingBrowserTabCleanups: any[] = [];
   let mockPendingBrowserNeedsHuman: any[] = [];
@@ -3669,6 +3679,12 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
           case "set_browser_auto_launch":
             mockBrowserAutoLaunch = Boolean(arg("enabled"));
             return mockBrowserAutoLaunch;
+          case "get_browser_launch_target":
+            return browserLaunchSettings();
+          case "set_browser_launch_target":
+            if (query.get("mockBrowserLaunchError") === "1") throw "no browser program there";
+            mockBrowserLaunchTarget = String(arg("target"));
+            return browserLaunchSettings();
           case "get_browser_auto_close_tabs":
             return mockBrowserAutoCloseTabs;
           case "set_browser_auto_close_tabs":
