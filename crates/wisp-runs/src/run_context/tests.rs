@@ -5833,3 +5833,194 @@ async fn retention_sweep_cleans_only_expired_eligible_runs() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Conversations `a` and `b` of one project. `a` has finished
+/// `bash align.sh`, which registered `results/out.tsv`.
+async fn project_with_a_finished_alignment() -> (PathBuf, wisp_store::Store, String) {
+    let tmp = std::env::temp_dir().join(format!("wisp_prior_runs_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("results")).unwrap();
+    std::fs::write(tmp.join("results/out.tsv"), b"x\ty\n").unwrap();
+    std::fs::write(tmp.join("align.sh"), "STAR --readFilesIn s_1.fq s_2.fq\n").unwrap();
+    let store = wisp_store::Store::open(&tmp.join("wisp.sqlite"))
+        .await
+        .unwrap();
+    store
+        .create_project("p", "project", &tmp.to_string_lossy())
+        .await
+        .unwrap();
+    for frame in ["a", "b"] {
+        store.create_frame(frame, "p", "OPERON", "m").await.unwrap();
+    }
+    store
+        .rename_session("a", "p", "First alignment")
+        .await
+        .unwrap();
+    let earlier = submit_run_with_runner(
+        &store,
+        "p",
+        Some("a"),
+        SubmitRunRequest {
+            context_id: "local".into(),
+            command: "bash align.sh".into(),
+            title: Some("Align".into()),
+            timeout_secs: Some(5),
+            input_paths: None,
+            output_specs: Some(vec![crate::harvest::OutputSpec {
+                glob: "results/*.tsv".into(),
+                kind: "table".into(),
+                residency: crate::harvest::OutputResidency::Auto,
+                logical_key: None,
+                max_file_mb: Some(1),
+                max_total_mb: Some(1),
+                bundle: false,
+            }]),
+        },
+        &FakeRunRunner::new(ok_output("done")),
+        Some(tmp.clone()),
+    )
+    .await
+    .unwrap();
+    (tmp, store, earlier.run_id)
+}
+
+async fn call_run_in_context(
+    store: &wisp_store::Store,
+    root: &Path,
+    frame: &str,
+    extra: serde_json::Value,
+) -> (bool, serde_json::Value) {
+    use wisp_tools::Tool;
+    let runner = Arc::new(ScriptedRunRunner::new(vec![
+        ok_output("__WISP_PREPARED__\n"),
+        ok_output("__WISP_HANDLE__:token-will-be-replaced"),
+        ok_output(&poll_response("finished:0", "done", "")),
+    ]));
+    runner
+        .synthesize_launch_ack
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let tool = RunInContextTool::new(
+        store.clone(),
+        RunManager::with_runner(runner),
+        "p".into(),
+        Some(frame.into()),
+    );
+    let mut args = serde_json::json!({ "context_id": "local", "command": "bash align.sh" });
+    for (key, value) in extra.as_object().unwrap() {
+        args[key] = value.clone();
+    }
+    let result = tool.run(&args, &RunToolTestEnv(root.to_path_buf())).await;
+    let value = serde_json::from_str(&result.content)
+        .unwrap_or_else(|_| panic!("not JSON: {}", result.content));
+    (result.success, value)
+}
+
+#[tokio::test]
+async fn a_run_another_conversation_finished_is_held_until_rerun_is_chosen() {
+    let (tmp, store, earlier) = project_with_a_finished_alignment().await;
+
+    let (ok, held) = call_run_in_context(&store, &tmp, "b", serde_json::json!({})).await;
+    assert!(!ok);
+    assert_eq!(held["run_submitted"], false);
+    assert!(held.get("run_id").is_none(), "no card may link to it");
+    let prior = &held["already_run"][0];
+    assert_eq!(prior["run_id"], earlier.as_str());
+    assert_eq!(prior["conversation"], "First alignment");
+    assert_eq!(prior["outputs"][0]["path"], "results/out.tsv");
+    assert_eq!(store.list_runs_by_project("p").await.unwrap().len(), 1);
+
+    let (ok, rerun) =
+        call_run_in_context(&store, &tmp, "b", serde_json::json!({ "rerun": true })).await;
+    assert!(ok, "{rerun}");
+    assert!(rerun["run_id"].is_string());
+    assert!(rerun.get("similar_runs").is_none());
+    assert_eq!(store.list_runs_by_project("p").await.unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
+async fn a_run_repeated_in_its_own_conversation_is_not_held() {
+    let (tmp, store, _) = project_with_a_finished_alignment().await;
+    let (ok, value) = call_run_in_context(&store, &tmp, "a", serde_json::json!({})).await;
+    assert!(ok, "{value}");
+    assert!(value["run_id"].is_string());
+    assert!(value.get("similar_runs").is_none());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
+async fn a_changed_script_is_submitted_with_a_note_before_waiting() {
+    let (tmp, store, earlier) = project_with_a_finished_alignment().await;
+    std::fs::write(
+        tmp.join("align.sh"),
+        "STAR --twopassMode Basic --readFilesIn s_1.fq s_2.fq\n",
+    )
+    .unwrap();
+    let (ok, value) = call_run_in_context(
+        &store,
+        &tmp,
+        "b",
+        serde_json::json!({ "wait_for_completion": true }),
+    )
+    .await;
+    assert!(ok, "{value}");
+    assert!(value["run_id"].is_string());
+    assert_eq!(value["similar_runs"][0]["run_id"], earlier.as_str());
+    assert_eq!(value["similar_runs"][0]["changed_since"][0], "align.sh");
+    assert!(value["next_action"]
+        .as_str()
+        .unwrap()
+        .contains("monitor_run"));
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
+async fn a_rewritten_script_for_the_same_data_gets_a_note() {
+    let (tmp, store, earlier) = project_with_a_finished_alignment().await;
+    std::fs::write(
+        tmp.join("map.sh"),
+        "STAR --runThreadN 8 --readFilesIn ./s_1.fq ./s_2.fq\n",
+    )
+    .unwrap();
+    let (ok, value) = call_run_in_context(
+        &store,
+        &tmp,
+        "b",
+        serde_json::json!({ "command": "bash map.sh" }),
+    )
+    .await;
+    assert!(ok, "{value}");
+    let prior = &value["similar_runs"][0];
+    assert_eq!(prior["run_id"], earlier.as_str());
+    assert_eq!(
+        prior["shared_files"],
+        serde_json::json!(["s_1.fq", "s_2.fq"])
+    );
+    assert_eq!(prior["shared_tools"], serde_json::json!(["star"]));
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
+async fn a_run_whose_outputs_are_gone_is_not_offered() {
+    let (tmp, store, _) = project_with_a_finished_alignment().await;
+    std::fs::remove_file(tmp.join("results/out.tsv")).unwrap();
+    std::fs::remove_dir_all(tmp.join(".wisp/artifacts")).unwrap();
+    let (ok, value) = call_run_in_context(&store, &tmp, "b", serde_json::json!({})).await;
+    assert!(ok, "{value}");
+    assert!(value["run_id"].is_string());
+    assert!(value.get("similar_runs").is_none());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
+async fn a_run_keeps_the_text_of_the_script_it_starts() {
+    let (tmp, store, earlier) = project_with_a_finished_alignment().await;
+    let kept = store.list_run_code_snapshots(&earlier).await.unwrap();
+    assert_eq!(kept[0].source_kind, "command");
+    let script = kept
+        .iter()
+        .find(|code| code.source_kind == "script")
+        .unwrap();
+    assert_eq!(script.source_path.as_deref(), Some("align.sh"));
+    assert!(script.source_text.starts_with("STAR "));
+    let _ = std::fs::remove_dir_all(tmp);
+}

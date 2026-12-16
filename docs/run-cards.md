@@ -81,6 +81,40 @@ a package is known to start slowly; a second timeout fails the `interpreter`
 check with a message that names both budgets. Syntax parsing has its own fixed
 15 s budget.
 
+## When another conversation already ran it
+
+Before `run_in_context` submits a Run, it compares it with the project's newest
+200 Runs that succeeded or are still running in **other** conversations. Repeats
+inside one conversation are never questioned, and a Run that took under a minute
+and registered no outputs is ignored.
+
+| Match | What happens |
+| --- | --- |
+| **Repeat**: same command, same execution context, and nothing it names is known to have changed | Nothing is submitted. The agent gets `already_run` (conversation, time, outputs), tells you, and asks whether to use those results. It submits with `rerun: true` when you choose a new Run. |
+| **Similar**: the same command after a script or input changed or on another server, or a different command that shares at least half of its data files and a specific tool (STAR, DESeq2) | The Run is submitted and the agent gets `similar_runs` to mention. With `wait_for_completion`, the call returns at once so that you can still cancel. |
+
+Declared `input_paths` are compared by checksum. The project scripts a command
+runs are kept with the Run (text files up to 256 KB, eight per Run, none that
+seem to hold a credential) and compared by content. Any other local file counts
+as changed when it was written after the earlier Run ended. Files that exist only
+on a server are not checked; the reminder lists them in `not_checked`. A Run whose
+registered outputs are all gone is not offered.
+
+The reminder covers Runs only, not the `shell` tool or the Python and R runtimes.
+It does not recognise the same analysis done with another tool, or scripts called
+by other scripts. The similar match is a guess from names, so it never blocks.
+ACP agents get the same reminder from `wisp_run_in_context`.
+
+### 其他对话已经跑过时
+
+提交 Run 之前，Wisp 会和同一项目**其他对话**中最近 200 个已成功或仍在运行的 Run
+比较。命令、执行环境相同，且没有发现涉及的文件有变化时，先不提交：Agent 会说明是
+哪个对话、什么时候跑的、结果在哪里，并询问是直接使用还是重跑。脚本或输入有变化、
+换了服务器，或者另写了脚本但数据文件和专用工具大致相同时，照常提交，只附带一句提醒。
+同一对话内的重跑不提醒；不到一分钟且没有登记产出的 Run 不提醒；已登记的产出全部
+丢失的 Run 也不提醒。只存在于服务器上的文件无法核对，提醒中会列出。`shell` 工具和
+Python/R 运行时中的计算不在范围内。
+
 ## Shell exit status on Windows
 
 The synchronous `shell` tool runs its command inside a PowerShell script block

@@ -41,7 +41,8 @@ After submission, call **monitor_run** with the returned run_id. Wisp waits with
 Do not use shell `sleep`, `Start-Sleep`, `ps`/`kill -0` polling, `nohup`, background `&`, or repeated **get_run**. \
 The `shell` tool has a 60s timeout and is the wrong tool for waiting on jobs. \
 If `monitor_run` returns `wait_interrupted`, answer the user, then call it again with the same id. Do not resubmit. \
-If it returns `wait_backgrounded`, the user moved the Run to the background: do not monitor it again; Wisp posts its completion to the conversation.\n"
+If it returns `wait_backgrounded`, the user moved the Run to the background: do not monitor it again; Wisp posts its completion to the conversation. \
+If `run_in_context` returns `already_run`, another conversation of this project ran the same command and nothing was submitted: tell the user where those results are and ask before repeating the call with rerun=true.\n"
         .into()
 }
 
