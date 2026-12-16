@@ -160,19 +160,23 @@ left to show.
 A step is **verified** when the record names the code and holds the checksum of
 what it left, **by path and time** when what it left was not kept, and **stated
 only** when the assistant describes it and nothing on record made the file.
+Where the next step's record holds what it read, the two are compared: a file
+that was changed between being written and being read is a gap at that file.
 
 A chain ends at its starting points, which the derivation rests on without
 explaining them: data the assistant declares as having entered the project from
 outside (with where it came from), the scripts a step ran, and external
-resources a run registered. A declared file's checksum is kept, up to 64 MiB, so
-a later check notices that it changed.
+resources a run registered. A starting file is held at the content the step
+that read it is recorded to have read. Where no record holds that, as for the
+files a script opened, it is held at the content it had when it was declared, up
+to 64 MiB, and a later check notices that it changed.
 
 Gaps found on record:
 
 | Gap | Meaning |
 | --- | --- |
 | Nothing on record made it | The paper's file has no recorded code and no stated step |
-| Changed after the recorded code wrote it | Code wrote this path but left other content: the file was edited afterwards |
+| Changed after the recorded code wrote it | Code wrote this path but left other content than the paper has, or than the next step read: the file was edited afterwards |
 | The step is only stated | The assistant describes the step; no record backs it |
 | Its content was not kept | The record was matched by path and time alone |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
@@ -191,12 +195,15 @@ earlier files until the assistant checks again. A new version of the paper
 starts with its figures' derivations, and a finalized version keeps them in its
 manifest.
 
-Limits: a conversation's record lists the files its code names, by path, and
-keeps checksums only of the figures and tables it wrote. An intermediate file of
-another type (for example `.rds` or `.h5ad`) is therefore matched by path and
-time, and a chain through it cannot close. Starting points are pinned when they
-are declared, not when the code read them. A chain is followed for at most 40
-steps. Rerunning the chain in a clean workspace is not part of the level; see
+A starting file that changed after a recorded step read it does not change the
+derivation of the figure the paper has; the card's own status says that the
+figure may need redoing.
+
+Limits: a conversation keeps the checksums of the figures and tables its code
+wrote and, when it wrote one, of the files that code names. An intermediate file
+of another type (for example `.rds` or `.h5ad`) is therefore matched by path and
+time, and a chain through it cannot close. What a script opened is not recorded
+at all. A chain is followed for at most 40 steps. Rerunning the chain in a clean workspace is not part of the level; see
 Precise evidence and clean verification below.
 
 ### Exporting for submission

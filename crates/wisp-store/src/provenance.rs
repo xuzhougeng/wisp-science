@@ -212,10 +212,22 @@ impl Store {
         else {
             return Ok(Vec::new());
         };
+        self.inputs_of_execution(execution).await
+    }
+
+    /// The content of the project files `execution_id` read, where that was
+    /// kept.
+    pub async fn inputs_of_execution(&self, execution_id: &str) -> Result<Vec<ExecutionFile>> {
+        if let Some(store) = self
+            .route_entity("execution_log", "id", execution_id)
+            .await?
+        {
+            return Box::pin(store.inputs_of_execution(execution_id)).await;
+        }
         let rows: Vec<(String, String, i64)> = sqlx::query_as(
             "SELECT path,sha256,size_bytes FROM execution_inputs WHERE execution_id=? ORDER BY path",
         )
-        .bind(execution)
+        .bind(execution_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows

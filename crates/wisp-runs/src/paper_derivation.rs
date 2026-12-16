@@ -557,11 +557,13 @@ struct Declared {
 enum Next {
     /// An exact registered content.
     Version(Box<ArtifactVersionContext>),
-    /// A file as it was when something read it at `before`.
+    /// A file as it was when something read it at `before`. `content` is
+    /// the checksum of what was read, where the reader's record kept it.
     Path {
         path: String,
         before: i64,
         reader: Option<String>,
+        content: Option<String>,
     },
 }
 
@@ -636,7 +638,8 @@ impl<'a> Trace<'a> {
                     path,
                     before,
                     reader,
-                } => self.path(&path, before, reader).await?,
+                    content,
+                } => self.path(&path, before, reader, content).await?,
             }
         }
         Ok(())
@@ -651,13 +654,17 @@ impl<'a> Trace<'a> {
         if let Some(run_id) = version.producing_run_id.as_deref() {
             let exact = version.capture_timing == ArtifactCaptureTiming::AtCreation;
             let environment = version.env_snapshot_hash.is_some();
-            if self.run_step(&path, run_id, exact, environment).await? {
+            if self
+                .run_step(&path, run_id, exact, false, environment)
+                .await?
+            {
                 return Ok(());
             }
         } else if let Some(made) = recorded_execution(self.store, found).await? {
             let proof = if made.content_matched {
                 Proof::Verified
             } else {
+                self.gap(GapCode::ContentNotKept, &path);
                 Proof::Recorded
             };
             return self
@@ -684,7 +691,13 @@ impl<'a> Trace<'a> {
             .await
     }
 
-    async fn path(&mut self, path: &str, before: i64, reader: Option<String>) -> Result<()> {
+    async fn path(
+        &mut self,
+        path: &str,
+        before: i64,
+        reader: Option<String>,
+        content: Option<String>,
+    ) -> Result<()> {
         if !self.visit(path) {
             return Ok(());
         }
@@ -714,16 +727,35 @@ impl<'a> Trace<'a> {
         if let Some(found) = by_run {
             let version = &found.version;
             let run_id = version.producing_run_id.clone().unwrap_or_default();
-            let exact = version.capture_timing == ArtifactCaptureTiming::AtCreation;
+            // The reader is known to have read something else than the run left.
+            let other = content
+                .as_deref()
+                .zip(version.checksum.as_deref())
+                .is_some_and(|(read, left)| read != left);
+            if other {
+                self.gap(GapCode::ChangedAfterCode, path);
+            }
+            let exact = !other && version.capture_timing == ArtifactCaptureTiming::AtCreation;
             let environment = version.env_snapshot_hash.is_some();
-            if self.run_step(path, &run_id, exact, environment).await? {
+            if self
+                .run_step(path, &run_id, exact, other, environment)
+                .await?
+            {
                 return Ok(());
             }
         } else if let Some(writer) = writer {
-            let proof = if writer.left.is_some() {
-                Proof::Verified
-            } else {
-                Proof::Recorded
+            let proof = match (writer.left.as_deref(), content.as_deref()) {
+                // The reader is known to have read something else than this
+                // code left: the file was changed in between.
+                (Some(left), Some(read)) if left != read => {
+                    self.gap(GapCode::ChangedAfterCode, path);
+                    Proof::Recorded
+                }
+                (Some(_), _) => Proof::Verified,
+                (None, _) => {
+                    self.gap(GapCode::ContentNotKept, path);
+                    Proof::Recorded
+                }
             };
             return self
                 .execution_step(
@@ -735,7 +767,7 @@ impl<'a> Trace<'a> {
                 )
                 .await;
         }
-        self.unrecorded(path, false, before, None).await
+        self.unrecorded(path, false, before, content).await
     }
 
     /// The files a step is said to read beyond the recorded ones, each
@@ -777,16 +809,19 @@ impl<'a> Trace<'a> {
         at: i64,
         proof: Proof,
     ) -> Result<()> {
-        if proof == Proof::Recorded {
-            self.gap(GapCode::ContentNotKept, path);
-        }
         // One execution may have made several of the files.
         if !self.executions.contains(&log.id) {
             self.executions.push(log.id.clone());
             if log.source.trim().is_empty() {
                 self.gap(GapCode::CodeMissing, path);
             }
-            if log.env_hash.is_none() {
+            // The store reads an environment that was never recorded back
+            // as an empty hash.
+            if log
+                .env_hash
+                .as_deref()
+                .is_none_or(|hash| hash.trim().is_empty())
+            {
                 self.gap(GapCode::EnvironmentMissing, path);
             }
         }
@@ -802,11 +837,16 @@ impl<'a> Trace<'a> {
             let subject = ran.join(", ");
             self.gap(GapCode::ScriptInputsUnknown, &subject);
         }
+        let kept = self.store.inputs_of_execution(&log.id).await?;
         for read in &reads {
             self.queue.push_back(Next::Path {
                 path: read.clone(),
                 before: at,
                 reader: Some(log.id.clone()),
+                content: kept
+                    .iter()
+                    .find(|file| same_workspace_path(&file.path, read))
+                    .map(|file| file.sha256.clone()),
             });
         }
         let cell = format!("{} #{}", log.language, log.cell_index);
@@ -836,6 +876,8 @@ impl<'a> Trace<'a> {
         path: &str,
         run_id: &str,
         exact: bool,
+        // Something else was read than the run left; the caller says so.
+        other: bool,
         environment: bool,
     ) -> Result<bool> {
         let Some(run) = self.store.get_run(run_id).await? else {
@@ -844,7 +886,7 @@ impl<'a> Trace<'a> {
         let code = self.store.list_run_code_snapshots(run_id).await?;
         let inputs = self.store.list_run_inputs(run_id).await?;
         let at = run.started_at.unwrap_or(run.created_at);
-        if !exact {
+        if !exact && !other {
             self.gap(GapCode::ContentNotKept, path);
         }
         if !self.runs.contains(&run.id) {
@@ -882,6 +924,7 @@ impl<'a> Trace<'a> {
                     path: read,
                     before: at,
                     reader: None,
+                    content: None,
                 });
             }
         }
@@ -895,6 +938,7 @@ impl<'a> Trace<'a> {
                 path: read,
                 before: at,
                 reader: None,
+                content: None,
             });
         }
         self.steps.push(Step {
@@ -948,6 +992,7 @@ impl<'a> Trace<'a> {
                     path: read.clone(),
                     before,
                     reader: None,
+                    content: None,
                 });
             }
             self.steps.push(Step {
@@ -1611,24 +1656,49 @@ mod tests {
             Some("closed, 0 gaps")
         );
 
-        // The starting data changed under the derivation.
+        // The record of the step that read the data holds what it read, so
+        // a later change does not unmake how this figure came about. The
+        // page says apart that the figure may need redoing.
         project.write("data/counts.csv", b"gene,n\nA,9\n");
-        let drifted = derived(&project, &figure, json!({})).await;
-        assert_eq!(drifted.derivation.level, Level::LastStep);
-        assert!(found(&drifted).contains(&(GapCode::PremiseChanged, "data/counts.csv")));
-        assert_eq!(drifted.derivation.steps[1].does, "Differential expression");
-        assert_eq!(drifted.derivation.premises[0].sha256, premise.sha256);
+        let later = derived(&project, &figure, json!({})).await;
+        assert_eq!(later.derivation.level, Level::Closed);
+        assert_eq!(later.derivation.steps[1].does, "Differential expression");
+        assert_eq!(later.derivation.premises[0].sha256, premise.sha256);
+    }
 
-        let accepted = derived(
+    #[tokio::test]
+    async fn a_file_changed_between_two_steps_breaks_the_chain_there() {
+        let project = Project::new().await;
+        execute(
             &project,
-            &figure,
-            json!({ "origins": [
-                { "path": "data/counts.csv", "what": "Counts, corrected", "repin": true },
-            ]}),
+            "fit",
+            "fit()",
+            &[],
+            &[("results/de.csv", b"gene,lfc\nA,2\n")],
         )
         .await;
-        assert_eq!(accepted.derivation.level, Level::Closed);
-        assert_ne!(accepted.derivation.premises[0].sha256, premise.sha256);
+        // Edited by hand before it was plotted.
+        project.write("results/de.csv", b"gene,lfc\nA,5\n");
+        execute(
+            &project,
+            "plot",
+            "plot('results/de.csv')",
+            &["results/de.csv"],
+            &[("figures/volcano.png", b"png")],
+        )
+        .await;
+        let figure = project
+            .place(&["figures/volcano.png"], Place::default())
+            .await;
+
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(outcome.derivation.level, Level::LastStep);
+        assert_eq!(
+            found(&outcome),
+            [(GapCode::ChangedAfterCode, "results/de.csv")]
+        );
+        // The step is named, but it did not make what was plotted.
+        assert_eq!(outcome.derivation.steps[1].proof, Proof::Recorded);
     }
 
     #[tokio::test]
@@ -1759,6 +1829,37 @@ mod tests {
             stated.derivation.steps[0].reads,
             ["scripts/plot.py", "data/counts.csv", "data/other.csv"]
         );
+
+        // What a script read is not on record, so the declared file is held
+        // at the content it had when it was declared.
+        let declared = |outcome: &Outcome| {
+            outcome
+                .derivation
+                .premises
+                .iter()
+                .find(|premise| premise.path == "data/counts.csv")
+                .and_then(|premise| premise.sha256.clone())
+        };
+        let pinned = declared(&stated);
+        assert!(pinned.is_some());
+        project.write("data/counts.csv", b"gene,n\nA,9\n");
+        let drifted = derived(&project, &figure, json!({})).await;
+        assert!(found(&drifted).contains(&(GapCode::PremiseChanged, "data/counts.csv")));
+        assert_eq!(declared(&drifted), pinned);
+        assert_eq!(drifted.derivation.steps[0].does, "Plots the counts");
+
+        let accepted = derived(
+            &project,
+            &figure,
+            json!({ "origins": [
+                { "path": "data/counts.csv", "what": "From the core facility, corrected", "repin": true },
+            ]}),
+        )
+        .await;
+        assert!(!found(&accepted)
+            .iter()
+            .any(|(code, _)| *code == GapCode::PremiseChanged));
+        assert_ne!(declared(&accepted), pinned);
     }
 
     #[tokio::test]
