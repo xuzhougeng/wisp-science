@@ -5,6 +5,7 @@ use crate::dto::{
     PublicationReadinessInfo, PublicationWaiverInfo, PublicationWorkspaceInfo,
 };
 use crate::i18n::{t, tf, Locale};
+use crate::paper_chat::PaperChat;
 use crate::publication_board::{BoardState, PaperBoard};
 use crate::text::event_target_value;
 use crate::window_capture_escape;
@@ -244,6 +245,12 @@ pub(super) fn PublicationWorkspacePage(
         error,
     );
     board.watch_offered();
+    let chat = expect_context::<PaperChat>();
+    create_effect(move |_| {
+        let shown = revision_id.get();
+        chat.revision.set((!shown.is_empty()).then_some(shown));
+    });
+    on_cleanup(move || chat.revision.set(None));
 
     let new_title = create_rw_signal(String::new());
     let new_description = create_rw_signal(String::new());
@@ -296,6 +303,30 @@ pub(super) fn PublicationWorkspacePage(
         loading,
         error,
     );
+
+    // The assistant changed the paper: show it, but never under someone who
+    // is in the middle of a form or a title.
+    create_effect(move |seen: Option<u64>| {
+        let changes = chat.changes.get();
+        let seen = seen.unwrap_or(changes);
+        let editing = board.renaming.with(|item| item.is_some())
+            || item_editor_open.get()
+            || waiver_code.with(|code| code.is_some())
+            || binding_source.with(|source| source.is_some())
+            || busy.get();
+        if changes == seen || editing {
+            return seen;
+        }
+        refresh_workspace(
+            workspace,
+            publication_id,
+            revision_id,
+            selected_item_id,
+            loading,
+            error,
+        );
+        changes
+    });
 
     create_effect(move |_| {
         let Some(source) = binding_source.get() else {
@@ -431,6 +462,12 @@ pub(super) fn PublicationWorkspacePage(
                         <p>{move || t(locale.get(), "publication.subtitle")}</p>
                     </div>
                     <div class="publication-head-actions">
+                        <button type="button" class="secondary" data-testid="paper-chat-toggle"
+                            title=move || t(locale.get(), "publication.chat.hint")
+                            aria-pressed=move || chat.open.get().to_string()
+                            on:click=move |_| chat.set_open(!chat.open.get_untracked())>
+                            {compose_icon("chat")}{move || t(locale.get(), "publication.chat.title")}
+                        </button>
                         <button type="button" class="icon-btn"
                             title=move || t(locale.get(), "publication.refresh")
                             aria-label=move || t(locale.get(), "publication.refresh")

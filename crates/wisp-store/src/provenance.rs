@@ -533,11 +533,6 @@ mod output_tests {
         }
     }
 
-    /// A checksum of the length the table requires, named by its content.
-    fn sha256(content: &str) -> String {
-        format!("{content:0>64}")
-    }
-
     /// Records a cell as if it ran at `at`, with the content it left.
     async fn record(store: &Store, log: ExecLog, at: i64, left: &[(&str, &str)]) {
         store.insert_execution_log(&log).await.unwrap();
@@ -549,9 +544,9 @@ mod output_tests {
             .unwrap();
         let outputs: Vec<ExecutionOutput> = left
             .iter()
-            .map(|(path, content)| ExecutionOutput {
+            .map(|(path, sha256)| ExecutionOutput {
                 path: (*path).into(),
-                sha256: sha256(content),
+                sha256: (*sha256).into(),
                 size_bytes: 1,
             })
             .collect();
@@ -588,37 +583,32 @@ mod output_tests {
     async fn the_content_names_the_execution_even_after_the_file_was_made_again() {
         let store = store().await;
         let path = "figures/a.png";
-        record(
-            &store,
-            cell("first", "f", 1, &[path]),
-            100,
-            &[(path, "one")],
-        )
-        .await;
+        let (one, two, edited) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+        record(&store, cell("first", "f", 1, &[path]), 100, &[(path, &one)]).await;
         record(
             &store,
             cell("second", "f", 2, &[path]),
             200,
-            &[(path, "two")],
+            &[(path, &two)],
         )
         .await;
 
-        let made = |content: &'static str, at| {
-            let store = store.clone();
+        let made = |checksum: &str, at| {
+            let (store, checksum) = (store.clone(), checksum.to_owned());
             async move {
                 store
-                    .producing_execution("p", path, Some(&sha256(content)), at)
+                    .producing_execution("p", path, Some(&checksum), at)
                     .await
                     .unwrap()
                     .map(|found| (found.log.id, found.content_matched))
             }
         };
-        assert_eq!(made("one", 300).await, Some(("first".into(), true)));
-        assert_eq!(made("two", 300).await, Some(("second".into(), true)));
+        assert_eq!(made(&one, 300).await, Some(("first".into(), true)));
+        assert_eq!(made(&two, 300).await, Some(("second".into(), true)));
         // Both are known to have left something else, so neither is named.
-        assert_eq!(made("edited by hand", 300).await, None);
+        assert_eq!(made(&edited, 300).await, None);
         assert!(store
-            .producing_execution("p", "figures/b.png", Some(&sha256("one")), 300)
+            .producing_execution("p", "figures/b.png", Some(&one), 300)
             .await
             .unwrap()
             .is_none());

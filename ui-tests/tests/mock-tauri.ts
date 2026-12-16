@@ -2052,6 +2052,8 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   ] : [];
   // Files of the paper that were made again since, by the path they are bound at.
   const changedPaperFiles = new Set<string>();
+  let paperConversation = "";
+  let paperConversations = 0;
   (window as any).__changePaperFile = (path: string) => changedPaperFiles.add(path);
   const addPaperItem = (kind: string, title?: string | null) => {
     const label = kind === "table" ? "Table " : kind === "supplement" ? "Figure S" : "Figure ";
@@ -2532,6 +2534,10 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             });
             return publicationWorkspace();
           }
+          case "paper_conversation":
+            if ((window as any).__paperConversationError) throw new Error(String((window as any).__paperConversationError));
+            if (arg("fresh") || !paperConversation) paperConversation = `paper-chat-${++paperConversations}`;
+            return paperConversation;
           case "list_paper_results":
             return { results: plain(paperResults), more: 0 };
           case "place_paper_result": {
@@ -2858,6 +2864,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             return null;
           case "load_session":
             activeMockFrame = String(arg("id") ?? "");
+            if (activeMockFrame.startsWith("paper-chat-")) return { items: [], next_before_seq: null, user_offset: 0 };
             if (query.get("mockSubagentBrief") === "1" && activeMockFrame === "subagent-child") {
               return {
                 items: [
@@ -6714,6 +6721,24 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
                 emit("agent", { kind: "Done", frame_id: fid, stop_reason: "compact" });
               }, 30);
               return fid;
+            }
+            if (String(msg).includes("PAPERPLACE")) {
+              // The assistant puts a result into the paper itself.
+              emit("agent", { kind: "User", frame_id: fid, text: msg });
+              const result = paperResults.find((result) => result.name === "survival.png");
+              if (result) {
+                const itemId = addPaperItem("figure");
+                for (const path of result.paths) bindPaperFile(path, itemId);
+                paperResults = paperResults.filter((other) => other !== result);
+              }
+              emit("agent", { kind: "ToolResult", frame_id: fid, name: "paper_evidence", ok: true, content: "{}", duration_ms: 5 });
+              return await new Promise<string>((resolve) => {
+                (window as any).__finishPaperTurn = () => {
+                  emit("agent", { kind: "Text", frame_id: fid, delta: "Added the survival curve." });
+                  emit("agent", { kind: "Done", frame_id: fid, stop_reason: "end_turn" });
+                  resolve(fid);
+                };
+              });
             }
             if (String(msg).includes("PLANPROGRESS")) {
               return await new Promise<string>((resolve) => {

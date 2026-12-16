@@ -18738,11 +18738,10 @@ test("a starred figure keeps its image and generating code", async ({ page }) =>
   const star = modal.getByRole("button", { name: "Add to library" });
   await expect(star.locator("svg path")).toHaveCount(1);
   const openCenter = modal.getByRole("button", { name: "Open in center" });
-  // The star, the paper and the center sit together, in this order.
-  await expect.poll(() => openCenter.evaluate((node) => {
-    const paper = node.previousElementSibling;
-    return [paper?.previousElementSibling, paper].map((button) => button?.getAttribute("aria-label"));
-  })).toEqual(["Add to library", "Use in publication"]);
+  await expect.poll(() => openCenter.evaluate((node) =>
+    [node.previousElementSibling?.previousElementSibling, node.previousElementSibling]
+      .map((button) => button?.getAttribute("aria-label")),
+  )).toEqual(["Add to library", "Use in publication"]);
   await star.click();
   await expect(modal.getByRole("button", { name: "Remove from library" })).toHaveAttribute("aria-pressed", "true");
   await modal.getByRole("button", { name: "Close panel" }).click();

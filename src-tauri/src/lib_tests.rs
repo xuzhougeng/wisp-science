@@ -2566,6 +2566,15 @@ async fn composer_references_resolve_non_reader_context() {
     assert!(injected.contains("\"chair_synthesis\""));
     assert!(injected.contains("GPU (context_id: ssh:gpu, kind: ssh)"));
     assert!(injected.contains("r runtime on GPU (context_id: ssh:gpu)"));
+    // As the page beside the conversation sends it.
+    let page: ComposerReferenceArg =
+        serde_json::from_value(serde_json::json!({ "kind": "publication" })).unwrap();
+    let told = resolve_composer_references(&store, &[page], "target", &root_a, &skills)
+        .await
+        .unwrap()
+        .join("\n");
+    assert!(told.contains("publication page"));
+    assert!(told.contains("no paper yet"));
     assert!(resolve_composer_references(
         &store,
         &[ComposerReferenceArg::Context {

@@ -1,5 +1,5 @@
 /* Publication is a project page, with local steps rather than a modal shell. */
-.publication-active > .workspace-main,
+.publication-active:not(.paper-chat-docked) > .workspace-main,
 .publication-active > .terminal-dock,
 .publication-active > .terminal-dock-resize { display: none; }
 .publication-page { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--bg-app); color: var(--text); user-select: text; container: publication / inline-size; }
@@ -139,7 +139,7 @@
 .paper-pool { margin-top: 36px; padding-top: 24px; border-top: 1px solid var(--border); }
 .paper-pool-search { width: 240px; max-width: 100%; }
 .paper-pool-list { display: flex; flex-direction: column; margin: 16px 0 0; padding: 0; list-style: none; }
-.paper-pool-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) minmax(0, 190px) auto; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.paper-pool-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) minmax(0, 190px) auto auto; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .paper-pool-row .paper-thumb { width: 56px; height: 44px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sunken); }
 .paper-pool-row .paper-thumb-type { gap: 1px; font-size: calc(9px * var(--ui-font-scale, 1)); }
 .paper-pool-row .paper-thumb-type svg { width: 15px; height: 15px; }
@@ -153,6 +153,35 @@
 .publication-more-options { grid-column: 1 / -1; }
 .publication-more-options summary { color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); cursor: pointer; }
 .publication-more-options .publication-form-grid { margin: 14px 0 0; }
+/* The project's conversation, docked beside the paper. */
+.workspace-area.paper-chat-docked { flex-direction: row; }
+.paper-chat-docked > .workspace-main { position: relative; flex: 0 0 clamp(330px, 36%, 500px); border-left: 1px solid var(--border); }
+.paper-chat-docked > .workspace-main > :not(.center, .rightpane) { display: none; }
+.paper-chat-docked > .workspace-main > .center { min-width: 0; --chat-col-max: calc(100% - 24px); }
+/* What a message opens in the side panel covers the chat until it is closed. */
+.paper-chat-docked > .workspace-main > .rightpane { position: absolute; inset: 0; z-index: 45; width: 100% !important; }
+.paper-chat-docked .center > .topbar > :not(.hint, .review-live),
+.paper-chat-docked .center > .topbar:not(:has(> .hint, > .review-live)) { display: none; }
+.paper-chat-docked:not(.paper-chat-ready) .center > :not(.paper-chat-head) { visibility: hidden; }
+.paper-chat-head { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; min-height: 48px; box-sizing: border-box; padding: 6px 10px 6px 16px; border-bottom: 1px solid var(--border); }
+.paper-chat-head strong { font-size: calc(14px * var(--ui-font-scale, 1)); font-weight: 600; }
+.paper-chat-head > span { color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); }
+.paper-chat-actions { display: flex; gap: 2px; margin-left: auto; }
+.paper-chat-start { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: auto 0 0; padding: 24px 6px 8px; }
+.paper-chat-start h2 { margin: 0; font: 500 calc(18px * var(--ui-font-scale, 1))/1.4 var(--font-serif); }
+.paper-chat-start p { margin: 0 0 8px; color: var(--text-muted); font-size: calc(13px * var(--ui-font-scale, 1)); line-height: 1.65; }
+.paper-chat-start button { padding: 10px 13px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-elev); color: var(--text); font: inherit; font-size: calc(13px * var(--ui-font-scale, 1)); line-height: 1.5; text-align: left; cursor: pointer; }
+.paper-chat-start button:hover { border-color: var(--clay); }
+.paper-chat-start button:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; }
+.publication-head-actions { flex-shrink: 0; }
+.publication-page button[data-testid="paper-chat-toggle"] { white-space: nowrap; }
+.publication-page button[data-testid="paper-chat-toggle"][aria-pressed="true"] { border-color: var(--clay); background: var(--clay-soft); color: var(--clay-strong); }
+/* Too narrow for both side by side: the conversation goes below the paper. */
+@media (max-width: 1000px) {
+  .workspace-area.paper-chat-docked { flex-direction: column; }
+  .paper-chat-docked > .publication-page { flex: 1 1 50%; }
+  .paper-chat-docked > .workspace-main { flex: 1 1 50%; border-top: 1px solid var(--border); border-left: 0; }
+}
 /* Breakpoints follow the available project pane, including sidebar resizing. */
 @container publication (min-width: 1100px) {
   .publication-page .publication-create { grid-template-columns: minmax(260px, 360px) minmax(0, 760px); gap: 48px; }
@@ -183,6 +212,7 @@
   .publication-page .publication-form-grid { grid-template-columns: 1fr; }
   .publication-create-fields { padding: 16px; }
   .paper-board { padding: 20px 16px 28px; }
-  .paper-pool-row { grid-template-columns: 56px minmax(0, 1fr); gap: 8px 12px; }
-  .paper-pool-row select, .paper-pool-row > button { grid-column: 2; justify-self: start; }
+  .paper-pool-row { grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px 12px; }
+  .paper-pool-row select, .paper-pool-row > button.secondary { grid-column: 2 / -1; justify-self: start; }
+  .paper-pool-row > .icon-btn { grid-column: 3; grid-row: 1; }
 }
