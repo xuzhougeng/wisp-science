@@ -81,6 +81,14 @@ impl From<UiMessageResource> for wisp_dto::MessageResource {
     }
 }
 
+/// Local destinations only. Callers still have to check project ownership
+/// before looking up a file or expanding a directory.
+pub(crate) fn markdown_paths(markdown: &str) -> impl Iterator<Item = PathBuf> {
+    markdown_resources(markdown)
+        .into_iter()
+        .filter_map(|resource| reference_path(&resource.reference).ok())
+}
+
 fn markdown_resources(markdown: &str) -> Vec<MarkdownResource> {
     let markdown = rewrite_codex_image_tags(markdown);
     let markdown = rewrite_codex_file_citations(&markdown);

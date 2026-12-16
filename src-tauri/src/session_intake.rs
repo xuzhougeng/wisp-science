@@ -28,17 +28,17 @@ const SYNC_DIR: &str = "imports";
 /// Files a session wrote outside its working directory.
 const OUTSIDE_DIR: &str = "_outside";
 const MAX_RECORDED_PATHS: usize = 400;
-const MAX_LISTED: usize = 400;
-const MAX_DIR_FILES: usize = 200;
+pub(super) const MAX_LISTED: usize = 400;
+pub(super) const MAX_DIR_FILES: usize = 200;
 const SCAN_DEPTH: usize = 8;
 /// Windows caps a command line near 32 KB; stay well below it.
 const LOCATE_SCRIPT_BYTES: usize = 12 * 1024;
 /// Above this a copy is the user's deliberate choice, never preselected.
-const LARGE_FILE_BYTES: i64 = 100 * 1024 * 1024;
+pub(super) const LARGE_FILE_BYTES: i64 = 100 * 1024 * 1024;
 /// Writes shortly around the transcript's own timestamps still count as the
 /// session's: file times are coarser and the last write may trail the log.
-const START_SLACK_MS: i64 = 2_000;
-const END_SLACK_MS: i64 = 120_000;
+pub(super) const START_SLACK_MS: i64 = 2_000;
+pub(super) const END_SLACK_MS: i64 = 120_000;
 const SUMMARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const SUMMARY_FILES: usize = 150;
 const EVIDENCE_BYTES: usize = 60_000;
@@ -361,7 +361,7 @@ fn locate_local(paths: &[String]) -> Vec<(usize, FoundFile)> {
     out
 }
 
-fn scan_skips(name: &str) -> bool {
+pub(super) fn scan_skips(name: &str) -> bool {
     name.starts_with('.') || PRUNED_DIRS.contains(&name)
 }
 
@@ -875,31 +875,51 @@ fn look_remotely(
 // --------------------------------------------------------------- syncing
 
 /// Register the file at `local_path` as an artifact of the conversation.
-async fn register_copy(
+pub(super) async fn register_copy(
     store: &Store,
-    project: &ActiveProject,
+    project_id: &str,
+    root: &Path,
     frame_id: &str,
     local_path: &str,
 ) -> Result<(), String> {
-    let root = project.root.clone();
+    let root = root.to_owned();
     let relative = PathBuf::from(local_path);
     let captured = tokio::task::spawn_blocking(move || {
-        crate::snapshot_store::capture_file(
-            &root,
-            &relative,
-            crate::snapshot_store::SnapshotPolicy::UpTo(
-                crate::snapshot_store::DEFAULT_SNAPSHOT_LIMIT,
-            ),
-        )
+        use crate::snapshot_store::{capture_file, SnapshotPolicy, DEFAULT_SNAPSHOT_LIMIT};
+        // Large local models need a checksum, not a temporary partial copy.
+        let policy = if root
+            .join(&relative)
+            .metadata()
+            .is_ok_and(|m| m.len() > DEFAULT_SNAPSHOT_LIMIT)
+        {
+            SnapshotPolicy::Reference
+        } else {
+            SnapshotPolicy::UpTo(DEFAULT_SNAPSHOT_LIMIT)
+        };
+        capture_file(&root, &relative, policy)
     })
     .await
     .map_err(|error| error.to_string())??;
     let path = Path::new(local_path);
+    let artifact_id = copy_artifact_id(project_id, local_path);
+    if store
+        .result_versions_at_path(project_id, local_path)
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|row| {
+            row.version.artifact_id == artifact_id
+                && row.latest_version_id.as_ref() == Some(&row.version.id)
+                && row.version.checksum.as_ref() == Some(&captured.checksum)
+        })
+    {
+        return Ok(());
+    }
     store
         .save_artifact_version(&wisp_store::ArtifactVersionDraft {
             version_id: None,
-            artifact_id: copy_artifact_id(&project.id, local_path),
-            project_id: project.id.clone(),
+            artifact_id,
+            project_id: project_id.to_string(),
             root_frame_id: frame_id.to_string(),
             filename: path
                 .file_name()
@@ -1001,7 +1021,14 @@ async fn copy_into_project(
     let target = wisp_tools::safety::validate_file_path(&project.root, &local_path)?;
     if context.is_none() && dunce::canonicalize(path).is_ok_and(|source| source == target) {
         let _activity = state.begin_project_activity(&project.id)?;
-        return register_copy(&state.store, project, &origin.frame_id, &local_path).await;
+        return register_copy(
+            &state.store,
+            &project.id,
+            &project.root,
+            &origin.frame_id,
+            &local_path,
+        )
+        .await;
     }
     refuse_edited_copy(&state.store, &project.id, &local_path, &target).await?;
     let parent = target.parent().ok_or("invalid destination")?;
@@ -1048,7 +1075,14 @@ async fn copy_into_project(
     // The user may have edited or created the file while the transfer ran.
     refuse_edited_copy(&state.store, &project.id, &local_path, &target).await?;
     std::fs::rename(&payload, &target).map_err(|error| error.to_string())?;
-    register_copy(&state.store, project, &origin.frame_id, &local_path).await
+    register_copy(
+        &state.store,
+        &project.id,
+        &project.root,
+        &origin.frame_id,
+        &local_path,
+    )
+    .await
 }
 
 /// Keep a remote file where it is and list it as an external artifact.

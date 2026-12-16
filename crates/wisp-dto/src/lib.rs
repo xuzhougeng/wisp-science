@@ -3114,6 +3114,32 @@ pub struct ExternalImportedSession {
     pub session_id: String,
 }
 
+/// A completed local conversation with deliverables in the active project.
+/// The revision binds a selection to the transcript and files shown for review.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDelivery {
+    pub source_path: String,
+    pub revision: String,
+    pub title: String,
+    pub update: bool,
+    pub files: Vec<ProjectDeliveryFile>,
+    pub truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDeliveryFile {
+    /// Relative to the project root, always with forward slashes.
+    pub path: String,
+    pub size_bytes: u64,
+    pub large: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ProjectDeliveryImport {
+    pub session_id: String,
+    pub outputs: ExternalOutputSyncSummary,
+}
+
 /// Where an imported Codex or Claude Code conversation ran and what came out
 /// of it: the header of the result card. Read from the database and the
 /// project folder only, so it opens while the source server is offline.

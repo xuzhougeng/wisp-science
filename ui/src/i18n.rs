@@ -4944,6 +4944,18 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::En, "claude.summary_failed") => Some("Synced {n} Claude Code conversations, {f} failed"),
         (Locale::En, "import.skipped") => Some("{n} already up to date"),
         (Locale::En, "import.diverged") => Some("{n} continued in Wisp and left as they are"),
+        (Locale::En, "delivery.source") => Some("ChatGPT / Codex"),
+        (Locale::En, "delivery.choose") => Some("Local conversation"),
+        (Locale::En, "delivery.picked") => Some("{n} of {total} files"),
+        (Locale::En, "delivery.import") => Some("Import conversation and files"),
+        (Locale::En, "delivery.update") => Some("Update conversation and files"),
+        (Locale::En, "delivery.busy") => Some("Importing…"),
+        (Locale::En, "delivery.later") => Some("Remind me next time I open the project"),
+        (Locale::En, "delivery.hint") => Some("Files linked in completed replies will be registered in place. "),
+        (Locale::En, "delivery.large") => Some("Select files over 100 MiB manually. "),
+        (Locale::En, "delivery.done") => Some("Conversation synced · Files registered: {n}"),
+        (Locale::En, "delivery.failed") => Some("Could not read the import result."),
+        (Locale::En, "delivery.partial") => Some("Some files could not be registered. Retry them in Results."),
         (Locale::En, "result.title") => Some("Task results"),
         (Locale::En, "result.open") => Some("Results"),
         (Locale::En, "result.banner") => Some("Imported conversation"),
@@ -8394,6 +8406,18 @@ Do not leave generated files in the project root.",
         (Locale::Zh, "claude.summary_failed") => Some("已同步 {n} 个 Claude Code 会话，{f} 个失败"),
         (Locale::Zh, "import.skipped") => Some("{n} 个已是最新，已跳过"),
         (Locale::Zh, "import.diverged") => Some("{n} 个已在 Wisp 里继续过，保持原样"),
+        (Locale::Zh, "delivery.source") => Some("ChatGPT / Codex"),
+        (Locale::Zh, "delivery.choose") => Some("本地会话"),
+        (Locale::Zh, "delivery.picked") => Some("已选 {n} / {total} 个文件"),
+        (Locale::Zh, "delivery.import") => Some("导入会话和产物"),
+        (Locale::Zh, "delivery.update") => Some("更新会话和产物"),
+        (Locale::Zh, "delivery.busy") => Some("正在导入…"),
+        (Locale::Zh, "delivery.later") => Some("下次打开项目时再提醒"),
+        (Locale::Zh, "delivery.hint") => Some("文件来自已完成答复中的链接，勾选后在原位置登记。"),
+        (Locale::Zh, "delivery.large") => Some("超过 100 MiB 的文件需手动勾选。"),
+        (Locale::Zh, "delivery.done") => Some("已同步会话，登记了 {n} 个产物"),
+        (Locale::Zh, "delivery.failed") => Some("未能读取导入结果。"),
+        (Locale::Zh, "delivery.partial") => Some("部分文件登记失败，可在任务结果中重试。"),
         (Locale::Zh, "result.title") => Some("任务结果"),
         (Locale::Zh, "result.open") => Some("任务结果"),
         (Locale::Zh, "result.banner") => Some("导入的会话"),
@@ -8644,6 +8668,14 @@ pub fn send_failed_status(locale: Locale, msg: &str) -> String {
 
 pub fn localize_backend(locale: Locale, msg: &str) -> String {
     match msg {
+        "project_delivery_changed" => {
+            if locale == Locale::Zh { "会话或文件有变化，正在重新检查。请核对更新后的清单再导入。".into() }
+            else { "The conversation or files changed. Review the refreshed list before importing.".into() }
+        }
+        "project_delivery_diverged" => {
+            if locale == Locale::Zh { "两边的对话历史已不同，已保留 Wisp 中的内容。可以在原会话的任务结果中单独登记文件。".into() }
+            else { "The histories have diverged. Your Wisp conversation was preserved. Register files separately in Results.".into() }
+        }
         m if locale == Locale::Zh && m.starts_with("Source database verification failed.") => {
             let detail = m.split_once('\n').map_or("", |(_, detail)| detail);
             format!("源数据库校验失败。请保留原库，按备份恢复指南处理后再导出。https://github.com/xuzhougeng/wisp-science/blob/main/docs/upgrade-backups.zh-CN.md\n{detail}")
