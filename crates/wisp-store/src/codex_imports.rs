@@ -67,6 +67,28 @@ impl Store {
             .collect())
     }
 
+    /// The imported frame and last source timestamp per key. Background
+    /// discovery only needs these two fields, not message counts or summaries.
+    pub async fn codex_import_checkpoints(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, (String, Option<i64>)>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.codex_import_checkpoints(project_id)).await;
+        }
+        let rows: Vec<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT ci.codex_session_id, ci.frame_id, ci.ended_at_ms \
+             FROM codex_imports ci JOIN frames fr ON fr.id=ci.frame_id WHERE fr.project_id=?",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, frame, end)| (key, (frame, end)))
+            .collect())
+    }
+
     /// Record (or refresh) the rollout → frame mapping after an import.
     pub async fn record_codex_import(
         &self,

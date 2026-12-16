@@ -14886,6 +14886,26 @@ fn App() -> impl IntoView {
                 aria-label=move || t(locale.get(), "center.resize_split")
                 on:mousedown=on_center_split_resize_start></div>
             <div class="chat-stage" class:center-hidden=move || center_file_open.get() && !center_split.get()>
+            <ProjectDeliveries
+                locale=locale
+                project_id=Signal::derive(move || {
+                    if show_projects.get() || demo_mode.get() || assistant_mode.get() {
+                        None
+                    } else {
+                        chat_search_project_id.get()
+                    }
+                })
+                on_imported=Callback::new(move |id: String| {
+                    refresh_session_history();
+                    refresh_folders(folders);
+                    db_artifacts_epoch.update(|epoch| *epoch += 1);
+                    if active_session.get_untracked().as_ref() == Some(&id) && attachments.with_untracked(Vec::is_empty) {
+                        load_session.call(id);
+                    }
+                })
+                open_result=session_result_open
+                open_session=load_session
+            />
             {move || chat_search_hit.get().filter(|hit| active_session.get().as_ref() == Some(&hit.session_id)).map(|hit| view! {
                 <nav class="chat-search-return" aria-label=t(locale.get(), "chat_search.title")>
                     <button type="button" class="btn-ghost" on:click=move |_| project_chat_search_open.set(true)>

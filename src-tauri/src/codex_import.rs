@@ -14,11 +14,16 @@ use wisp_store::{ExecutionContext, ExecutionContextKind, ExternalSessionCacheRec
 
 use super::AppState;
 
+pub(crate) mod deliveries;
+
 const CONTEXT_SCAN_PROTOCOL: &str = "WISP_SESSION_SCAN_V2\0";
 const CONTEXT_METADATA_PROTOCOL: &str = "WISP_SESSION_META_V1\0";
 const CONTEXT_FILE_PROTOCOL: &str = "WISP_CODEX_FILE_V1\0";
 const CONTEXT_PREVIEW_PROTOCOL: &str = "WISP_SESSION_PREVIEW_V1\0";
 const CONTEXT_ROLLOUT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+// A local Desktop rollout can be mostly inline images. Limit raw input as
+// well as each record and the text actually retained by the importer.
+const LOCAL_CODEX_MAX_BYTES: u64 = 256 * 1024 * 1024;
 const CONTEXT_PREVIEW_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const PREVIEW_MESSAGE_LIMIT: usize = 4;
 const PREVIEW_MESSAGE_CHARS: usize = 600;
@@ -781,6 +786,78 @@ fn read_bounded_jsonl(path: &Path) -> Result<String, String> {
         ));
     }
     String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", path.display()))
+}
+
+fn read_local_transcript(provider: ImportProvider, path: &Path) -> Result<String, String> {
+    if provider != ImportProvider::Codex
+        || path.metadata().map_err(|e| e.to_string())?.len() <= CONTEXT_ROLLOUT_MAX_BYTES
+    {
+        return read_bounded_jsonl(path);
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    compact_codex_rollout(BufReader::new(file))
+}
+
+/// Retain the same messages, calls and textual outputs as codex_item, plus
+/// the turn boundaries used by project discovery. Never truncate a turn.
+fn compact_codex_rollout(mut reader: impl BufRead) -> Result<String, String> {
+    let mut total = 0;
+    let mut line = String::new();
+    let mut compact = Vec::new();
+    loop {
+        line.clear();
+        let n = reader
+            .by_ref()
+            .take(CONTEXT_ROLLOUT_MAX_BYTES + 1)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())? as u64;
+        if n == 0 {
+            break;
+        }
+        total += n;
+        if total > LOCAL_CODEX_MAX_BYTES || n > CONTEXT_ROLLOUT_MAX_BYTES {
+            return Err("Local Codex transcript exceeds the input or record size limit".into());
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        match value["type"].as_str() {
+            Some("session_meta") => {}
+            Some("event_msg")
+                if matches!(
+                    value["payload"]["type"].as_str(),
+                    Some("task_started" | "task_complete" | "turn_aborted")
+                ) => {}
+            Some("response_item") => {
+                let item = if value["payload"].is_object() {
+                    &mut value["payload"]
+                } else {
+                    &mut value
+                };
+                match item["type"].as_str() {
+                    Some("function_call" | "custom_tool_call" | "local_shell_call") => {}
+                    Some("function_call_output" | "custom_tool_call_output") => {
+                        item["output"] = content_text(&item["output"]).into();
+                    }
+                    Some("message" | "response_item")
+                        if matches!(item["role"].as_str(), Some("user" | "assistant")) =>
+                    {
+                        item["content"] = content_text(&item["content"]).into();
+                    }
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        }
+        serde_json::to_writer(&mut compact, &value).map_err(|e| e.to_string())?;
+        compact.push(b'\n');
+        if compact.len() as u64 > CONTEXT_ROLLOUT_MAX_BYTES {
+            return Err("Local Codex transcript exceeds 32 MiB after removing media".into());
+        }
+    }
+    String::from_utf8(compact).map_err(|e| e.to_string())
 }
 
 fn read_metadata_preview(provider: ImportProvider, path: &Path) -> Result<String, String> {
@@ -1607,13 +1684,7 @@ async fn list_candidates(
     let mut out = vec![];
     for candidate in candidates {
         let import_key = provider.import_key(&candidate.metadata.session_id);
-        // Same precedence as `existing_import`: project-scoped key, then legacy.
-        let imported = imports
-            .get(&crate::session_import::project_import_key(
-                project,
-                &import_key,
-            ))
-            .or_else(|| imports.get(&import_key));
+        let imported = project_import(&imports, project, &import_key);
         let state = match imported {
             Some((_, stored)) => {
                 if candidate.changed_since_import
@@ -1652,32 +1723,31 @@ async fn list_sessions_in(
         .unwrap()
 }
 
+/// Scope lookups to this project, including the legacy key. A global miss
+/// would otherwise try every registered project database, even offline ones.
+fn project_import<'a, T>(
+    imports: &'a HashMap<String, T>,
+    project: &str,
+    provider_key: &str,
+) -> Option<&'a T> {
+    imports
+        .get(&crate::session_import::project_import_key(
+            project,
+            provider_key,
+        ))
+        .or_else(|| imports.get(provider_key))
+}
+
 async fn existing_import(
     store: &Store,
     project: &str,
     provider_key: &str,
 ) -> Result<Option<String>, String> {
-    for key in [
-        crate::session_import::project_import_key(project, provider_key),
-        provider_key.to_owned(),
-    ] {
-        if let Some(frame) = store
-            .find_codex_import(&key)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            if store
-                .frame_project_id(&frame)
-                .await
-                .map_err(|e| e.to_string())?
-                .as_deref()
-                == Some(project)
-            {
-                return Ok(Some(frame));
-            }
-        }
-    }
-    Ok(None)
+    let imports = store
+        .codex_import_checkpoints(project)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(project_import(&imports, project, provider_key).map(|(frame, _)| frame.clone()))
 }
 
 fn to_wisp_messages(provider: ImportProvider, parsed: &ParsedSession) -> Vec<Message> {
@@ -1842,34 +1912,51 @@ async fn import_session_jsonl(
     let import_key = provider.import_key(&parsed.session_id);
 
     if let Some(frame_id) = existing_import(store, project_id, &import_key).await? {
-        let stored = store
-            .message_count(&frame_id)
+        let held = store
+            .load_messages_since(&frame_id, None)
             .await
             .map_err(|e| e.to_string())?;
-        // ponytail: only fast-forward. If the frame was continued inside Wisp
-        // it holds turns the rollout does not; merging diverged histories is
-        // out of scope, so leave it untouched. The count alone cannot tell:
-        // tool records make the rollout longer than a text-only import that
-        // has gained turns since.
         let messages = to_wisp_messages(provider, &parsed);
-        let held = conversation_turns(
-            &store
-                .load_messages(&frame_id)
-                .await
-                .map_err(|e| e.to_string())?,
-        );
-        let diverged = !conversation_turns(&messages).starts_with(&held);
-        if (parsed.messages.len() as i64) <= stored || diverged {
-            record_origin(store, &frame_id, source_path, &parsed).await?;
-            return Ok(result(
-                frame_id,
-                if diverged { "diverged" } else { "skipped" },
-            ));
+        let stored = held.messages.len();
+        // Legacy rows can carry the import time and a different model label.
+        // Compare the actual transcript, including the tools and their results.
+        let extends = stored <= messages.len()
+            && held.messages.iter().zip(&messages).all(|(old, new)| {
+                old.role == new.role
+                    && old.content == new.content
+                    && old.tool_calls == new.tool_calls
+                    && old.tool_call_id == new.tool_call_id
+                    && old.tool_name == new.tool_name
+                    && old.reasoning == new.reasoning
+            });
+        // Pre-#1822 imports lack tool records. Only those need a rebuild.
+        // An ordinary continuation preserves the old message rows, while
+        // edits and conversations continued in Wisp keep their own history.
+        let backfill = !extends
+            && held
+                .messages
+                .iter()
+                .all(|m| m.role != Role::Tool && m.tool_calls.is_empty())
+            && messages.iter().any(|m| !m.tool_calls.is_empty())
+            && conversation_turns(&messages).starts_with(&conversation_turns(&held.messages));
+        if !extends && !backfill {
+            return Ok(result(frame_id, "diverged"));
         }
-        store
-            .replace_messages(&frame_id, &messages)
-            .await
-            .map_err(|e| e.to_string())?;
+        if messages.len() <= stored {
+            record_origin(store, &frame_id, source_path, &parsed).await?;
+            return Ok(result(frame_id, "skipped"));
+        }
+        if let Some(cursor) = held.cursor.filter(|_| extends) {
+            store
+                .append_imported_messages(&frame_id, &cursor, &messages[stored..])
+                .await
+                .map_err(|e| e.to_string())?;
+        } else {
+            store
+                .replace_messages(&frame_id, &messages)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         store
             .set_frame_timestamps(&frame_id, created_at, updated_at)
             .await
@@ -1896,12 +1983,10 @@ async fn import_session_jsonl(
         .move_session_to_folder(&frame_id, project_id, Some(&folder_id))
         .await
         .map_err(|e| e.to_string())?;
-    for (i, msg) in to_wisp_messages(provider, &parsed).iter().enumerate() {
-        store
-            .append_message(&frame_id, (i + 1) as i64, msg)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+    store
+        .replace_messages(&frame_id, &to_wisp_messages(provider, &parsed))
+        .await
+        .map_err(|e| e.to_string())?;
     store
         .set_frame_timestamps(&frame_id, created_at, updated_at)
         .await
@@ -1926,7 +2011,7 @@ async fn import_session_file(
     model_id: &str,
     path: &Path,
 ) -> Result<&'static str, String> {
-    let jsonl = read_bounded_jsonl(path)?;
+    let jsonl = read_local_transcript(provider, path)?;
     import_session_jsonl(
         provider,
         store,
@@ -2076,7 +2161,7 @@ fn checked_local_session_path_in(
 }
 
 fn read_local_session(provider: ImportProvider, path: &str) -> Result<String, String> {
-    read_bounded_jsonl(&checked_local_session_path(provider, path)?)
+    read_local_transcript(provider, &checked_local_session_path(provider, path)?)
 }
 
 fn read_local_preview(provider: ImportProvider, path: &str) -> Result<String, String> {
@@ -2172,7 +2257,12 @@ async fn import_sessions(
                 .await
                 .map_err(|e| format!("{} import task failed: {e}", provider.label()))?
             }
-            None => read_local_session(provider, &path),
+            None => {
+                let local_path = path.clone();
+                tokio::task::spawn_blocking(move || read_local_session(provider, &local_path))
+                    .await
+                    .map_err(|e| format!("{} import task failed: {e}", provider.label()))?
+            }
         };
         let source_path = if context_id == "local" {
             path.clone()

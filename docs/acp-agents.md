@@ -240,6 +240,45 @@ can be imported into the current project without copy/paste (#464).
   and when it ran. Conversations imported earlier get this the next time their
   source is listed.
 
+### Discovering local ChatGPT and Codex results
+
+When ChatGPT or Codex Desktop works in the **same project root** and writes
+a local Codex rollout, Wisp can offer the conversation and its deliverables
+together. Web-only chats and files in a cloud sandbox are outside this scan.
+Wisp checks the latest 500 local rollouts when you open the project, when
+you return to its window, and once a minute while the window is visible.
+It reads past the header only if the working directory matches. Discovery
+makes no model calls and does not import messages or register files.
+
+The list above the chat collects local links and images from completed final
+replies. It includes direct children of linked folders and filters by file
+modification time during the analysis. Hidden entries, symlinks, dependency
+folders and paths outside the project are excluded. Check the list, then click
+**Import conversation and files**. Select files over 100 MiB manually. If a
+new turn changes the list during review, files you unchecked stay unchecked
+and large files require another check. Dismissing a conversation hides it
+until you reopen the project.
+
+Wisp registers selected files in place, taking its usual snapshots up to
+32 MiB and keeping checksummed references for larger files. Other outputs
+remain available through **Results**.
+
+Wisp waits for a turn-completion record. When the same thread delivers more
+files, **Update conversation and files** appends the intervening turns to the
+existing conversation. A follow-up without deliverables does not trigger
+another offer. If a reply just says “updated”, Wisp also checks previously
+linked files and direct children of linked folders for writes during a later
+completed turn. Writes by other programs during that time may appear too.
+A change between turns alone does not trigger an offer. A changed file at
+the same path gets a new version. If the transcript or files change before
+you confirm, Wisp asks you to check the refreshed list.
+If the histories diverged, the Wisp conversation stays intact and **Results**
+can still register files separately.
+
+Local Codex logs over 32 MiB are read one record at a time, omitting embedded
+media. The limits are 256 MiB of raw input, 32 MiB per record and 32 MiB of
+retained JSONL. The remote import limit is unchanged.
+
 ### Results of an imported conversation
 
 An imported conversation has a **Results** button, both in the import dialog

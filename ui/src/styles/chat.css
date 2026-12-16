@@ -624,6 +624,33 @@
    instantly while the follow snap-back would animate, so the view visibly
    bounces up and down on every thinking delta. Snaps must be instant. */
 .chat-stage { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.project-delivery {
+  flex: 0 0 auto; padding: 8px 16px; border-bottom: 1px solid var(--border);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  background: color-mix(in srgb, var(--clay-soft) 36%, var(--bg-elev));
+}
+.delivery-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.delivery-head strong, .delivery-head select {
+  flex: 1 1 9em; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--text); font-size: inherit;
+}
+.delivery-head select { background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 3px; }
+.delivery-head svg { width: 16px; height: 16px; }
+.delivery-toggle, .delivery-import {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 0;
+  background: transparent; border: 0; color: var(--clay-strong); font: inherit; cursor: pointer;
+}
+.delivery-toggle span:last-child, .delivery-hint, .delivery-files small { color: var(--text-muted); }
+.delivery-import { padding: 6px 10px; background: var(--clay); border-radius: var(--radius-xs); color: var(--on-clay); font-weight: 600; }
+.delivery-import:disabled { opacity: .55; cursor: default; }
+.delivery-files { max-height: min(7.5em, 16vh); overflow: auto; overscroll-behavior: contain; margin: 5px 0; }
+.delivery-files label { display: flex; gap: 8px; align-items: center; padding: 4px 6px; cursor: pointer; }
+.delivery-files label:hover { background: var(--surface-hover); }
+.delivery-files input { margin: 0; accent-color: var(--clay); }
+.delivery-files span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.delivery-files small { font-size: inherit; font-variant-numeric: tabular-nums; }
+.delivery-files small.large { color: var(--warn); }
+.delivery-errors { max-height: 12vh; overflow: auto; color: var(--err); overflow-wrap: anywhere; }
 .chat-find { position: absolute; top: 8px; right: 20px; z-index: 5; display: flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: calc(100% - 32px); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow-sm); }
 .chat-find input { min-width: 0; width: 210px; padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-app); color: var(--text); font: inherit; font-size: calc(13px * var(--ui-font-scale, 1)); }
 .chat-find-count { flex-shrink: 0; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); font-variant-numeric: tabular-nums; white-space: nowrap; }

@@ -1270,6 +1270,38 @@ impl Store {
         insert_message_row(&self.pool, frame_id, seq, msg).await
     }
 
+    /// Append an external conversation's new turns atomically. Keep the
+    /// original message ids and seq-bound links, and reject a stale reader.
+    pub async fn append_imported_messages(
+        &self,
+        frame_id: &str,
+        cursor: &MessageLogCursor,
+        messages: &[Message],
+    ) -> Result<()> {
+        if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
+            return Box::pin(store.append_imported_messages(frame_id, cursor, messages)).await;
+        }
+        let mut tx = self.begin_write().await?;
+        let current: Option<(i64, i64, String, i64)> = sqlx::query_as(
+            "SELECT m.epoch,m.seq,m.id, \
+             (SELECT COUNT(*) FROM messages WHERE frame_id=m.frame_id AND epoch=m.epoch) \
+             FROM messages m JOIN frames f ON f.id=m.frame_id AND f.head_epoch=m.epoch \
+             WHERE m.frame_id=? ORDER BY m.seq DESC LIMIT 1",
+        )
+        .bind(frame_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        anyhow::ensure!(
+            current == Some((cursor.epoch, cursor.seq, cursor.id.clone(), cursor.rows)),
+            "Conversation changed while importing"
+        );
+        for (index, message) in messages.iter().enumerate() {
+            insert_message_row(&mut *tx, frame_id, cursor.seq + index as i64 + 1, message).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Rebuild a frame's model context from scratch as epoch 0 (session
     /// import, seed data, exploration clones, interrupted-turn rollback).
     /// Only the `messages` rows are rewritten — the session_ui_events visual

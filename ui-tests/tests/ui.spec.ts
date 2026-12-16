@@ -19678,6 +19678,101 @@ test("Ctrl+P imports Codex conversations from local, WSL, or SSH without rescann
   await expect(modal.getByRole("button", { name: "Import all" })).toBeDisabled();
 });
 
+function localDelivery(revision = "first") {
+  return {
+    title: "Spatial mapping",
+    source_path: "/mock/.codex/sessions/rollout-local.jsonl",
+    revision,
+    update: revision !== "first",
+    truncated: false,
+    files: revision === "first" ? [
+      { path: "results/report.md", size_bytes: 2048, large: false },
+      { path: "results/weights.csv", size_bytes: 4096, large: false },
+      { path: "results/model.rds", size_bytes: 120 * 1024 ** 2, large: true },
+    ] : [{ path: "figures/new.png", size_bytes: 100, large: false }],
+  };
+}
+
+test("local project deliveries wait for confirmation and update the same conversation on focus", async ({ page }) => {
+  await page.addInitScript(row => { (window as any).__projectDeliveries = [row]; }, localDelivery());
+  await enterApp(page);
+  const panel = page.getByTestId("project-delivery");
+  await expect(panel).toContainText("Spatial mapping");
+  await expect(panel).toContainText("2 of 3 files");
+  await expect(panel.getByRole("checkbox", { name: /model.rds/ })).not.toBeChecked();
+  expect(await invokeArgsList(page, "import_project_delivery")).toHaveLength(0);
+  await panel.getByRole("checkbox", { name: /weights.csv/ }).uncheck();
+  const scans = (await invokeArgsList(page, "discover_project_deliveries")).length;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(async () => (await invokeArgsList(page, "discover_project_deliveries")).length).toBeGreaterThan(scans);
+  await expect(panel).toContainText("1 of 3 files");
+  await panel.getByRole("button", { name: "Import conversation and files" }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByTestId("delivery-receipt")).toContainText("Files registered: 1");
+  expect(await lastInvokeArgs(page, "import_project_delivery")).toEqual({
+    projectId: "default", sourcePath: localDelivery().source_path, revision: "first", paths: ["results/report.md"],
+  });
+  await expect(page.locator('.side-folder[data-folder-name="codex"]')).toContainText("1");
+  await page.evaluate(row => {
+    (window as any).__projectDeliveries = [row];
+    window.dispatchEvent(new Event("focus"));
+  }, localDelivery("second"));
+  await expect(panel).toContainText("figures/new.png");
+  await expect(panel).not.toContainText("results/report.md");
+  await panel.getByRole("button", { name: "Update conversation and files" }).click();
+  await expect(panel).toHaveCount(0);
+  expect(await lastInvokeArgs(page, "import_project_delivery")).toMatchObject({
+    revision: "second", paths: ["figures/new.png"],
+  });
+  await expect(page.locator('.side-folder[data-folder-name="codex"]')).toContainText("1");
+});
+
+test("local project deliveries refresh a stale review without silently importing the new turn", async ({ page }) => {
+  await page.addInitScript(row => { (window as any).__projectDeliveries = [row]; }, localDelivery());
+  await enterApp(page);
+  const panel = page.getByTestId("project-delivery");
+  await expect(panel).toContainText("results/report.md");
+  await page.evaluate(row => { (window as any).__projectDeliveries = [row]; }, localDelivery("second"));
+  await panel.getByRole("button", { name: "Import conversation and files" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "conversation or files changed" })).toBeVisible();
+  await expect(panel).toContainText("figures/new.png");
+  await expect(page.getByTestId("delivery-receipt")).toHaveCount(0);
+  expect(await invokeArgsList(page, "import_project_delivery")).toHaveLength(1);
+  await panel.getByRole("button", { name: /Remind me/ }).click();
+  await expect(panel).toHaveCount(0);
+});
+
+test("local project deliveries keep exclusions while the next turn runs", async ({ page }) => {
+  await page.addInitScript(row => { (window as any).__projectDeliveries = [row]; }, localDelivery());
+  await enterApp(page);
+  const panel = page.getByTestId("project-delivery");
+  const weights = panel.getByRole("checkbox", { name: /weights.csv/ });
+  const model = panel.getByRole("checkbox", { name: /model.rds/ });
+  await weights.uncheck();
+  await model.check();
+  const refresh = (rows: ReturnType<typeof localDelivery>[]) => page.evaluate(value => {
+    (window as any).__projectDeliveries = value;
+    window.dispatchEvent(new Event("focus"));
+  }, rows);
+  await refresh([]);
+  await expect(panel).toHaveCount(0);
+  const next = localDelivery();
+  next.revision = "followup";
+  next.files.push(...localDelivery("second").files);
+  await refresh([next]);
+  await expect(panel).toContainText("figures/new.png");
+  await expect(weights).not.toBeChecked();
+  await expect(model).not.toBeChecked();
+  await expect(panel).toContainText("2 of 4 files");
+  expect(await invokeArgsList(page, "import_project_delivery")).toHaveLength(0);
+  await panel.getByRole("button", { name: /Remind me/ }).click();
+  await expect(panel).toHaveCount(0);
+  const scans = (await invokeArgsList(page, "discover_project_deliveries")).length;
+  await refresh([{ ...next, revision: "another-reply" }]);
+  await expect.poll(async () => (await invokeArgsList(page, "discover_project_deliveries")).length).toBeGreaterThan(scans);
+  await expect(panel).toHaveCount(0);
+});
+
 test("an imported conversation's results are summarized and copied on demand", async ({ page }) => {
   await enterApp(page);
   await page.keyboard.press("Control+p");

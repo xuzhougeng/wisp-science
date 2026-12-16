@@ -8441,6 +8441,8 @@ pub fn run() {
             codex_import::preview_claude_session,
             codex_import::import_codex_sessions,
             codex_import::import_claude_sessions,
+            codex_import::deliveries::discover_project_deliveries,
+            codex_import::deliveries::import_project_delivery,
             session_intake::external_session_result,
             session_intake::list_external_session_outputs,
             session_intake::sync_external_session_outputs,

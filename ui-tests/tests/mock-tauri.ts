@@ -3405,6 +3405,22 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             activeMockFrame = sourceFrameId;
             return null;
           }
+          case "discover_project_deliveries":
+            return structuredClone((window as any).__projectDeliveries ?? []);
+          case "import_project_delivery": {
+            const rows = (window as any).__projectDeliveries ?? [];
+            const selected = rows.find((row: any) => row.source_path === arg("sourcePath"));
+            if (!selected || selected.revision !== arg("revision")) throw "project_delivery_changed";
+            (window as any).__projectDeliveries = rows.filter((row: any) => row !== selected);
+            if (!mockFolders.some((folder) => folder.name === "codex")) {
+              mockFolders.push({ id: "codex-folder", name: "codex" });
+            }
+            const id = "imported-codex-local";
+            if (!mockSessions.some((session) => session.id === id)) {
+              mockSessions.push({ id, title: selected.title, ts: 2200, running: false, pinned: false, folder_id: "codex-folder" });
+            }
+            return { session_id: id, outputs: { synced: plain(arg("paths")), failed: [] } };
+          }
           case "list_codex_sessions":
             return mockCodexSessions.map((item) => ({ ...item }));
           case "list_claude_sessions":
