@@ -7870,7 +7870,7 @@ test("Run surface binds an exact publication evidence source", async ({ page }) 
   await expect(dialog).toContainText("Kinase screen QC");
   await expect(runsModal).toHaveCount(0);
   await dialog.locator("textarea").fill("Methods parameters and QC evidence");
-  await dialog.getByRole("button", { name: "Bind exact evidence" }).click();
+  await dialog.getByRole("button", { name: "Add to paper" }).click();
 
   await expect.poll(() => lastInvokeArgs(page, "bind_publication_evidence")).toMatchObject({
     input: {
@@ -8099,9 +8099,12 @@ test("publication is an independent project page and an artifact tile binds its 
   await expect(binding).toContainText("plddt_profile.png");
   await expect(page.locator(".publication-page-tabs button.active")).toHaveText("Evidence");
   await binding.locator("textarea").fill("Use the reviewed version for Figure 2B");
-  await binding.getByRole("button", { name: "Bind exact evidence" }).click();
-  await expect.poll(() => lastInvokeArgs(page, "bind_publication_evidence")).toMatchObject({input:{sourceKind:"artifact",sourceId:"art-profile",purpose:"Use the reviewed version for Figure 2B",visibility:"private"}});
+  await binding.getByRole("button", { name: "Add to paper" }).click();
+  await expect.poll(() => lastInvokeArgs(page, "bind_publication_evidence")).toMatchObject({input:{sourceKind:"artifact",sourceId:"art-profile",newItem:true,purpose:"Use the reviewed version for Figure 2B",visibility:"private"}});
   await expect(binding).toHaveCount(0);
+  // It became a figure of its own, so the page shows the paper's figures.
+  await expect(page.getByTestId("paper-card").filter({ hasText: "plddt_profile.png" })).toBeVisible();
+  await page.getByRole("button", { name: "Evidence", exact: true }).click();
   await expect(page.getByTestId("publication-evidence-card")).toContainText("Use the reviewed version");
 });
 
@@ -8152,6 +8155,7 @@ test("Frozen Publication is read-only and exposes exact source plus late-capture
   await openSidebarEntry(page, "Publication");
 
   const workspace = page.getByTestId("publication-workspace");
+  await workspace.getByRole("button", { name: "Evidence", exact: true }).click();
   await expect(workspace).toBeVisible();
   await workspace.locator(".publication-technical summary").click();
   await expect(workspace.getByTestId("publication-exact-source"))
@@ -8172,6 +8176,7 @@ test("Frozen Publication verifies a Run and surfaces environment plus comparator
   await openSidebarEntry(page, "Publication");
 
   const workspace = page.getByTestId("publication-workspace");
+  await workspace.getByRole("button", { name: "Evidence", exact: true }).click();
   await workspace.getByTestId("verify-publication-run").click();
   await expect.poll(() => lastInvokeArgs(page, "verify_publication_revision")).toMatchObject({
     input: {

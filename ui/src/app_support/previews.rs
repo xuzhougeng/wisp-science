@@ -2114,6 +2114,7 @@ pub(crate) fn ArtifactModal(
     on_open_center: Callback<ModalArtifact>,
     on_open_path: Callback<(String, String)>, // open an input file (path, kind)
     on_rerun: Callback<String>,               // drop a rerun request into the composer (#455)
+    on_use_in_publication: Callback<PublicationEvidenceSource>,
     library_items: ReadSignal<Vec<LibraryItemSummary>>,
     on_library_changed: Callback<()>,
 ) -> impl IntoView {
@@ -2161,6 +2162,10 @@ pub(crate) fn ArtifactModal(
     let is_docx = kind == "docx";
     let is_office = matches!(kind.as_str(), "xlsx" | "pptx");
     let can_star = kind == "image";
+    // A figure or a table can go into the paper from here.
+    let evidence = matches!(kind.as_str(), "image" | "pdf" | "csv" | "xlsx" | "table")
+        .then(|| previewed_evidence(&path, &name))
+        .flatten();
     view! {
         <div class="overlay" on:click=move |_| on_close.call(())>
             <div class="modal artifact-modal" class:html-preview=is_html on:click=|ev| ev.stop_propagation()>
@@ -2221,6 +2226,12 @@ pub(crate) fn ArtifactModal(
                             }>
                             {move || compose_icon(if starred.get() { "star-filled" } else { "star" })}
                         </button>
+                    })}
+                    {evidence.map(|evidence| view! {
+                        <button type="button" class="icon-btn" data-testid="preview-use-publication"
+                            aria-label=move || t(locale.get(), "publication.use")
+                            title=move || t(locale.get(), "publication.use")
+                            on:click=move |_| on_use_in_publication.call(evidence.clone())>{compose_icon("book")}</button>
                     })}
                     <button type="button" class="icon-btn"
                         aria-label=move || t(locale.get(), "center.open_file")

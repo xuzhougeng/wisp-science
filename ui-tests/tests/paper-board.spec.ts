@@ -1,0 +1,181 @@
+import { test, expect, type Page } from "@playwright/test";
+import { tauriMock } from "./mock-tauri";
+
+test.beforeEach(async ({ page }) => { await page.addInitScript(tauriMock); });
+
+async function open(page: Page, query = "mockPublication=draft") {
+  await page.goto(`/?${query}&mockLocale=en`);
+  await page.locator(".proj-card-main").first().click();
+  await page.locator(".sidebar").getByRole("button", { name: "Publication", exact: true }).click();
+  await expect(page.getByTestId("paper-board")).toBeVisible();
+}
+
+const card = (page: Page, title: string) =>
+  page.getByTestId("paper-card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+const row = (page: Page, name: string) => page.locator(`[data-testid="paper-pool-row"][data-name="${name}"]`);
+
+/** The arguments of every call to `command`, with what was left out as null. */
+async function calls(page: Page, command: string) {
+  return page.evaluate((command) => {
+    const plain = (value: any): any => {
+      if (value instanceof Map) return Object.fromEntries([...value].map(([k, v]) => [k, plain(v)]));
+      if (Array.isArray(value)) return value.map(plain);
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)]));
+      return value ?? null;
+    };
+    return ((window as any).__skillInvokeLog ?? [])
+      .filter((call: any) => call.cmd === command)
+      .map((call: any) => plain(call.args));
+  }, command);
+}
+
+test("the page opens on the paper's figures with the project's results below", async ({ page }) => {
+  await open(page);
+  await expect(page.locator(".publication-page-tabs button.active")).toHaveText("Figures & tables");
+  // The outline's claim and section are not figures.
+  await expect(page.getByTestId("paper-card")).toHaveCount(1);
+  await expect(card(page, "Figure 2B")).toHaveAttribute("data-standing", "empty");
+  await expect(page.getByTestId("paper-board-summary")).toHaveText("1 figures and tables, 1 need attention");
+  await expect(page.getByTestId("paper-pool-row")).toHaveCount(3);
+  await expect(row(page, "survival.png")).toContainText("Survival by treatment group");
+  await expect(row(page, "survival.png")).toContainText("also PDF");
+  await expect(page.getByTestId("export-paper")).toBeDisabled();
+});
+
+test("one click puts a result into the paper and takes it off the list", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  await expect.poll(() => calls(page, "place_paper_result")).toEqual([{ input: {
+    revisionId: "publication-revision-1",
+    paths: ["figures/survival.png", "figures/survival.pdf"],
+    artifactId: null, itemId: null, kind: null, title: null,
+  } }]);
+  const placed = card(page, "Figure 2");
+  await expect(placed).toHaveAttribute("data-standing", "exact");
+  await expect(placed).toContainText("survival.png");
+  await expect(placed).toContainText("+1 more");
+  await expect(placed).toContainText("Survival by treatment group");
+  await expect(row(page, "survival.png")).toHaveCount(0);
+
+  // A result can also go into a figure the paper already has.
+  await row(page, "umap.png").locator("select").selectOption({ label: "Add to Figure 2B" });
+  await page.getByRole("button", { name: "Add umap.png to the paper" }).click();
+  await expect(card(page, "Figure 2B")).toHaveAttribute("data-standing", "exact");
+  await expect(page.getByTestId("paper-board-summary")).toHaveText("2 figures and tables, none need attention");
+
+  await placed.getByRole("button", { name: /Show where it came from/ }).click();
+  await expect(page.locator(".publication-page-tabs button.active")).toHaveText("Evidence");
+  await expect(page.getByTestId("publication-evidence-card")).toHaveCount(2);
+  await expect(page.getByTestId("publication-evidence-card").first()).toContainText("Survival by treatment group");
+});
+
+test("a figure made again since says so until it is updated", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add umap.png to the paper" }).click();
+  await expect(card(page, "Figure 2")).toHaveAttribute("data-standing", "exact");
+  await page.evaluate(() => (window as any).__changePaperFile("figures/umap.png"));
+  await page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" }).click();
+  await expect(card(page, "Figure 2")).toHaveAttribute("data-standing", "changed");
+  await page.getByTestId("paper-refresh").click();
+  await expect.poll(() => calls(page, "change_paper_evidence"))
+    .toEqual([{ bindingId: "paper-binding-figures/umap.png", change: "refresh" }]);
+  await expect(card(page, "Figure 2")).toHaveAttribute("data-standing", "exact");
+});
+
+test("Escape right after opening closes renaming or removal alone", async ({ page }) => {
+  await open(page);
+  const figure = card(page, "Figure 2B");
+  await figure.getByRole("button", { name: "Rename" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".paper-card-rename")).toHaveCount(0);
+  await expect(figure).toBeVisible();
+
+  await figure.getByRole("button", { name: "Remove from the paper" }).click();
+  await expect(page.getByTestId("paper-remove-confirm")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("paper-remove-confirm")).toHaveCount(0);
+  await expect(page.getByTestId("publication-workspace")).toBeVisible();
+  expect(await calls(page, "change_paper_item")).toEqual([]);
+
+  await figure.getByRole("button", { name: "Rename" }).click();
+  await page.locator(".paper-card-rename input").fill("Figure 1. Survival");
+  await page.keyboard.press("Enter");
+  await expect(card(page, "Figure 1. Survival")).toBeVisible();
+  await card(page, "Figure 1. Survival").getByRole("button", { name: "Remove from the paper" }).click();
+  await page.getByTestId("paper-remove-confirm").click();
+  await expect(page.getByTestId("paper-card")).toHaveCount(0);
+  expect((await calls(page, "change_paper_item")).map((call: any) => call.input.change)).toEqual(["rename", "remove"]);
+});
+
+test("figures move within their kind and stop at the ends", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  await page.getByRole("button", { name: "Add umap.png to the paper" }).click();
+  const third = card(page, "Figure 3");
+  await expect(third.getByRole("button", { name: "Move later" })).toBeDisabled();
+  await third.getByRole("button", { name: "Move earlier" }).click();
+  await expect(third.getByRole("button", { name: "Move later" })).toBeEnabled();
+  await expect.poll(() => calls(page, "change_paper_item")).toHaveLength(1);
+  // The only table has nowhere to go.
+  await page.getByRole("button", { name: "Add deg_table.csv to the paper" }).click();
+  const table = card(page, "Table 1");
+  await expect(table.getByRole("button", { name: "Move earlier" })).toBeDisabled();
+  await expect(table.getByRole("button", { name: "Move later" })).toBeDisabled();
+});
+
+test("a draft exports for submission and lists what to check", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  await page.evaluate(() => { (window as any).__cancelPaperExport = true; });
+  await page.getByTestId("export-paper").click();
+  await expect.poll(() => calls(page, "export_paper")).toEqual([{ revisionId: "publication-revision-1", chinese: false }]);
+  // Picking no folder is not an error.
+  await expect(page.getByTestId("export-paper")).toBeEnabled();
+  await expect(page.locator(".publication-error")).toHaveCount(0);
+  await expect(page.getByTestId("paper-export-result")).toHaveCount(0);
+
+  await page.evaluate(() => { (window as any).__cancelPaperExport = false; });
+  await page.getByTestId("export-paper").click();
+  const result = page.getByTestId("paper-export-result");
+  await expect(result).toContainText("Exported 1 figures and tables (7 files)");
+  await expect(result).toContainText("/mock/Desktop/T-cell treatment response - Submission");
+  await expect(result).toContainText("Figure 2B has no file yet.");
+  await result.getByRole("button", { name: "Hide the export result" }).click();
+  await expect(result).toHaveCount(0);
+});
+
+test("a finalized version shows its figures without ways to change them", async ({ page }) => {
+  await open(page, "mockPublication=frozen");
+  await expect(card(page, "Figure 2B")).toContainText("plddt_profile.png");
+  await expect(page.locator(".paper-card-tools")).toHaveCount(0);
+  await expect(page.getByTestId("paper-pool")).toHaveCount(0);
+  await expect(page.getByTestId("export-paper")).toBeEnabled();
+  expect(await calls(page, "list_paper_results")).toEqual([]);
+});
+
+test("an enlarged image goes into the paper as a figure of its own", async ({ page }) => {
+  await page.goto("/?mockPublication=draft&mockLocale=en");
+  await page.locator(".proj-card-main").first().click();
+  await page.locator(".composer-inner textarea").first().fill("ARTIFACTATTRIBUTION");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.locator('.message-artifact-image[data-artifact-name="new.png"]').click();
+  await page.locator(".artifact-modal").getByRole("button", { name: "Use in publication" }).click();
+  await expect(page.locator(".artifact-modal")).toHaveCount(0);
+  const binding = page.getByTestId("publication-binding-dialog");
+  await expect(binding).toContainText("new.png");
+  await binding.getByRole("button", { name: "Add to paper" }).click();
+  await expect.poll(() => calls(page, "bind_publication_evidence")).toMatchObject([
+    { input: { sourceKind: "file", sourceId: "/mock/root/results/new.png", newItem: true, itemId: null } },
+  ]);
+  await expect(page.getByTestId("paper-card")).toHaveCount(2);
+});
+
+test("the board fits narrow and wide panes", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  for (const width of [2560, 1280, 900, 600]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.locator(".publication-page").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await expect(page.getByRole("button", { name: "Add umap.png to the paper" })).toBeVisible();
+  }
+});

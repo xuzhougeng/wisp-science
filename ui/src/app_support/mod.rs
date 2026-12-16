@@ -10,7 +10,7 @@ use crate::bindings::{
 };
 use crate::dto::*;
 use crate::i18n::{document_locale, localize_backend, t, tf, use_locale, Locale};
-use crate::publication::PublicationEvidenceSource;
+use crate::publication::{previewed_evidence, PublicationEvidenceSource};
 use crate::text::{
     decode_href, dom_value, event_target_value, extract_href_from_tag, fasta_seq_count,
     fenced_blocks, file_kind, format_bytes, format_duration_ms, html_escape, ime_composing,

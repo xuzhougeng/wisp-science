@@ -1999,6 +1999,38 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
         }),
       }]
     : [];
+  // What the project made and no paper uses yet.
+  const paperResult = (name: string, kind: string, paths: string[], daysAgo: number, from: Record<string, string>) => ({
+    name, kind, paths, artifact_id: null, size_bytes: 48_000,
+    made_at: Math.floor(Date.now() / 1000) - daysAgo * 86_400,
+    session_id: "s-old", session_title: null, run_title: null, ...from,
+  });
+  let paperResults: any[] = mockPublication === "draft" ? [
+    paperResult("survival.png", "figure", ["figures/survival.png", "figures/survival.pdf"], 0, { session_title: "Survival by treatment group" }),
+    paperResult("deg_table.csv", "table", ["results/deg_table.csv"], 1, { run_title: "Differential expression" }),
+    paperResult("umap.png", "figure", ["figures/umap.png"], 3, { session_title: "Cluster the T cells" }),
+  ] : [];
+  // Files of the paper that were made again since, by the path they are bound at.
+  const changedPaperFiles = new Set<string>();
+  (window as any).__changePaperFile = (path: string) => changedPaperFiles.add(path);
+  const addPaperItem = (kind: string, title?: string | null) => {
+    const label = kind === "table" ? "Table " : kind === "supplement" ? "Figure S" : "Figure ";
+    const id = `publication-item-${publicationItems.length + 1}-${Date.now()}`;
+    publicationItems.push({
+      id, revision_id: publicationRevisionId, parent_item_id: null, kind,
+      title: title || `${label}${publicationItems.filter((item) => item.kind === kind).length + 1}`,
+      content: "", ordinal: publicationItems.length,
+    });
+    return id;
+  };
+  const bindPaperFile = (path: string, itemId: string) => {
+    publicationBindings = [...publicationBindings, {
+      id: `paper-binding-${path}`, revision_id: publicationRevisionId, item_id: itemId,
+      source_kind: "artifact_version", source_id: `version-of-${path}`, purpose: "",
+      supported_claim_item_id: null, selection_state: "selected", review_state: "unreviewed",
+      reproduction_state: "not_run", visibility: "private", source_snapshot_json: "{}", mock_path: path,
+    }];
+  };
   let publicationCapsuleBuilds: any[] = [];
   let publicationReproductionRuns: any[] = [];
   let publicationReproductionResults: any[] = [];
@@ -2076,15 +2108,19 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
     }] : [],
     lineage: publicationBindings.map((binding) => ({
       binding_id: binding.id,
-      source_label: binding.source_kind === "run" ? "Kinase screen QC" : "plddt_profile.png",
-      quality: "likely",
+      source_label: binding.mock_path?.split("/").at(-1) ?? (binding.source_kind === "run" ? "Kinase screen QC" : "plddt_profile.png"),
+      quality: binding.mock_path ? "exact" : "likely",
       bases: ["declared", "observed"],
       exact_version_id: binding.source_kind === "artifact_version" ? binding.source_id : null,
       version_number: binding.source_kind === "artifact_version" ? 4 : null,
       checksum: binding.source_kind === "artifact_version" ? "b".repeat(64) : null,
       capture_timing: binding.source_kind === "artifact_version" ? "late" : null,
-      producing_run_id: binding.source_kind === "artifact_version" ? "run-kinase-001" : binding.source_id,
-      producing_run_title: "Kinase screen QC",
+      producing_run_id: binding.mock_path ? null : binding.source_kind === "artifact_version" ? "run-kinase-001" : binding.source_id,
+      producing_run_title: binding.mock_path ? null : "Kinase screen QC",
+      producing_execution_id: binding.mock_path ? "execution-1" : null,
+      producing_session_id: binding.mock_path ? "s-old" : null,
+      producing_session_title: binding.mock_path ? "Survival by treatment group" : null,
+      path: binding.mock_path ?? null,
       input_labels: ["counts.csv", "sample_metadata.csv"],
       code_labels: ["analysis.py"],
       run_input_count: 2,
@@ -2092,6 +2128,12 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
       code_snapshot_count: 1,
       environment_captured: true,
     })),
+    evidence_files: publicationRevisionState === "draft" ? publicationBindings
+      .filter((binding) => binding.mock_path)
+      .map((binding) => ({
+        binding_id: binding.id, path: binding.mock_path,
+        state: changedPaperFiles.has(binding.mock_path) ? "changed" : "current",
+      })) : [],
     capsule_builds: publicationCapsuleBuilds,
     effective_capability_level: publicationReproductionRuns.length
       ? "reproduced"
@@ -2450,6 +2492,46 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             });
             return publicationWorkspace();
           }
+          case "list_paper_results":
+            return { results: plain(paperResults), more: 0 };
+          case "place_paper_result": {
+            const input = plain(arg("input") ?? {});
+            const result = paperResults.find((result) => result.paths[0] === input.paths?.[0]);
+            if (!result) throw new Error("That result no longer exists.");
+            const itemId = input.itemId ?? addPaperItem(input.kind ?? result.kind, input.title);
+            for (const path of result.paths) bindPaperFile(path, itemId);
+            paperResults = paperResults.filter((other) => other !== result);
+            return publicationWorkspace();
+          }
+          case "change_paper_item": {
+            const input = plain(arg("input") ?? {});
+            const index = publicationItems.findIndex((item) => item.id === input.itemId);
+            if (index < 0) throw new Error("That item no longer exists.");
+            const item = publicationItems[index];
+            if (input.change === "rename") item.title = String(input.title);
+            else if (input.change === "remove") {
+              publicationItems.splice(index, 1);
+              publicationBindings = publicationBindings.filter((binding) => binding.item_id !== item.id);
+            } else {
+              const beside = publicationItems
+                .filter((other) => other.kind === item.kind && other.parent_item_id === item.parent_item_id)
+                .sort((a, b) => a.ordinal - b.ordinal);
+              const other = beside[beside.indexOf(item) + (input.change === "move_up" ? -1 : 1)];
+              if (other) [item.ordinal, other.ordinal] = [other.ordinal, item.ordinal];
+            }
+            return publicationWorkspace();
+          }
+          case "change_paper_evidence": {
+            const binding = publicationBindings.find((binding) => binding.id === arg("bindingId"));
+            if (arg("change") === "refresh") changedPaperFiles.delete(binding?.mock_path);
+            else publicationBindings = publicationBindings.filter((other) => other !== binding);
+            return publicationWorkspace();
+          }
+          case "export_paper":
+            return (window as any).__cancelPaperExport ? null : {
+              folder: "/mock/Desktop/T-cell treatment response - Submission", items: 1, files: 7,
+              issues: [{ kind: "empty", item: "Figure 2B", file: null }],
+            };
           case "bind_publication_evidence": {
             const input = plain(arg("input") ?? {});
             const artifact = input.sourceKind === "artifact";
@@ -2457,7 +2539,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             publicationBindings = [...publicationBindings, {
               id: `publication-binding-${publicationBindings.length + 1}`,
               revision_id: String(input.revisionId ?? publicationRevisionId),
-              item_id: input.itemId ?? null,
+              item_id: input.newItem ? addPaperItem("figure") : input.itemId ?? null,
               source_kind: sourceKind,
               source_id: artifact ? "artifact-version-v3" : String(input.sourceId ?? ""),
               purpose: String(input.purpose ?? ""),

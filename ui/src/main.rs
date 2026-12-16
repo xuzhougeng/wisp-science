@@ -27,6 +27,7 @@ mod pet;
 mod project_chat_search;
 mod project_landing;
 mod publication;
+mod publication_board;
 mod research;
 mod research_archive;
 mod research_calendar;
@@ -20260,6 +20261,13 @@ fn App() -> impl IntoView {
                         if let Some((path, name, kind)) = modal_image_nav.get_untracked().1 {
                             modal_artifact.set(Some((path, name, kind)));
                         }
+                    })
+                    on_use_in_publication=Callback::new(move |source| {
+                        modal_artifact.set(None);
+                        show_research_graph.set(false);
+                        show_projects.set(false);
+                        publication_binding_source.set(Some(source));
+                        show_publication_workspace.set(true);
                     })
                     on_close=Callback::new(move |_| modal_artifact.set(None))
                     on_open_center=Callback::new(move |(path, name, kind): ModalArtifact| {
