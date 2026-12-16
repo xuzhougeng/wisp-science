@@ -1,15 +1,43 @@
 name: Headless Linux Server
 
+# The excluded crates are not dependencies of wisp-server.
+# Keep the two path lists identical.
 on:
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "deploy/server/**", "src-tauri/model_catalog.snapshot.json", "src-tauri/src/model_catalog_shared.rs", ".github/workflows/server.yml"]
+    paths:
+      - crates/**
+      - "!crates/wisp-cli/**"
+      - "!crates/wisp-dev/**"
+      - "!crates/wisp-service/**"
+      - "!crates/wisp-sync/cloudflare/**"
+      - Cargo.toml
+      - Cargo.lock
+      - deploy/server/**
+      - src-tauri/model_catalog.snapshot.json
+      - src-tauri/src/model_catalog_shared.rs
+      - .github/workflows/server.yml
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "deploy/server/**", "src-tauri/model_catalog.snapshot.json", "src-tauri/src/model_catalog_shared.rs", ".github/workflows/server.yml"]
+    paths:
+      - crates/**
+      - "!crates/wisp-cli/**"
+      - "!crates/wisp-dev/**"
+      - "!crates/wisp-service/**"
+      - "!crates/wisp-sync/cloudflare/**"
+      - Cargo.toml
+      - Cargo.lock
+      - deploy/server/**
+      - src-tauri/model_catalog.snapshot.json
+      - src-tauri/src/model_catalog_shared.rs
+      - .github/workflows/server.yml
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   server:

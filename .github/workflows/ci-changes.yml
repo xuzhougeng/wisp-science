@@ -11,8 +11,6 @@ on:
         value: ${{ jobs.detect.outputs.desktop }}
       ui:
         value: ${{ jobs.detect.outputs.ui }}
-      ios:
-        value: ${{ jobs.detect.outputs.ios }}
       release_notes:
         value: ${{ jobs.detect.outputs.release_notes }}
       frontend_assets:
@@ -32,7 +30,6 @@ jobs:
       headless: ${{ steps.scope.outputs.headless }}
       desktop: ${{ steps.scope.outputs.desktop }}
       ui: ${{ steps.scope.outputs.ui }}
-      ios: ${{ steps.scope.outputs.ios }}
       release_notes: ${{ steps.scope.outputs.release_notes }}
       frontend_assets: ${{ steps.scope.outputs.frontend_assets }}
       relay_worker: ${{ steps.scope.outputs.relay_worker }}

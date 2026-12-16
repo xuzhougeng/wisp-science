@@ -8,25 +8,37 @@ import subprocess
 
 
 SCOPES = (
-    "rust", "headless", "desktop", "ui", "ios", "release_notes",
-    "frontend_assets", "relay_worker",
+    "rust", "headless", "desktop", "ui", "release_notes", "frontend_assets",
+    "relay_worker",
 )
 ALL = frozenset(SCOPES)
 APPLICATIONS = ALL - {"release_notes", "frontend_assets", "relay_worker"}
 BACKEND = frozenset({"rust", "headless", "desktop"})
-TEST = ALL - {"ios"}
+# Workflows that no job in test.yml builds, runs or reads.
+STANDALONE_WORKFLOWS = frozenset(f".github/workflows/{name}.yml" for name in (
+    "android", "android-icons", "docs-cloudflare-deploy", "docs-downloads-r2-sync",
+    "ios", "relay-image", "release-android", "release-create", "server",
+    "spam-guard", "website",
+))
+# ui-tests/tests/build-config.spec.ts checks the text of these.
+PACKAGING_WORKFLOWS = frozenset(f".github/workflows/{name}.yml" for name in (
+    "build-macos", "build-windows", "pages", "release-linux", "release-macos",
+    "release-windows", "test-windows-signing",
+))
 
 
 def scopes_for_path(path):
     if path in {"scripts/ci_scope.py", "scripts/test_ci_scope.py",
-                ".github/workflows/ci-changes.yml"}:
+                ".github/workflows/ci-changes.yml", ".github/workflows/test.yml"}:
         return ALL
-    if path == ".github/workflows/test.yml":
-        return TEST
-    if path == ".github/workflows/ios.yml" or path.startswith("apps/ios/"):
-        return {"ios"}
-    if path.startswith("apps/android/") or path == ".github/workflows/android.yml":
-        return set()  # android.yml has its own path filters.
+    if path in STANDALONE_WORKFLOWS or path.startswith(".github/actions/wait-for-release/"):
+        return set()
+    if path in PACKAGING_WORKFLOWS:
+        return {"ui"}
+    if path.startswith(("apps/ios/", "apps/android/")):
+        return set()  # ios.yml and android.yml have their own path filters.
+    if path == "docs/skill-authoring.md":
+        return {"rust"}  # wisp-skills tests compile its examples.
     if path.startswith("crates/wisp-sync/cloudflare/"):
         return {"relay_worker"}
     if path.startswith(("crates/wisp-dto/", "crates/wisp-sync/", "src-tauri/", "contracts/", ".cargo/")):
@@ -57,9 +69,7 @@ def scopes_for_path(path):
         return {"release_notes"}
     if path.startswith(("docs/", ".github/ISSUE_TEMPLATE/")) or path in {
         "README.md", "README_zh.md", "AGENTS.md", "LICENSE", "LICENSE.md", ".github/CI.md",
-        ".github/PULL_REQUEST_TEMPLATE.md", ".github/workflows/website.yml",
-        ".github/workflows/pages.yml", ".github/workflows/docs-cloudflare-deploy.yml",
-        ".github/workflows/docs-downloads-r2-sync.yml",
+        ".github/PULL_REQUEST_TEMPLATE.md",
     }:
         return set()
     return ALL  # New build inputs must not silently lose coverage.

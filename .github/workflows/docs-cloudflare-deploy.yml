@@ -3,7 +3,8 @@ name: Deploy website to Cloudflare
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'skills/**', '.github/workflows/docs-cloudflare-deploy.yml']
+    # docs/*.md is read on GitHub and not published on the site.
+    paths: ['docs/**', '!docs/*.md', 'skills/*/SKILL.md', '.github/workflows/docs-cloudflare-deploy.yml']
   workflow_dispatch:
 
 permissions:

@@ -75,10 +75,12 @@ catalog; Worker source, configuration, dependencies and credentials stay private
 ## Synchronization behavior
 
 The sync script resolves the latest stable GitHub release at execution time.
-For each package it uses that release's installer when present; otherwise it
-searches the previous 20 release-list entries for the newest stable build.
-This lets the APK and finished desktop builds become available while another
-architecture is still building. Drafts, prereleases and newer
+For each desktop package it uses that release's installer when present;
+otherwise it searches the previous 100 release-list entries for the newest
+stable build. This lets finished desktop builds become available while another
+architecture is still building. The APK comes from the newest stable
+`android-vX.Y.Z` release, whose version is independent of the desktop's. Until
+one exists it comes from the newest desktop release that has an APK. Drafts, prereleases and newer
 tags are excluded from fallback selection. Invalid or duplicate assets in the
 preferred release fail validation rather than falling back silently.
 
@@ -95,7 +97,8 @@ and uploaded to `releases/<tag>/<sha256>/<original-filename>`. The script checks
 that the latest release has not changed and publishes `latest.json` **last**.
 Manifest schema 1 entries may include their own `tag`; older entries without
 one inherit the top-level tag. Names, hashes and object paths are validated
-against each entry's tag, which cannot be newer than the top-level release.
+against each entry's tag. A desktop tag cannot be newer than the top-level
+release; only the APK may carry an `android-v` tag.
 An upload failure leaves the previous manifest available. Content-addressed
 paths prevent a rebuild of the same tag from replacing an installer referenced
 by a cached manifest. Repeated syncs are safe; failures may leave unreferenced
@@ -112,8 +115,9 @@ and must not be configured as a Tauri updater endpoint.
 
 ## GitHub Actions
 
-- `Deploy website to Cloudflare`: deploys on website/skills changes to `main`, or
-  manual dispatch. GitHub Pages continues deploying the same public build.
+- `Deploy website to Cloudflare`: deploys on website or `SKILL.md` changes to
+  `main`, or manual dispatch. The Markdown pages directly under `docs/` are not
+  published, so editing them does not deploy. GitHub Pages continues deploying the same public build.
 - `Sync installers to Cloudflare R2`: runs after a successful Windows, macOS,
   Linux or Android release workflow, daily as a recovery
   check, or manually. A platform completion without any usable version of a
@@ -146,7 +150,8 @@ manifest. They require no Cloudflare account or real upload. Browser tests use
 a local Python HTTP server on port 1433.
 
 CI runs the same four steps in `.github/workflows/website.yml`, only when
-`docs/`, `skills/`, a README or the website tests change. The browser tests
+site files under `docs/` (not `docs/*.md`), a `SKILL.md`, a README or the
+website tests change. The browser tests
 live in `ui-tests/website-tests/` and do not need Trunk or the app UI.
 
 After deployment, open `https://wispscience.com/#download` and click the homepage

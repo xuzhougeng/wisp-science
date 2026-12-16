@@ -1,10 +1,22 @@
 name: iOS
 
+# The app and its Swift package read only apps/ios and the shared contract
+# fixtures, so nothing else starts a macOS runner. Android has its own workflow.
+# Keep the two path lists identical.
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'apps/ios/**'
+      - 'contracts/**'
+      - '.github/workflows/ios.yml'
   push:
     branches: [main]
+    paths:
+      - 'apps/ios/**'
+      - 'contracts/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,12 +26,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    uses: ./.github/workflows/ci-changes.yml
-
   ios:
-    needs: changes
-    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:

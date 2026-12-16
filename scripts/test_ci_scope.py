@@ -1,22 +1,28 @@
 """Offline regression coverage for CI routing and Git event ranges."""
 
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from ci_scope import ALL, APPLICATIONS, BACKEND, changed_paths, detect, diff_range, select_scopes
+from ci_scope import (
+    ALL, APPLICATIONS, BACKEND, PACKAGING_WORKFLOWS, STANDALONE_WORKFLOWS,
+    changed_paths, detect, diff_range, select_scopes,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class ScopeTests(unittest.TestCase):
-    def test_ios_only_skips_every_desktop_and_backend_job(self):
+    def test_ios_only_runs_only_the_ios_workflow(self):
         self.assertEqual(select_scopes([
             "apps/ios/WispScience/ChecklistModel.swift",
             "apps/ios/WispScienceTests/OfflineResearchTests.swift",
             "apps/ios/WispScience.xcodeproj/project.pbxproj",
-            "apps/ios/Package.swift",
-        ]), {"ios"})
+            "apps/ios/Package.swift", ".github/workflows/ios.yml",
+        ]), set())
 
     def test_ios_with_shared_backend_keeps_integration_coverage(self):
         for shared in ["crates/wisp-dto/src/checklist.rs",
@@ -25,7 +31,7 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(shared=shared):
                 self.assertEqual(select_scopes(["apps/ios/Package.swift", shared]), APPLICATIONS)
         self.assertEqual(select_scopes(["apps/ios/Package.swift", "crates/wisp-store/src/lib.rs"]),
-                         BACKEND | {"ios"})
+                         BACKEND)
 
     def test_android_only_runs_only_the_android_workflow(self):
         self.assertEqual(select_scopes([
@@ -36,7 +42,7 @@ class ScopeTests(unittest.TestCase):
         ]), set())
         self.assertEqual(select_scopes(["apps/android/README.md", "contracts/research-checklist/v1/sync.json"]),
                          APPLICATIONS)
-        self.assertEqual(select_scopes(["apps/android/README.md", "apps/ios/README.md"]), {"ios"})
+        self.assertEqual(select_scopes(["apps/android/README.md", "apps/ios/README.md"]), set())
 
     def test_website_only_does_not_build_apps(self):
         self.assertEqual(select_scopes([
@@ -48,7 +54,7 @@ class ScopeTests(unittest.TestCase):
     def test_webview_ui_is_independent_of_mobile(self):
         self.assertEqual(select_scopes(["ui/vendor-src/scientific-preview.mjs"]), {"ui"})
         self.assertEqual(select_scopes(["crates/wisp-server/src/lib.rs"]), BACKEND)
-        self.assertFalse({"gpui", "macos", "windows", "shared_assets"} & ALL)
+        self.assertFalse({"gpui", "macos", "windows", "shared_assets", "ios", "android"} & ALL)
 
     def test_web_ui_dependencies_and_shared_icons(self):
         for path in ["ui/src/app.rs", "ui/Cargo.lock", "vendor/leptos_reactive/src/lib.rs", "vendor/leptos_dom/src/lib.rs"]:
@@ -64,14 +70,26 @@ class ScopeTests(unittest.TestCase):
     def test_runtime_skills_are_not_documentation(self):
         self.assertIn("headless", select_scopes(["skills/example/SKILL.md"]))
         self.assertIn("rust", select_scopes(["python/test_worker.py"]))
+        # Compiled into a wisp-skills test, unlike every other page in docs/.
+        self.assertEqual(select_scopes(["docs/skill-authoring.md"]), {"rust"})
 
     def test_unknown_inputs_and_routing_changes_run_everything(self):
         for path in ["new-component/build.toml", "scripts/new_build.py", "scripts/ci_scope.py",
-                     "scripts/test_ci_scope.py", ".github/workflows/ci-changes.yml"]:
+                     "scripts/test_ci_scope.py", ".github/workflows/ci-changes.yml",
+                     ".github/workflows/test.yml", ".github/workflows/new.yml"]:
             with self.subTest(path=path):
                 self.assertEqual(select_scopes([path]), ALL)
-        self.assertEqual(select_scopes([".github/workflows/ios.yml"]), {"ios"})
         self.assertEqual(select_scopes(["scripts/github_release_notes.sh"]), {"release_notes"})
+
+    def test_workflows_outside_the_test_suite_do_not_run_it(self):
+        for path in STANDALONE_WORKFLOWS | PACKAGING_WORKFLOWS:
+            self.assertTrue((ROOT / path).is_file(), path)
+        self.assertEqual(select_scopes(STANDALONE_WORKFLOWS), set())
+        self.assertEqual(select_scopes([".github/actions/wait-for-release/action.yml"]), set())
+        read_by_ui_tests = set(re.findall(r"\.github/workflows/[a-z-]+\.yml",
+                                          (ROOT / "ui-tests/tests/build-config.spec.ts").read_text()))
+        self.assertEqual(read_by_ui_tests, PACKAGING_WORKFLOWS)
+        self.assertEqual(select_scopes(PACKAGING_WORKFLOWS), {"ui"})
 
     def test_no_changes_skip_jobs_but_invalid_or_missing_diffs_run_all(self):
         self.assertEqual(select_scopes([]), set())
@@ -83,6 +101,35 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(detect(name, event)[0], ALL)
         with patch("ci_scope.subprocess.run", side_effect=subprocess.CalledProcessError(128, "git")):
             self.assertEqual(detect("push", {"before": sha, "after": "b" * 40})[0], ALL)
+
+
+class WorkflowTriggerTests(unittest.TestCase):
+    def triggers(self, name):
+        text = (ROOT / ".github/workflows" / name).read_text()
+        return text[text.index("\non:\n"):text.index("\npermissions:")]
+
+    def test_pull_request_and_push_filters_match(self):
+        for name in ["android.yml", "android-icons.yml", "ios.yml", "relay-image.yml",
+                     "server.yml", "website.yml"]:
+            with self.subTest(name=name):
+                lists = re.findall(r"    paths:\n((?:      - .*\n)+)", self.triggers(name))
+                self.assertEqual(len(lists), 2)
+                self.assertEqual(lists[0], lists[1])
+
+    def test_mobile_workflows_do_not_start_each_other(self):
+        self.assertNotIn("apps/android", self.triggers("ios.yml"))
+        ios_inputs = set(re.findall(r"apps/ios/[^']*", self.triggers("android.yml")))
+        self.assertEqual(ios_inputs, {"apps/ios/WispScience/DemoData/**"})
+
+    def test_android_and_desktop_release_tags_are_separate(self):
+        self.assertIn('tags: ["android-v*"]', self.triggers("release-android.yml"))
+        for name in ["release-create.yml", "release-windows.yml", "release-macos.yml",
+                     "release-linux.yml", "relay-image.yml"]:
+            with self.subTest(name=name):
+                self.assertIn('tags: ["v*"]', self.triggers(name))
+        android = (ROOT / ".github/workflows/release-android.yml").read_text()
+        # Desktop updaters follow releases/latest.
+        self.assertIn("--latest=false", android)
 
 
 class GitDiffTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-import { DOWNLOAD_ORIGIN, RELEASES, PACKAGES, detectOS, validateManifest } from "./download-catalog.mjs";
+import { DOWNLOAD_ORIGIN, RELEASES, PACKAGES, detectOS, tagVersion, validAndroidTag, validateManifest } from "./download-catalog.mjs";
 
 const os = document.querySelector("#download-os");
 const arch = document.querySelector("#download-arch");
@@ -40,8 +40,9 @@ function render() {
   const pkg = PACKAGES.find(item => item.os === os.value && item.arch === arch.value && item.format === format.value);
   const asset = manifest?.packages.find(item => item.id === pkg?.id);
   const tag = asset?.tag ?? manifest?.tag;
-  status.textContent = manifest ? (tag === manifest.tag
-    ? text(`可下载版本 ${tag}`, `Available release ${tag}`)
+  // An Android release has its own version; the newest desktop one says nothing about it.
+  status.textContent = manifest ? (tag === manifest.tag || validAndroidTag(tag)
+    ? text(`可下载版本 v${tagVersion(tag)}`, `Available release v${tagVersion(tag)}`)
     : text(`可下载版本 ${tag} · 最新发布 ${manifest.tag}`, `Available release ${tag} · Latest release ${manifest.tag}`))
     : failed ? text("暂时无法读取下载清单，请使用 GitHub 备用下载。", "Downloads are temporarily unavailable. Please use GitHub below.")
     : text("正在读取可下载版本…", "Loading the available release…");
