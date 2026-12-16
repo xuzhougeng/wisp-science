@@ -607,6 +607,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_attachment_the_notebook_read_is_kept_but_not_deletable() {
+        let (store, root, _) = fixture().await;
+        // Even one the conversation is on record as having created.
+        record_creation(&store, &root, "uploads/counts.csv", "1,2").await;
+        store
+            .insert_execution_log(&crate::ExecLog {
+                id: "read".into(),
+                frame_id: "f".into(),
+                files_read: vec!["uploads/counts.csv".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let files = candidates(&store, &root, "f").await.unwrap();
+        let attachment = files
+            .iter()
+            .find(|file| file.path == "uploads/counts.csv")
+            .unwrap();
+        assert!(!attachment.can_delete);
+        assert_eq!(attachment.action, "snapshot");
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn research_archive_stale_file_or_notebook_cannot_delete_anything() {
         let (store, root, draft) = fixture().await;
         std::fs::write(root.join("scaffold.R"), "changed by another tool").unwrap();

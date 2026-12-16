@@ -60,6 +60,13 @@ pub const SNAPSHOT_SKIP_DIRS: &[&str] = &[
 // watcher only if this shows up in a profile.
 const MAX_ENTRIES: usize = 20_000;
 
+/// Where attachments are kept. The agent reads them there but did not make
+/// them, so they stay out of the snapshot, which decides what a call wrote and
+/// what can be undone, and are only looked at for what it read.
+const UPLOADS_DIR: &str = "uploads";
+/// Counted apart, so that attachments never use up the entries of the project.
+const MAX_UPLOAD_ENTRIES: usize = 5_000;
+
 pub fn is_producing(tool: &str) -> bool {
     matches!(
         tool,
@@ -100,6 +107,25 @@ pub fn source_of(tool: &str, args: &serde_json::Value) -> String {
 /// Recursive path→mtime map of the workspace, skipping heavy dirs, capped.
 pub fn snapshot(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
     snapshot_capped(root, MAX_ENTRIES)
+}
+
+/// The snapshot of the project's own `uploads/` folder.
+fn uploads_snapshot(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
+    snapshot_capped(&root.join(UPLOADS_DIR), MAX_UPLOAD_ENTRIES)
+}
+
+/// The files that are the same in both snapshots, workspace-relative. One that
+/// changed in between, whoever wrote it, is not known to be what a call read.
+fn unchanged(
+    before: &BTreeMap<PathBuf, SystemTime>,
+    after: &BTreeMap<PathBuf, SystemTime>,
+    root: &Path,
+) -> Vec<String> {
+    after
+        .iter()
+        .filter(|(path, modified)| before.get(*path) == Some(*modified))
+        .map(|(path, _)| workspace_relative(root, path))
+        .collect()
 }
 
 /// Parallel conversations of one project run producing tools concurrently
@@ -799,6 +825,7 @@ pub struct Capture {
     source: String,
     window: ProducingWindow,
     before: BTreeMap<PathBuf, SystemTime>,
+    uploads: BTreeMap<PathBuf, SystemTime>,
     preimages: BTreeMap<PathBuf, TextPreimage>,
 }
 
@@ -808,9 +835,9 @@ impl Capture {
     pub async fn begin(root: &Path, scope: Option<&str>, source: &str) -> Self {
         let window = begin_window(root, scope);
         let root = root.to_path_buf();
-        let before = {
+        let (before, uploads) = {
             let root = root.clone();
-            tokio::task::spawn_blocking(move || snapshot(&root))
+            tokio::task::spawn_blocking(move || (snapshot(&root), uploads_snapshot(&root)))
                 .await
                 .unwrap_or_default()
         };
@@ -825,6 +852,7 @@ impl Capture {
             source: source.to_string(),
             window,
             before,
+            uploads,
             preimages,
         }
     }
@@ -845,11 +873,12 @@ impl Capture {
             source,
             window,
             before,
+            uploads,
             preimages,
         } = self;
-        let after = {
+        let (after, uploads_after) = {
             let root = root.clone();
-            tokio::task::spawn_blocking(move || snapshot(&root))
+            tokio::task::spawn_blocking(move || (snapshot(&root), uploads_snapshot(&root)))
                 .await
                 .unwrap_or_default()
         };
@@ -861,14 +890,18 @@ impl Capture {
         if written.is_empty() {
             return None;
         }
-        // What the scripts of the call opened. A file that changed under way,
-        // whoever wrote it, is not known to be what a script read.
-        let opened = {
-            let unchanged: Vec<String> = after
+        let uploads = unchanged(&uploads, &uploads_after, &root);
+        let code = normalize_path_text(&source);
+        read.extend(
+            uploads
                 .iter()
-                .filter(|(path, modified)| before.get(*path) == Some(*modified))
-                .map(|(path, _)| workspace_relative(&root, path))
-                .collect();
+                .filter(|path| mentions_path_token(&code, &normalize_path_text(path)))
+                .cloned(),
+        );
+        // What the scripts of the call opened.
+        let opened = {
+            let mut unchanged = unchanged(&before, &after, &root);
+            unchanged.extend(uploads);
             let written = written.clone();
             let (tool, source, root) = (tool.to_string(), source.clone(), root.clone());
             tokio::task::spawn_blocking(move || {
@@ -959,6 +992,65 @@ mod tests {
 
         // A call that writes nothing leaves no record, whatever it opened.
         let capture = Capture::begin(&root, None, "Rscript plot.R").await;
+        assert!(capture.finish("shell", "", true, &[]).await.is_none());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn attachments_are_recorded_as_read_but_never_as_written() {
+        let root = unique_tmp("uploads_read");
+        std::fs::create_dir_all(root.join("uploads/lab")).unwrap();
+        std::fs::create_dir_all(root.join("uploads/.git")).unwrap();
+        for name in ["counts.csv", "meta.csv", "clean.csv", "other.csv"] {
+            std::fs::write(root.join("uploads").join(name), "1").unwrap();
+        }
+        std::fs::write(root.join("uploads/lab/mail.csv"), "1").unwrap();
+        std::fs::write(root.join("uploads/.git/x.csv"), "1").unwrap();
+        std::fs::write(
+            root.join("uploads/plot.R"),
+            "x <- read.csv(file.path('uploads', 'meta.csv'))  # not other.csv\n\
+             write.csv(x, 'uploads/clean.csv')\nggsave('a.png')",
+        )
+        .unwrap();
+        let source = "cat uploads/counts.csv uploads/lab/mail.csv uploads/.git/x.csv \
+                      uploads/new.csv; Rscript uploads/plot.R; touch uploads/clean.csv";
+        let capture = Capture::begin(&root, None, source).await;
+        assert!(!capture
+            .before
+            .keys()
+            .any(|path| path.starts_with(root.join("uploads"))));
+        std::fs::write(root.join("a.png"), "png").unwrap();
+        // Written by the call, so not known to be what it read.
+        std::fs::write(root.join("uploads/new.csv"), "1").unwrap();
+        let clean = std::fs::File::options()
+            .write(true)
+            .open(root.join("uploads/clean.csv"))
+            .unwrap();
+        clean
+            .set_modified(SystemTime::now() + Duration::from_secs(10))
+            .unwrap();
+        let reported = ["uploads/clean.csv".to_string()];
+        let record = capture.finish("shell", "", true, &reported).await.unwrap();
+        assert_eq!(
+            record.files_read,
+            [
+                "uploads/counts.csv",
+                "uploads/lab/mail.csv",
+                "uploads/meta.csv",
+                "uploads/plot.R"
+            ]
+        );
+        assert_eq!(record.files_written, ["a.png"]);
+        let undo: Vec<&str> = record
+            .file_changes
+            .iter()
+            .map(|c| c.path.as_str())
+            .collect();
+        assert_eq!(undo, ["a.png"]);
+
+        // Changing attachments alone still leaves no record.
+        let capture = Capture::begin(&root, None, "touch uploads/more.csv").await;
+        std::fs::write(root.join("uploads/more.csv"), "1").unwrap();
         assert!(capture.finish("shell", "", true, &[]).await.is_none());
         std::fs::remove_dir_all(&root).ok();
     }
