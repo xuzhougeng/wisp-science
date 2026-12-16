@@ -8,6 +8,24 @@ use super::Store;
 use anyhow::Result;
 use std::collections::HashMap;
 
+/// Where an imported Codex or Claude Code conversation came from, and the
+/// saved result summary drawn from it. Everything past `source_path` is absent
+/// for conversations imported before the origin was recorded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, sqlx::FromRow)]
+pub struct ExternalSessionOrigin {
+    pub frame_id: String,
+    /// The transcript path; prefixed with `<context id>:` unless it is local.
+    pub source_path: String,
+    pub context_id: Option<String>,
+    pub cwd: Option<String>,
+    pub started_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+    /// The `wisp-handoff:` marker the conversation carried, if any.
+    pub handoff_id: Option<String>,
+    /// Host-defined JSON of the model-written result summary.
+    pub result_json: Option<String>,
+}
+
 impl Store {
     /// The frame a Codex rollout was already imported into, if any.
     pub async fn find_codex_import(&self, codex_session_id: &str) -> Result<Option<String>> {
@@ -76,6 +94,67 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Save what the source transcript says about itself. Never touches the
+    /// result summary: that stays until a new one is written.
+    pub async fn record_external_session_origin(
+        &self,
+        origin: &ExternalSessionOrigin,
+    ) -> Result<()> {
+        if let Some(store) = self.route_entity("frames", "id", &origin.frame_id).await? {
+            return Box::pin(store.record_external_session_origin(origin)).await;
+        }
+        sqlx::query(
+            "UPDATE codex_imports SET context_id=?, cwd=?, started_at_ms=?, ended_at_ms=?, \
+             handoff_id=? WHERE frame_id=?",
+        )
+        .bind(&origin.context_id)
+        .bind(&origin.cwd)
+        .bind(origin.started_at_ms)
+        .bind(origin.ended_at_ms)
+        .bind(&origin.handoff_id)
+        .bind(&origin.frame_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The origin of an imported conversation; `None` for any other one.
+    pub async fn external_session_origin(
+        &self,
+        frame_id: &str,
+    ) -> Result<Option<ExternalSessionOrigin>> {
+        if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
+            return Box::pin(store.external_session_origin(frame_id)).await;
+        }
+        // A frame can hold a legacy key next to its project-scoped one.
+        Ok(sqlx::query_as(
+            "SELECT frame_id,source_path,context_id,cwd,started_at_ms,ended_at_ms,handoff_id,\
+             result_json FROM codex_imports WHERE frame_id=? \
+             ORDER BY updated_at DESC, (context_id IS NULL) LIMIT 1",
+        )
+        .bind(frame_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Replace the saved result summary. False when the conversation was not
+    /// imported (or is gone).
+    pub async fn save_external_session_result(
+        &self,
+        frame_id: &str,
+        result_json: &str,
+    ) -> Result<bool> {
+        if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
+            return Box::pin(store.save_external_session_result(frame_id, result_json)).await;
+        }
+        let updated = sqlx::query("UPDATE codex_imports SET result_json=? WHERE frame_id=?")
+            .bind(result_json)
+            .bind(frame_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(updated.rows_affected() > 0)
     }
 }
 
@@ -157,6 +236,105 @@ mod tests {
             store.message_count("f1").await.unwrap()
         );
         drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn origin_and_result_summary_survive_a_reimport() {
+        let (store, path) = store_with_frame().await;
+        assert!(store.external_session_origin("f1").await.unwrap().is_none());
+        assert!(!store
+            .save_external_session_result("f1", "{}")
+            .await
+            .unwrap());
+        store
+            .record_codex_import("codex-1", "f1", "ssh:gpu:/home/me/rollout.jsonl")
+            .await
+            .unwrap();
+        // A row from before the origin was recorded still reads back.
+        let legacy = store.external_session_origin("f1").await.unwrap().unwrap();
+        assert_eq!(legacy.source_path, "ssh:gpu:/home/me/rollout.jsonl");
+        assert_eq!(legacy.context_id, None);
+
+        let origin = ExternalSessionOrigin {
+            frame_id: "f1".into(),
+            source_path: legacy.source_path,
+            context_id: Some("ssh:gpu".into()),
+            cwd: Some("/work".into()),
+            started_at_ms: Some(1),
+            ended_at_ms: Some(2),
+            handoff_id: Some("abc".into()),
+            result_json: None,
+        };
+        store.record_external_session_origin(&origin).await.unwrap();
+        assert!(store
+            .save_external_session_result("f1", r#"{"goal":"g"}"#)
+            .await
+            .unwrap());
+        // A later import refreshes the mapping and origin, not the summary.
+        store
+            .record_codex_import("codex-1", "f1", "ssh:gpu:/home/me/rollout.jsonl")
+            .await
+            .unwrap();
+        store
+            .record_external_session_origin(&ExternalSessionOrigin {
+                ended_at_ms: Some(9),
+                ..origin.clone()
+            })
+            .await
+            .unwrap();
+        let saved = store.external_session_origin("f1").await.unwrap().unwrap();
+        assert_eq!(saved.ended_at_ms, Some(9));
+        assert_eq!(saved.handoff_id.as_deref(), Some("abc"));
+        assert_eq!(saved.result_json.as_deref(), Some(r#"{"goal":"g"}"#));
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn origin_migration_is_idempotent_and_drops_stale_codex_counts() {
+        let (store, path) = store_with_frame().await;
+        for provider in ["codex", "claude"] {
+            store
+                .replace_external_session_cache(
+                    "local",
+                    provider,
+                    &[crate::ExternalSessionCacheRecord {
+                        source_id: "local".into(),
+                        provider: provider.into(),
+                        source_path: format!("/{provider}.jsonl"),
+                        file_size: 1,
+                        modified_at_ms: 1,
+                        session_id: provider.into(),
+                        title: "t".into(),
+                        cwd: "/w".into(),
+                        message_count: 2,
+                        created_at_ms: 1,
+                        last_active_at_ms: 1,
+                        changed_since_import: false,
+                    }],
+                )
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM wisp_schema_migrations WHERE version=?")
+            .bind(crate::EXTERNAL_SESSION_ORIGINS_MIGRATION)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        drop(store);
+        let reopened = Store::open(&path).await.unwrap();
+        for (provider, left) in [("codex", 0), ("claude", 1)] {
+            assert_eq!(
+                reopened
+                    .list_external_session_cache("local", provider)
+                    .await
+                    .unwrap()
+                    .len(),
+                left
+            );
+        }
+        drop(reopened);
         let _ = std::fs::remove_file(path);
     }
 

@@ -2,11 +2,13 @@
 //! Re-imports are idempotent via the existing `codex_imports` table; Claude
 //! session ids are namespaced so they cannot collide with Codex thread ids.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use tauri::State;
-pub(super) use wisp_dto::{ExternalImportSummary, ExternalSessionInfo, ExternalSessionPreviewLine};
+pub(super) use wisp_dto::{
+    ExternalImportSummary, ExternalImportedSession, ExternalSessionInfo, ExternalSessionPreviewLine,
+};
 use wisp_llm::{Content, FunctionCall, Message, Role, ToolCall};
 use wisp_store::{ExecutionContext, ExecutionContextKind, ExternalSessionCacheRecord, Store};
 
@@ -32,7 +34,7 @@ const MAX_METADATA_FRAME_BYTES: u64 =
 const MAX_SCAN_FILES: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ImportProvider {
+pub(crate) enum ImportProvider {
     Codex,
     Claude,
 }
@@ -45,7 +47,19 @@ impl ImportProvider {
             _ => Err("Unknown external conversation provider".into()),
         }
     }
-    fn label(self) -> &'static str {
+
+    /// The provider a transcript path belongs to: only Codex names its files
+    /// `rollout-*`, and `valid_filename` holds each provider to its own shape.
+    pub(crate) fn of_path(path: &str) -> Self {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        if Self::Codex.valid_filename(name) {
+            Self::Codex
+        } else {
+            Self::Claude
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
@@ -87,7 +101,7 @@ impl ImportProvider {
         }
     }
 
-    fn cache_name(self) -> &'static str {
+    pub(crate) fn cache_name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
@@ -117,12 +131,19 @@ impl ImportProvider {
 }
 
 #[derive(Debug, Default)]
-struct ParsedSession {
-    session_id: String,
-    cwd: String,
-    created_at_ms: i64,
-    last_active_at_ms: i64,
+pub(crate) struct ParsedSession {
+    pub(crate) session_id: String,
+    pub(crate) cwd: String,
+    pub(crate) created_at_ms: i64,
+    pub(crate) last_active_at_ms: i64,
     messages: Vec<ParsedMessage>,
+}
+
+impl ParsedSession {
+    /// Every tool call the session made, oldest first.
+    pub(crate) fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
+        self.messages.iter().flat_map(|message| &message.tool_calls)
+    }
 }
 
 #[derive(Debug)]
@@ -223,8 +244,212 @@ fn update_chronology(session: &mut ParsedSession, ts_ms: i64) {
     session.last_active_at_ms = session.last_active_at_ms.max(ts_ms);
 }
 
+/// One Codex `response_item` the import keeps. Reasoning, web searches and
+/// tool discovery carry no result to pair a call with and are left out.
+enum CodexItem {
+    Message {
+        role: Role,
+        text: String,
+    },
+    Call {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    Output {
+        id: String,
+        text: String,
+    },
+}
+
+/// Provider APIs accept only these characters in a function name.
+fn portable_tool_name(name: &str) -> String {
+    let name = name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' => c,
+            _ => '_',
+        })
+        .take(64)
+        .collect::<String>();
+    if name.is_empty() {
+        "tool".into()
+    } else {
+        name
+    }
+}
+
+/// Tool arguments as a JSON object. Codex writes function arguments as a JSON
+/// string but custom tool input (`apply_patch`) as bare text.
+fn codex_arguments(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(value) if value.is_object() => raw.to_string(),
+        _ => serde_json::json!({ "input": raw }).to_string(),
+    }
+}
+
+/// Tool output text. Older Codex wrapped it as `{"output": …, "metadata": …}`
+/// inside the string.
+fn codex_output_text(value: Option<&serde_json::Value>) -> String {
+    let text = value.map(content_text).unwrap_or_default();
+    if !text.trim_start().starts_with('{') {
+        return text;
+    }
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .filter(|wrapped| wrapped.get("metadata").is_some())
+        .and_then(|wrapped| {
+            wrapped
+                .get("output")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or(text)
+}
+
+fn codex_item(value: &serde_json::Value) -> Option<CodexItem> {
+    // Older Codex versions wrote fields at the top level; current ones wrap
+    // them in `payload`. Only the wrapped form names the item type.
+    let payload = value.get("payload").filter(|p| p.is_object());
+    let item = payload.unwrap_or(value);
+    let text = |key: &str| item.get(key).and_then(serde_json::Value::as_str);
+    let call_id = || {
+        text("call_id")
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    };
+    let kind = payload.map_or(Some("message"), |_| text("type"));
+    match kind? {
+        "message" => {
+            let role = match text("role")? {
+                "user" => Role::User,
+                "assistant" => Role::Assistant,
+                _ => return None,
+            };
+            let text = content_text(item.get("content")?);
+            if text.trim().is_empty() || (role == Role::User && is_noise_user_text(&text)) {
+                return None;
+            }
+            Some(CodexItem::Message { role, text })
+        }
+        "function_call" => Some(CodexItem::Call {
+            id: call_id()?,
+            name: portable_tool_name(text("name")?),
+            arguments: codex_arguments(text("arguments").unwrap_or_default()),
+        }),
+        "custom_tool_call" => Some(CodexItem::Call {
+            id: call_id()?,
+            name: portable_tool_name(text("name")?),
+            arguments: codex_arguments(text("input").unwrap_or_default()),
+        }),
+        "local_shell_call" => Some(CodexItem::Call {
+            id: call_id()?,
+            name: "local_shell".into(),
+            arguments: item
+                .get("action")
+                .filter(|action| action.is_object())
+                .map_or_else(|| "{}".into(), serde_json::Value::to_string),
+        }),
+        "function_call_output" | "custom_tool_call_output" => Some(CodexItem::Output {
+            id: call_id()?,
+            text: codex_output_text(item.get("output")),
+        }),
+        _ => None,
+    }
+}
+
+/// How one Codex item lands in the transcript.
+#[derive(Debug, PartialEq, Eq)]
+enum CodexStep {
+    /// A message of its own.
+    Push,
+    /// A call that joins the assistant message right before it.
+    Merge,
+    /// An output whose call is not in the assistant message it follows.
+    Drop,
+}
+
+/// Codex writes one record per call; Wisp messages hold an assistant turn
+/// with all its calls, followed by their results. The parser and the local
+/// message counter share these rules, and `CODEX_COUNT_AWK` repeats them for
+/// remote scans: the three must agree, or a conversation that did not change
+/// shows up as updatable.
+#[derive(Default)]
+struct CodexFlow {
+    open_assistant: bool,
+    pending: HashSet<String>,
+}
+
+impl CodexFlow {
+    fn step(&mut self, item: &CodexItem) -> CodexStep {
+        match item {
+            CodexItem::Message { role, .. } => {
+                self.pending.clear();
+                self.open_assistant = *role == Role::Assistant;
+                CodexStep::Push
+            }
+            CodexItem::Call { id, .. } => {
+                let merge = self.open_assistant;
+                if !merge {
+                    self.pending.clear();
+                }
+                self.open_assistant = true;
+                self.pending.insert(id.clone());
+                if merge {
+                    CodexStep::Merge
+                } else {
+                    CodexStep::Push
+                }
+            }
+            CodexItem::Output { id, .. } => {
+                if !self.pending.remove(id) {
+                    return CodexStep::Drop;
+                }
+                self.open_assistant = false;
+                CodexStep::Push
+            }
+        }
+    }
+}
+
+/// [`CodexFlow`] over raw lines, for hosts where only a POSIX `awk` is
+/// certain. Quotes inside a JSON string are escaped, so the patterns match
+/// record fields only.
+const CODEX_COUNT_AWK: &str = r#"
+    function call_id() {
+      if (!match($0, /"call_id":"[^"]*"/)) return ""
+      return substr($0, RSTART + 11, RLENGTH - 12)
+    }
+    !/"type":"response_item"/ { next }
+    /"type":"message"/ && ( /"role":"user"/ || /"role":"assistant"/ ) {
+      if ( /"role":"user"/ && (index($0, "<environment_context>") || index($0, "AGENTS.md instructions") || index($0, "<user_instructions>")) ) next
+      split("", pending)
+      open = /"role":"assistant"/ ? 1 : 0
+      count++
+      next
+    }
+    /"type":"(function_call|custom_tool_call|local_shell_call)"/ {
+      id = call_id()
+      if (id == "") next
+      if (!open) { split("", pending); count++ }
+      open = 1
+      pending[id] = 1
+      next
+    }
+    /"type":"(function_call_output|custom_tool_call_output)"/ {
+      id = call_id()
+      if (id == "" || !(id in pending)) next
+      delete pending[id]
+      open = 0
+      count++
+    }
+    END { print count + 0 }
+"#;
+
 fn parse_codex_jsonl(jsonl: &str) -> ParsedSession {
     let mut session = ParsedSession::default();
+    let mut flow = CodexFlow::default();
+    let mut tool_names = HashMap::<String, String>::new();
     for line in jsonl.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -251,24 +476,52 @@ fn parse_codex_jsonl(jsonl: &str) -> ParsedSession {
                 }
             }
             Some("response_item") => {
-                if value.get("payload").is_some()
-                    && payload.get("type").and_then(serde_json::Value::as_str) != Some("message")
-                {
-                    continue;
-                }
-                let role = match payload.get("role").and_then(serde_json::Value::as_str) {
-                    Some("user") => Role::User,
-                    Some("assistant") => Role::Assistant,
-                    _ => continue,
-                };
-                let Some(content) = payload.get("content") else {
+                let Some(item) = codex_item(&value) else {
                     continue;
                 };
-                let text = content_text(content);
-                if text.trim().is_empty() || (role == Role::User && is_noise_user_text(&text)) {
-                    continue;
+                let step = flow.step(&item);
+                match item {
+                    CodexItem::Message { role, text } => {
+                        push_message(&mut session, role, text, ts_ms, vec![], None, None);
+                    }
+                    CodexItem::Call {
+                        id,
+                        name,
+                        arguments,
+                    } => {
+                        tool_names.insert(id.clone(), name.clone());
+                        let call = ToolCall {
+                            id,
+                            kind: "function".into(),
+                            function: FunctionCall { name, arguments },
+                        };
+                        match session.messages.last_mut() {
+                            Some(last) if step == CodexStep::Merge => last.tool_calls.push(call),
+                            _ => push_message(
+                                &mut session,
+                                Role::Assistant,
+                                String::new(),
+                                ts_ms,
+                                vec![call],
+                                None,
+                                None,
+                            ),
+                        }
+                    }
+                    CodexItem::Output { id, text } if step == CodexStep::Push => {
+                        let name = tool_names.get(&id).cloned();
+                        push_message(
+                            &mut session,
+                            Role::Tool,
+                            text,
+                            ts_ms,
+                            vec![],
+                            Some(id),
+                            name,
+                        );
+                    }
+                    CodexItem::Output { .. } => continue,
                 }
-                push_message(&mut session, role, text, ts_ms, vec![], None, None);
             }
             _ => continue,
         }
@@ -379,7 +632,7 @@ fn parse_claude_jsonl(jsonl: &str) -> ParsedSession {
     session
 }
 
-fn parse_jsonl(provider: ImportProvider, jsonl: &str) -> ParsedSession {
+pub(crate) fn parse_jsonl(provider: ImportProvider, jsonl: &str) -> ParsedSession {
     match provider {
         ImportProvider::Codex => parse_codex_jsonl(jsonl),
         ImportProvider::Claude => parse_claude_jsonl(jsonl),
@@ -648,6 +901,7 @@ fn metadata_from_codex_file(
     let mut created_at_ms = 0;
     let mut last_active_at_ms = 0;
     let mut message_count = 0_usize;
+    let mut flow = CodexFlow::default();
 
     loop {
         line.clear();
@@ -676,27 +930,20 @@ fn metadata_from_codex_file(
                 }
             }
             Some("response_item") => {
-                let payload = value
-                    .get("payload")
-                    .filter(|p| p.is_object())
-                    .unwrap_or(&value);
-                if value.get("payload").is_some()
-                    && payload.get("type").and_then(serde_json::Value::as_str) != Some("message")
-                {
+                let Some(item) = codex_item(&value) else {
                     continue;
-                }
-                let role = match payload.get("role").and_then(serde_json::Value::as_str) {
-                    Some("user") => Role::User,
-                    Some("assistant") => Role::Assistant,
-                    _ => continue,
                 };
-                let text = payload.get("content").map(content_text).unwrap_or_default();
-                if text.trim().is_empty() || (role == Role::User && is_noise_user_text(&text)) {
-                    continue;
+                if flow.step(&item) == CodexStep::Push {
+                    message_count += 1;
                 }
-                message_count += 1;
-                if role == Role::User && first_user.is_none() {
-                    first_user = codex_title_text(&text);
+                if let CodexItem::Message {
+                    role: Role::User,
+                    text,
+                } = &item
+                {
+                    if first_user.is_none() {
+                        first_user = codex_title_text(text);
+                    }
                 }
             }
             _ => {}
@@ -942,13 +1189,7 @@ else
 )
 fi
 message_count=$(
-  awk '
-    /"type":"response_item"/ && /"type":"message"/ && ( /"role":"user"/ || /"role":"assistant"/ ) {{
-      if ( /"role":"user"/ && (index($0, "<environment_context>") || index($0, "AGENTS.md instructions") || index($0, "<user_instructions>")) ) next
-      count++
-    }}
-    END {{ print count + 0 }}
-  ' "$file" 2>/dev/null
+  awk '{CODEX_COUNT_AWK}  ' "$file" 2>/dev/null
 )
 case "$message_count" in ''|*[!0-9]*) message_count=0 ;; esac
 metadata=$(printf '%s\n{{"type":"wisp_metadata","message_count":%s}}' "$metadata" "$message_count")
@@ -983,7 +1224,7 @@ printf '\000'"#
     )
 }
 
-fn shell_single_quote(value: &str) -> String {
+pub(crate) fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
@@ -1064,7 +1305,7 @@ head -c "$size" "$file""#
     ))
 }
 
-fn run_context_script(
+pub(crate) fn run_context_script(
     provider: ImportProvider,
     context: &ExecutionContext,
     script: &str,
@@ -1089,7 +1330,7 @@ fn run_context_script(
     Ok(output.stdout)
 }
 
-fn protocol_payload<'a>(stdout: &'a [u8], marker: &str) -> Result<&'a [u8], String> {
+pub(crate) fn protocol_payload<'a>(stdout: &'a [u8], marker: &str) -> Result<&'a [u8], String> {
     let marker = marker.as_bytes();
     stdout
         .windows(marker.len())
@@ -1098,7 +1339,10 @@ fn protocol_payload<'a>(stdout: &'a [u8], marker: &str) -> Result<&'a [u8], Stri
         .ok_or_else(|| "Session source returned an invalid response".into())
 }
 
-fn take_nul_field<'a>(payload: &'a [u8], cursor: &mut usize) -> Result<&'a [u8], String> {
+pub(crate) fn take_nul_field<'a>(
+    payload: &'a [u8],
+    cursor: &mut usize,
+) -> Result<&'a [u8], String> {
     let rest = payload
         .get(*cursor..)
         .ok_or_else(|| "Session source returned an incomplete response".to_string())?;
@@ -1364,13 +1608,13 @@ async fn list_candidates(
     for candidate in candidates {
         let import_key = provider.import_key(&candidate.metadata.session_id);
         // Same precedence as `existing_import`: project-scoped key, then legacy.
-        let state = match imports
+        let imported = imports
             .get(&crate::session_import::project_import_key(
                 project,
                 &import_key,
             ))
-            .or_else(|| imports.get(&import_key))
-        {
+            .or_else(|| imports.get(&import_key));
+        let state = match imported {
             Some((_, stored)) => {
                 if candidate.changed_since_import
                     || candidate.metadata.message_count as i64 > *stored
@@ -1390,6 +1634,7 @@ async fn list_candidates(
             message_count: candidate.metadata.message_count,
             last_active_at: candidate.metadata.last_active_at_ms / 1000,
             state: state.to_string(),
+            imported_session_id: imported.map(|(frame_id, _)| frame_id.clone()),
         });
     }
     out.sort_by(|a, b| b.last_active_at.cmp(&a.last_active_at));
@@ -1474,6 +1719,54 @@ async fn ensure_import_folder(
     Ok(id)
 }
 
+/// Split a recorded `source_path` into its context id and transcript path.
+/// Remote paths are absolute POSIX paths, so the first `:/` ends the context
+/// id; a local path is stored bare (including Windows `C:\\…`).
+pub(crate) fn split_source_path(source_path: &str) -> (&str, &str) {
+    if source_path.starts_with("ssh:") || source_path.starts_with("wsl:") {
+        if let Some(end) = source_path.find(":/") {
+            return (&source_path[..end], &source_path[end + 1..]);
+        }
+    }
+    ("local", source_path)
+}
+
+/// User and assistant turns, the part of a transcript that identifies it.
+/// Tool records are left out: earlier imports did not keep them.
+fn conversation_turns(messages: &[Message]) -> Vec<(Role, String)> {
+    messages
+        .iter()
+        .filter(|message| matches!(message.role, Role::User | Role::Assistant))
+        .map(|message| (message.role, message.content.as_text().trim().to_string()))
+        .filter(|(_, text)| !text.is_empty())
+        .collect()
+}
+
+/// What the transcript says about where it ran, kept with the import so its
+/// results can be found again.
+pub(crate) async fn record_origin(
+    store: &Store,
+    frame_id: &str,
+    source_path: &str,
+    parsed: &ParsedSession,
+) -> Result<(), String> {
+    store
+        .record_external_session_origin(&wisp_store::ExternalSessionOrigin {
+            frame_id: frame_id.to_string(),
+            source_path: source_path.to_string(),
+            context_id: Some(split_source_path(source_path).0.to_string()),
+            cwd: Some(parsed.cwd.clone()).filter(|cwd| !cwd.trim().is_empty()),
+            started_at_ms: (parsed.created_at_ms > 0).then_some(parsed.created_at_ms),
+            ended_at_ms: (parsed.last_active_at_ms > 0).then_some(parsed.last_active_at_ms),
+            handoff_id: crate::handoff::marker_in(
+                parsed.messages.iter().map(|message| message.text.as_str()),
+            ),
+            result_json: None,
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
 struct ImportResult {
     frame_id: String,
     outcome: &'static str,
@@ -1554,13 +1847,27 @@ async fn import_session_jsonl(
             .await
             .map_err(|e| e.to_string())?;
         // ponytail: only fast-forward. If the frame was continued inside Wisp
-        // it can hold more turns than the rollout; merging diverged histories
-        // is out of scope, so leave it untouched.
-        if (parsed.messages.len() as i64) <= stored {
-            return Ok(result(frame_id, "skipped"));
+        // it holds turns the rollout does not; merging diverged histories is
+        // out of scope, so leave it untouched. The count alone cannot tell:
+        // tool records make the rollout longer than a text-only import that
+        // has gained turns since.
+        let messages = to_wisp_messages(provider, &parsed);
+        let held = conversation_turns(
+            &store
+                .load_messages(&frame_id)
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+        let diverged = !conversation_turns(&messages).starts_with(&held);
+        if (parsed.messages.len() as i64) <= stored || diverged {
+            record_origin(store, &frame_id, source_path, &parsed).await?;
+            return Ok(result(
+                frame_id,
+                if diverged { "diverged" } else { "skipped" },
+            ));
         }
         store
-            .replace_messages(&frame_id, &to_wisp_messages(provider, &parsed))
+            .replace_messages(&frame_id, &messages)
             .await
             .map_err(|e| e.to_string())?;
         store
@@ -1575,6 +1882,7 @@ async fn import_session_jsonl(
             )
             .await
             .map_err(|e| e.to_string())?;
+        record_origin(store, &frame_id, source_path, &parsed).await?;
         return Ok(result(frame_id, "updated"));
     }
 
@@ -1606,6 +1914,7 @@ async fn import_session_jsonl(
         )
         .await
         .map_err(|e| e.to_string())?;
+    record_origin(store, &frame_id, source_path, &parsed).await?;
     Ok(result(frame_id, "imported"))
 }
 
@@ -1891,8 +2200,13 @@ async fn import_sessions(
                 match result.outcome {
                     "imported" => summary.imported += 1,
                     "updated" => summary.updated += 1,
+                    "diverged" => summary.diverged += 1,
                     _ => summary.skipped += 1,
                 }
+                summary.sessions.push(ExternalImportedSession {
+                    path: path.clone(),
+                    session_id: result.frame_id.clone(),
+                });
                 let _ = state
                     .store
                     .mark_external_session_cache_synced(
@@ -1914,7 +2228,10 @@ async fn import_sessions(
     Ok(summary)
 }
 
-async fn source_context(store: &Store, id: &str) -> Result<Option<ExecutionContext>, String> {
+pub(crate) async fn source_context(
+    store: &Store,
+    id: &str,
+) -> Result<Option<ExecutionContext>, String> {
     let kind = ExecutionContextKind::from_id(id).map_err(|e| e.to_string())?;
     if id == "local" {
         return Ok(None);
@@ -1958,7 +2275,7 @@ fn native_import_sources(
     sources
 }
 
-async fn read_native_source(
+pub(crate) async fn read_native_source(
     store: &Store,
     provider: ImportProvider,
     context_id: &str,
@@ -2151,7 +2468,12 @@ pub(crate) async fn execute_native(
                 path: input.path,
                 source_session_id: input.source_session_id,
                 frame_id: result.frame_id,
-                status: result.outcome.into(),
+                // The native contract knows no "diverged": nothing was changed.
+                status: match result.outcome {
+                    "diverged" => "skipped",
+                    outcome => outcome,
+                }
+                .into(),
                 message_count: result.message_count as usize,
             })
             .map_err(|e| e.to_string())
@@ -2302,7 +2624,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .append_message("legacy", 1, &Message::user("Original legacy question"))
+            .append_message("legacy", 1, &Message::user("Fix the renderer crash"))
             .await
             .unwrap();
         store
@@ -2459,6 +2781,222 @@ mod tests {
         assert_eq!(parsed.created_at_ms, 1780221600000); // 2026-05-31T10:00:00Z
                                                          // +08:00 offset normalizes to 10:03:00Z.
         assert_eq!(parsed.last_active_at_ms, 1780221780000);
+    }
+
+    /// A Codex turn with parallel calls, a patch, an orphan output and records
+    /// that carry no result.
+    fn codex_tool_jsonl() -> String {
+        let item = |second: u32, payload: serde_json::Value| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "timestamp": format!("2026-05-31T10:05:{second:02}Z"),
+                    "type": "response_item",
+                    "payload": payload,
+                })
+            )
+        };
+        let mut jsonl = CODEX_JSONL.to_string();
+        for (second, payload) in [
+            serde_json::json!({"type":"function_call","name":"shell","arguments":"{\"command\":[\"ls\"]}","call_id":"c1"}),
+            serde_json::json!({"type":"function_call","name":"fs.read","arguments":"not json","call_id":"c2"}),
+            serde_json::json!({"type":"function_call_output","call_id":"c1","output":"{\"output\":\"a.csv\",\"metadata\":{\"exit_code\":0}}"}),
+            serde_json::json!({"type":"function_call_output","call_id":"c2","output":[{"type":"input_text","text":"rows"}]}),
+            serde_json::json!({"type":"reasoning","summary":[]}),
+            serde_json::json!({"type":"web_search_call","status":"completed"}),
+            serde_json::json!({"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch\n*** Add File: b.csv\n*** End Patch","call_id":"c3"}),
+            serde_json::json!({"type":"custom_tool_call_output","call_id":"c3","output":"Done"}),
+            serde_json::json!({"type":"function_call_output","call_id":"lost","output":"orphan"}),
+            serde_json::json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Wrote b.csv"}]}),
+            serde_json::json!({"type":"local_shell_call","call_id":"c4","status":"completed","action":{"type":"exec","command":["pwd"]}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            jsonl.push_str(&item(second as u32, payload));
+        }
+        jsonl
+    }
+
+    #[test]
+    fn codex_tool_records_become_paired_messages() {
+        let parsed = parse_codex_jsonl(&codex_tool_jsonl());
+        let shape = parsed
+            .messages
+            .iter()
+            .map(|m| (m.role, m.tool_calls.len(), m.tool_call_id.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shape,
+            [
+                (Role::User, 0, None),
+                // "I found the issue." carries both parallel calls.
+                (Role::Assistant, 2, None),
+                (Role::Tool, 0, Some("c1")),
+                (Role::Tool, 0, Some("c2")),
+                (Role::Assistant, 1, None),
+                (Role::Tool, 0, Some("c3")),
+                (Role::Assistant, 1, None),
+            ]
+        );
+        let calls = parsed.tool_calls().collect::<Vec<_>>();
+        assert_eq!(calls[1].function.name, "fs_read");
+        // Arguments are JSON objects whatever Codex wrote.
+        for call in &calls {
+            assert!(
+                serde_json::from_str::<serde_json::Value>(&call.function.arguments)
+                    .unwrap()
+                    .is_object()
+            );
+        }
+        assert_eq!(parsed.messages[2].text, "a.csv");
+        assert_eq!(parsed.messages[2].tool_name.as_deref(), Some("shell"));
+        assert_eq!(parsed.messages[3].text, "rows");
+        assert_eq!(parsed.messages[6].text, "Wrote b.csv");
+    }
+
+    #[test]
+    fn local_counter_agrees_with_the_parser_on_tool_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-tools.jsonl");
+        let jsonl = codex_tool_jsonl();
+        std::fs::write(&path, &jsonl).unwrap();
+        let stamp = FileStamp {
+            path: path.display().to_string(),
+            size: jsonl.len() as i64,
+            modified_at_ms: 1,
+        };
+        assert_eq!(
+            metadata_from_codex_file(&path, &stamp)
+                .unwrap()
+                .unwrap()
+                .message_count,
+            parse_codex_jsonl(&jsonl).messages.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_counter_agrees_with_the_parser_on_tool_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-tools.jsonl");
+        let jsonl = codex_tool_jsonl();
+        std::fs::write(&path, &jsonl).unwrap();
+        let output = std::process::Command::new("awk")
+            .arg(CODEX_COUNT_AWK)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            parse_codex_jsonl(&jsonl).messages.len().to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn text_only_imports_gain_tool_records_unless_continued_in_wisp() {
+        let (store, db_path) = temp_store().await;
+        let jsonl = codex_tool_jsonl();
+        // What an import before tool records held.
+        for (frame, project) in [("plain", "p"), ("continued", "q")] {
+            if project != "p" {
+                store.create_project(project, project, "/q").await.unwrap();
+            }
+            store
+                .create_frame(frame, project, "Codex", "m")
+                .await
+                .unwrap();
+            let mut held = vec![
+                Message::user("Fix the renderer crash"),
+                Message::assistant("I found \nthe issue."),
+                Message::assistant("Wrote b.csv"),
+            ];
+            if frame == "continued" {
+                held.push(Message::user("now in Wisp"));
+            }
+            store.replace_messages(frame, &held).await.unwrap();
+            store
+                .record_codex_import(
+                    &crate::session_import::project_import_key(project, "codex-abc"),
+                    frame,
+                    "ssh:gpu:/x/rollout-a.jsonl",
+                )
+                .await
+                .unwrap();
+        }
+        let source = "ssh:gpu:/home/me/.codex/sessions/rollout-a.jsonl";
+        let updated = import_session_jsonl(ImportProvider::Codex, &store, "p", "m", source, &jsonl)
+            .await
+            .unwrap();
+        assert_eq!(updated.outcome, "updated");
+        assert_eq!(store.message_count("plain").await.unwrap(), 7);
+        let origin = store
+            .external_session_origin("plain")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(origin.context_id.as_deref(), Some("ssh:gpu"));
+        assert_eq!(origin.cwd.as_deref(), Some("/home/me/project"));
+        assert_eq!(origin.started_at_ms, Some(1780221600000));
+
+        // The rollout is longer, but the user's own turn must survive.
+        let kept = import_session_jsonl(ImportProvider::Codex, &store, "q", "m", source, &jsonl)
+            .await
+            .unwrap();
+        assert_eq!(kept.outcome, "diverged");
+        assert_eq!(store.message_count("continued").await.unwrap(), 4);
+        drop(store);
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[tokio::test]
+    async fn a_handoff_marker_in_the_prompt_is_kept_with_the_import() {
+        let (store, db_path) = temp_store().await;
+        let jsonl = CODEX_JSONL.replace(
+            "Fix the renderer crash",
+            "# Rerun\\n\\nHandoff id: wisp-handoff:0123456789ab (leave this line in place)",
+        );
+        let result =
+            import_session_jsonl(ImportProvider::Codex, &store, "p", "m", "/x.jsonl", &jsonl)
+                .await
+                .unwrap();
+        let origin = store
+            .external_session_origin(&result.frame_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(origin.handoff_id.as_deref(), Some("0123456789ab"));
+        assert_eq!(origin.context_id.as_deref(), Some("local"));
+        drop(store);
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn source_paths_split_into_context_and_path() {
+        for (source, expected) in [
+            ("/home/me/a.jsonl", ("local", "/home/me/a.jsonl")),
+            (r"C:\Users\me\a.jsonl", ("local", r"C:\Users\me\a.jsonl")),
+            ("ssh:gpu:/h/a.jsonl", ("ssh:gpu", "/h/a.jsonl")),
+            (
+                "wsl:Ubuntu-24.04:/h/a:/b.jsonl",
+                ("wsl:Ubuntu-24.04", "/h/a:/b.jsonl"),
+            ),
+        ] {
+            assert_eq!(split_source_path(source), expected);
+        }
+        assert_eq!(
+            ImportProvider::of_path(r"C:\s\rollout-1.jsonl"),
+            ImportProvider::Codex
+        );
+        assert_eq!(
+            ImportProvider::of_path("/p/0af.jsonl"),
+            ImportProvider::Claude
+        );
     }
 
     #[test]
@@ -2998,7 +3536,7 @@ mod tests {
             import_session_file(ImportProvider::Codex, &store, "p", "m", &rollout)
                 .await
                 .unwrap(),
-            "skipped"
+            "diverged"
         );
         assert_eq!(store.message_count(&frame_id).await.unwrap(), 6);
 

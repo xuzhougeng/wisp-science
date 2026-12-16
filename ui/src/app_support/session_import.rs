@@ -75,6 +75,8 @@ impl SessionImportProvider {
 pub(crate) fn SessionImportModal(
     locale: RwSignal<Locale>,
     open: RwSignal<Option<SessionImportProvider>>,
+    /// Imported conversation whose result card opens above this dialog.
+    open_result: RwSignal<Option<String>>,
     on_imported: Callback<()>,
 ) -> impl IntoView {
     let items = create_rw_signal(Vec::<ExternalSessionInfo>::new());
@@ -214,6 +216,8 @@ pub(crate) fn SessionImportModal(
                         summary.updated += result.updated;
                         summary.skipped += result.skipped;
                         summary.failed += result.failed;
+                        summary.diverged += result.diverged;
+                        summary.sessions.extend(result.sessions);
                         summary.synced_paths.extend(result.synced_paths);
                     }
                     Err(_) => summary.failed += 1,
@@ -247,6 +251,14 @@ pub(crate) fn SessionImportModal(
                     &[("n", &summary.skipped.to_string())],
                 ));
             }
+            if summary.diverged > 0 {
+                message.push_str(" · ");
+                message.push_str(&tf(
+                    loc,
+                    "import.diverged",
+                    &[("n", &summary.diverged.to_string())],
+                ));
+            }
             import_notice.set(Some((message.clone(), failed)));
             if failed {
                 show_warning_toast(&message);
@@ -257,10 +269,18 @@ pub(crate) fn SessionImportModal(
                 && open.get_untracked() == Some(provider)
             {
                 let synced = summary.synced_paths.into_iter().collect::<HashSet<_>>();
+                let sessions = summary
+                    .sessions
+                    .into_iter()
+                    .map(|session| (session.path, session.session_id))
+                    .collect::<HashMap<_, _>>();
                 items.update(|rows| {
                     for item in rows {
                         if synced.contains(&item.path) {
                             item.state = "imported".into();
+                        }
+                        if let Some(session_id) = sessions.get(&item.path) {
+                            item.imported_session_id = Some(session_id.clone());
                         }
                     }
                 });
@@ -463,6 +483,12 @@ pub(crate) fn SessionImportModal(
                                                     })
                                                 }}
                                             </button>
+                                            {item.imported_session_id.clone().map(|session_id| view! {
+                                                <button type="button" class="btn-ghost codex-import-result"
+                                                    on:click=move |_| open_result.set(Some(session_id.clone()))>
+                                                    {t(loc, "result.open")}
+                                                </button>
+                                            })}
                                             <button type="button" class="btn-ghost codex-import-btn"
                                                 disabled=move || done || importing.get()
                                                 on:click=move |_| import_paths(provider, vec![import_path.clone()])>

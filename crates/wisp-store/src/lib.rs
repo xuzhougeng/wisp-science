@@ -72,6 +72,7 @@ pub use agent_workflows::{
 pub use artifacts::{logical_artifact_id, scoped_logical_artifact_id};
 pub use ask_user_requests::AskUserPoll;
 pub use assistant_tasks::{AssistantTask, ASSISTANT_TASK_STATUSES};
+pub use codex_imports::ExternalSessionOrigin;
 pub use context_epochs::{ContextEpochRecord, OpenContextEpoch, NEW_DISCUSSION_STRATEGY};
 pub use execution_contexts::FRAME_DEFAULT_EXECUTION_CONTEXT_PREFIX;
 pub use explorations::{
@@ -233,6 +234,7 @@ const MESSAGE_SEARCH_TEXT_MIGRATION_SQL: &str =
 const SESSION_EVENT_KIND_INDEXES_MIGRATION: &str = "0072_session_event_kind_indexes";
 const SESSION_EVENT_KIND_INDEXES_MIGRATION_SQL: &str =
     include_str!("../migrations/0072_session_event_kind_indexes.sql");
+const EXTERNAL_SESSION_ORIGINS_MIGRATION: &str = "0073_external_session_origins";
 
 #[derive(Clone)]
 pub struct Store {
@@ -1178,6 +1180,37 @@ impl Store {
                     }
                 }
             }
+        }
+        if !Self::migration_applied(pool, EXTERNAL_SESSION_ORIGINS_MIGRATION).await? {
+            // Nullable: rows imported earlier keep their source in
+            // `source_path` and gain the rest on their next import.
+            Self::add_columns_if_missing(
+                pool,
+                "codex_imports",
+                &[
+                    ("context_id", "TEXT"),
+                    ("cwd", "TEXT"),
+                    ("started_at_ms", "INTEGER"),
+                    ("ended_at_ms", "INTEGER"),
+                    ("handoff_id", "TEXT"),
+                    ("result_json", "TEXT"),
+                ],
+            )
+            .await?;
+            // Cached Codex message counts predate tool records. Dropping them
+            // makes the next listing rescan, so conversations imported as
+            // plain text are offered as updatable.
+            let has_cache: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_session_cache')",
+            )
+            .fetch_one(pool)
+            .await?;
+            if has_cache {
+                sqlx::query("DELETE FROM external_session_cache WHERE provider='codex'")
+                    .execute(pool)
+                    .await?;
+            }
+            Self::record_migration(pool, EXTERNAL_SESSION_ORIGINS_MIGRATION).await?;
         }
         Self::apply_context_epochs(pool).await?;
         Ok(())

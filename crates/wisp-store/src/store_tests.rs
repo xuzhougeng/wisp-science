@@ -6268,6 +6268,7 @@ async fn store_open_records_migrations_and_seeds_local_context() {
             PROJECT_DATABASE_RECOVERIES_MIGRATION.to_string(),
             MESSAGE_SEARCH_TEXT_MIGRATION.to_string(),
             SESSION_EVENT_KIND_INDEXES_MIGRATION.to_string(),
+            EXTERNAL_SESSION_ORIGINS_MIGRATION.to_string(),
             AGENT_WORKFLOW_EXECUTION_ROUNDS_MIGRATION.to_string(),
         ]
     );

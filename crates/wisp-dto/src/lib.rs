@@ -3075,6 +3075,9 @@ pub struct ExternalSessionInfo {
     pub message_count: usize,
     pub last_active_at: i64,
     pub state: String,
+    /// The Wisp conversation this one was imported into, once it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_session_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -3089,8 +3092,149 @@ pub struct ExternalImportSummary {
     pub updated: usize,
     pub skipped: usize,
     pub failed: usize,
+    /// Continued inside Wisp since the import, so left as they are.
+    #[serde(default)]
+    pub diverged: usize,
     #[serde(default)]
     pub synced_paths: Vec<String>,
+    #[serde(default)]
+    pub sessions: Vec<ExternalImportedSession>,
+}
+
+/// Which Wisp conversation one imported transcript became.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ExternalImportedSession {
+    pub path: String,
+    pub session_id: String,
+}
+
+/// Where an imported Codex or Claude Code conversation ran and what came out
+/// of it: the header of the result card. Read from the database and the
+/// project folder only, so it opens while the source server is offline.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ExternalSessionResult {
+    pub session_id: String,
+    /// "codex" or "claude".
+    pub provider: String,
+    pub provider_label: String,
+    /// "local", "ssh:…" or "wsl:…".
+    pub context_id: String,
+    pub context_label: String,
+    /// False when the source server is no longer registered in Wisp.
+    pub context_available: bool,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
+    #[serde(default)]
+    pub ended_at_ms: Option<i64>,
+    /// Project folder synced files go to, relative to the project root.
+    pub sync_dir: String,
+    #[serde(default)]
+    pub handoff: Option<ExternalSessionHandoff>,
+    #[serde(default)]
+    pub summary: Option<ExternalResultSummary>,
+    /// The conversation moved on after the summary was written.
+    #[serde(default)]
+    pub summary_stale: bool,
+}
+
+/// The handoff package a conversation was started from.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ExternalSessionHandoff {
+    pub id: String,
+    pub title: String,
+    /// Package folder relative to the project root.
+    pub folder: String,
+}
+
+/// Model-written digest of an imported conversation.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+pub struct ExternalResultSummary {
+    pub goal: String,
+    /// "done", "partial", "failed" or "unclear".
+    pub status: String,
+    pub conclusion: String,
+    #[serde(default)]
+    pub steps: Vec<String>,
+    #[serde(default)]
+    pub unfinished: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<ExternalResultFileNote>,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub created_at: i64,
+    /// End of the conversation this digest covers.
+    #[serde(default)]
+    pub source_ended_at_ms: i64,
+    /// Parts of a long transcript were left out of the evidence.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ExternalResultFileNote {
+    pub path: String,
+    pub note: String,
+    /// The model suggests bringing this file back.
+    #[serde(default)]
+    pub keep: bool,
+}
+
+/// One file an imported conversation produced or changed, on its source host.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ExternalSessionOutput {
+    /// Absolute path on the source host; what a sync request names.
+    pub path: String,
+    /// Path shown to the user: relative to the working directory inside it.
+    pub display_path: String,
+    /// "expected" (named by the handoff), "edited" (written by a recorded
+    /// tool call), "changed" (modified in the working directory while the
+    /// session ran) or "later" (modified there after it ended).
+    pub origin: String,
+    pub exists: bool,
+    #[serde(default)]
+    pub size_bytes: Option<i64>,
+    #[serde(default)]
+    pub modified_at_ms: Option<i64>,
+    /// Destination relative to the project root.
+    pub local_path: String,
+    /// "none", "synced" (the project has this copy), "outdated" (it has a
+    /// copy that differs) or "linked" (kept as a remote reference).
+    pub sync_state: String,
+    /// Over the size Wisp suggests copying.
+    #[serde(default)]
+    pub large: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+pub struct ExternalSessionOutputs {
+    pub items: Vec<ExternalSessionOutput>,
+    /// More files changed than the list holds.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Why the working directory was not searched; recorded files still list.
+    #[serde(default)]
+    pub scan_note: Option<String>,
+    /// Only SSH files can be kept as a remote link.
+    #[serde(default)]
+    pub can_link: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+pub struct ExternalOutputSyncSummary {
+    /// Source paths that are now in the project (or linked).
+    #[serde(default)]
+    pub synced: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<ExternalOutputSyncFailure>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ExternalOutputSyncFailure {
+    pub path: String,
+    pub error: String,
 }
 
 #[derive(Deserialize, Serialize, Clone)]

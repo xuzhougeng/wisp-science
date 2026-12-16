@@ -750,6 +750,13 @@ while an earlier result is being reviewed; the older report must not restart
 the task. These steps require an already configured host; automated regressions
 use a temporary store and a fake tool, with no SSH connection or real model.
 
+## Handing work to an external CLI
+
+`prepare_handoff` is not delegation: it gathers project files and a prompt into
+a folder for a Codex or Claude Code that the researcher starts by hand, and
+Wisp neither runs nor monitors it. See
+[Handing a task to Codex or Claude Code](acp-agents.md#handing-a-task-to-codex-or-claude-code).
+
 ## Agent-opened branches
 
 A conversation's Agent can also open a **branch** of its own conversation with

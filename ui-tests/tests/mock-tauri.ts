@@ -453,8 +453,48 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   (window as any).__setMockMainlineAdvanced = (value: boolean) => { mockMainlineAdvanced = Boolean(value); };
   const mockCodexSessions = [
     { path: "/mock/.codex/sessions/2026/07/01/rollout-a.jsonl", session_id: "codex-a", title: "Fix the renderer crash", cwd: "/mock/project", message_count: 12, last_active_at: 1751340000, state: "new" },
-    { path: "/mock/.codex/sessions/2026/07/02/rollout-b.jsonl", session_id: "codex-b", title: "Refactor session store", cwd: "/mock/other", message_count: 5, last_active_at: 1751426400, state: "imported" },
-  ];
+    { path: "/mock/.codex/sessions/2026/07/02/rollout-b.jsonl", session_id: "codex-b", title: "Refactor session store", cwd: "/mock/other", message_count: 5, last_active_at: 1751426400, state: "imported", imported_session_id: "imported-codex-b" },
+  ] as Array<{ path: string; session_id: string; title: string; cwd: string; message_count: number; last_active_at: number; state: string; imported_session_id?: string }>;
+  // Result card of conversations imported from Codex (`imported-codex-*`).
+  const mockSessionResult: any = {
+    provider: "codex",
+    provider_label: "Codex",
+    context_id: "ssh:gpu-server",
+    context_label: "gpu-server",
+    context_available: true,
+    cwd: "/data/run1",
+    started_at_ms: 1751340000000,
+    ended_at_ms: 1751343600000,
+    sync_dir: "imports/20250701-codex-codexaaa",
+    handoff: { id: "0123456789ab", title: "Rerun the DEG table", folder: "handoffs/20250701-rerun" },
+    summary: null,
+    summary_stale: false,
+  };
+  const mockOutput = (path: string, origin: string, extra: Record<string, unknown> = {}) => ({
+    path: `/data/run1/${path}`,
+    display_path: path,
+    origin,
+    exists: true,
+    size_bytes: 2048,
+    modified_at_ms: 1751343000000,
+    local_path: `imports/20250701-codex-codexaaa/${path}`,
+    sync_state: "none",
+    large: false,
+    ...extra,
+  });
+  const mockSessionOutputs: any = {
+    items: [
+      mockOutput("outputs/deg.csv", "expected"),
+      mockOutput("outputs/report.md", "expected", { exists: false, size_bytes: null, modified_at_ms: null }),
+      mockOutput("run.py", "edited"),
+      mockOutput("figures/volcano.pdf", "changed"),
+      mockOutput("counts.h5ad", "changed", { size_bytes: 5 * 1024 ** 3, large: true }),
+    ],
+    truncated: false,
+    scan_note: null,
+    can_link: true,
+  };
+  (window as any).__mockSessionOutputs = mockSessionOutputs;
   const mockClaudeSessions = Array.from({ length: 27 }, (_, index) => ({
     path: `/mock/.claude/projects/mock-project/claude-${String(index + 1).padStart(2, "0")}.jsonl`,
     session_id: `claude-${String(index + 1).padStart(2, "0")}`,
@@ -3302,6 +3342,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             for (const item of mockCodexSessions) {
               if (paths.includes(item.path) && item.state !== "imported") {
                 item.state = "imported";
+                item.imported_session_id = `imported-${item.session_id}`;
                 imported += 1;
                 syncedPaths.push(item.path);
                 if (!mockFolders.some((folder) => folder.name.toLowerCase() === "codex")) {
@@ -3319,8 +3360,45 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
                 }
               }
             }
-            return { imported, updated: 0, skipped: paths.length - imported, failed: 0, synced_paths: syncedPaths };
+            return { imported, updated: 0, skipped: paths.length - imported, failed: 0, synced_paths: syncedPaths, diverged: 0, sessions: mockCodexSessions.filter((item) => syncedPaths.includes(item.path)).map((item) => ({ path: item.path, session_id: item.imported_session_id })) };
           }
+          case "external_session_result": {
+            const sessionId = String(arg("sessionId") ?? "");
+            return sessionId.startsWith("imported-codex-")
+              ? { ...mockSessionResult, session_id: sessionId }
+              : null;
+          }
+          case "list_external_session_outputs":
+            return structuredClone(mockSessionOutputs);
+          case "sync_external_session_outputs": {
+            const paths = (plain(arg("paths")) ?? []) as string[];
+            const failed: Array<{ path: string; error: string }> = [];
+            const synced: string[] = [];
+            for (const path of paths) {
+              if (path.endsWith("run.py")) {
+                failed.push({ path, error: "session_result_copy_edited:imports/20250701-codex-codexaaa/run.py" });
+                continue;
+              }
+              const item = mockSessionOutputs.items.find((row: any) => row.path === path);
+              if (item) item.sync_state = arg("link") ? "linked" : "synced";
+              synced.push(path);
+            }
+            return { synced, failed };
+          }
+          case "summarize_external_session":
+            mockSessionResult.summary = {
+              goal: "Rerun the DEG table with the corrected design",
+              status: "partial",
+              conclusion: "412 genes pass at FDR 0.05.",
+              steps: ["Refit the model with batch as a covariate"],
+              unfinished: ["The report was not written"],
+              files: [{ path: "/data/run1/figures/volcano.pdf", note: "Volcano plot", keep: true }],
+              model: "mock-model",
+              created_at: 1751350000,
+              source_ended_at_ms: 1751343600000,
+              truncated: false,
+            };
+            return { ...mockSessionResult, session_id: String(arg("sessionId")) };
           case "import_claude_sessions": {
             if (nextSessionImportDelayMs > 0) {
               const delay = nextSessionImportDelayMs;
