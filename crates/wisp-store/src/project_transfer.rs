@@ -941,6 +941,10 @@ async fn copy_publication_children(
     if attached_table_exists(tx, "research_recaps").await? {
         sqlx::query("INSERT INTO research_recaps(id,project_id,day_start,status,recap_json,created_at,updated_at) SELECT id,project_id,day_start,status,recap_json,created_at,updated_at FROM transfer.research_recaps WHERE project_id=?").bind(project_id).execute(&mut **tx).await?;
     }
+    // What each execution left in its result files; older bundles have none.
+    if attached_table_exists(tx, "execution_outputs").await? {
+        sqlx::query("INSERT INTO execution_outputs(execution_id,path,sha256,size_bytes) SELECT o.execution_id,o.path,o.sha256,o.size_bytes FROM transfer.execution_outputs o JOIN transfer.execution_log e ON e.id=o.execution_id WHERE e.frame_id IN (SELECT id FROM transfer.frames WHERE project_id=?)").bind(project_id).execute(&mut **tx).await?;
+    }
     // Private memos travel with the project bundle; older bundles have none.
     if attached_table_exists(tx, "project_memos").await? {
         sqlx::query("INSERT INTO project_memos(id,project_id,title,body,pinned,created_at,updated_at) SELECT id,project_id,title,body,pinned,created_at,updated_at FROM transfer.project_memos WHERE project_id=?").bind(project_id).execute(&mut **tx).await?;
@@ -1496,6 +1500,7 @@ impl Store {
             ("research_archive_continuations", "*", "frame_id"),
             ("research_recaps", "*", "id"),
             ("project_memos", "*", "id"),
+            ("execution_outputs", "*", "execution_id,path"),
         ];
         let options = SqliteConnectOptions::new()
             .filename(database)
@@ -1514,7 +1519,10 @@ impl Store {
             .await?;
             // Tables added after this format shipped count only once they hold
             // rows, so an upgrade alone never changes a published fingerprint.
-            let late = matches!(*table, "research_recaps" | "project_memos");
+            let late = matches!(
+                *table,
+                "research_recaps" | "project_memos" | "execution_outputs"
+            );
             if !exists
                 || (late
                     && !sqlx::query_scalar::<_, bool>(&format!(
@@ -3063,5 +3071,70 @@ mod tests {
         for path in [source_path, first_path, second_path, edited_path] {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[tokio::test]
+    async fn checksums_of_what_code_wrote_travel_with_the_project_and_count_as_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let source = Store::open(&root.path().join("source.sqlite"))
+            .await
+            .unwrap();
+        source.create_project("p", "Study", "study").await.unwrap();
+        source.create_frame("f", "p", "agent", "m").await.unwrap();
+        source
+            .insert_execution_log(&crate::ExecLog {
+                id: "cell".into(),
+                frame_id: "f".into(),
+                cell_index: 1,
+                tool: "python".into(),
+                language: "python".into(),
+                source: "plot()".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: vec!["a.png".into()],
+                files_read: Vec::new(),
+                env_hash: None,
+            })
+            .await
+            .unwrap();
+        let before = root.path().join("before.sqlite");
+        source.export_project_database("p", &before).await.unwrap();
+        source
+            .record_execution_outputs(
+                "cell",
+                &[crate::ExecutionOutput {
+                    path: "a.png".into(),
+                    sha256: "a".repeat(64),
+                    size_bytes: 8,
+                }],
+            )
+            .await
+            .unwrap();
+        let after = root.path().join("after.sqlite");
+        source.export_project_database("p", &after).await.unwrap();
+        assert_ne!(
+            Store::portable_project_database_hash(&before)
+                .await
+                .unwrap(),
+            Store::portable_project_database_hash(&after).await.unwrap()
+        );
+
+        let target = Store::open(&root.path().join("target.sqlite"))
+            .await
+            .unwrap();
+        target
+            .import_project_database(&after, "p", Path::new("imported"))
+            .await
+            .unwrap();
+        let found = target
+            .producing_execution("p", "a.png", Some(&"a".repeat(64)), i64::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(found.content_matched);
+        source.pool.close().await;
+        target.pool.close().await;
     }
 }

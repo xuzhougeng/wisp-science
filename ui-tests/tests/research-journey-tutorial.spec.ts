@@ -74,6 +74,7 @@ for (const locale of ["zh", "en"]) {
     await expect(journey).toContainText(title);
     await page.keyboard.press("Escape");
     await page.locator(".sidebar").getByRole("button", { name: tr("论文整理", "Publication"), exact: true }).click();
+    await page.getByRole("button", { name: tr("来源明细", "Evidence"), exact: true }).click();
     await expect(page.getByTestId("publication-evidence-card")).toBeVisible();
     await shot("05-publication");
   });

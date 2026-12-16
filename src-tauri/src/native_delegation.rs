@@ -266,8 +266,14 @@ pub(crate) async fn run_native_agent_with_approval(
         tokio::sync::mpsc::unbounded_channel::<wisp_core::ProvenanceRecord>();
     let provenance_store = store.clone();
     let provenance_frame_id = child_frame_id.to_string();
+    let provenance_root = project_root.to_path_buf();
     let provenance_task = tokio::spawn(async move {
         while let Some(record) = provenance_rx.recv().await {
+            let outputs = wisp_runs::execution_outputs::measure_in_background(
+                &provenance_root,
+                &record.files_written,
+            )
+            .await;
             let log = ExecLog {
                 id: uuid::Uuid::new_v4().to_string(),
                 frame_id: provenance_frame_id.clone(),
@@ -290,6 +296,7 @@ pub(crate) async fn run_native_agent_with_approval(
                 env_hash: None,
             };
             provenance_store.insert_execution_log(&log).await?;
+            wisp_runs::execution_outputs::keep(&provenance_store, &log.id, &outputs).await;
         }
         anyhow::Ok(())
     });

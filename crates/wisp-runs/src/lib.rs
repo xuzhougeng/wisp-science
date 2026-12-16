@@ -7,11 +7,14 @@
 pub mod background;
 pub mod browser;
 pub mod context_probe;
+pub mod execution_outputs;
 pub mod exploration_isolation;
 pub mod harvest;
 pub mod mime;
 pub mod openssh;
 pub mod paper_evidence;
+pub mod paper_export;
+pub mod paper_results;
 pub mod publication_capsule;
 pub mod publication_reproduction;
 pub mod remote_file;

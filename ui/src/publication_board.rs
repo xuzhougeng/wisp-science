@@ -1,0 +1,902 @@
+//! The paper's figures and tables at a glance, and the project's results
+//! that could still join them.
+//!
+//! This is where a paper is put together at the end of a project: nothing
+//! has to be registered first, one click puts a result into the paper, and a
+//! figure that was made again since says so.
+
+use crate::app_support::{compose_icon, fill_thumbnail, format_relative_time};
+use crate::bindings::invoke_checked;
+use crate::dto::{
+    PaperExportInfo, PaperResultInfo, PaperResultsInfo, PublicationEvidenceBinding,
+    PublicationItemInfo, PublicationLineageInfo, PublicationWorkspaceInfo,
+};
+use crate::i18n::{t, tf, Locale};
+use crate::publication::{error_text, invoke_workspace, manuscript_rows};
+use crate::text::{event_target_value, format_bytes, unique_dom_id};
+use leptos::*;
+use serde_wasm_bindgen::to_value;
+use wasm_bindgen::JsValue;
+
+/// What the page keeps while the board is drawn again after every change.
+#[derive(Clone, Copy)]
+pub(crate) struct BoardState {
+    pub workspace: RwSignal<Option<PublicationWorkspaceInfo>>,
+    pub publication_id: RwSignal<String>,
+    pub revision_id: RwSignal<String>,
+    pub selected_item_id: RwSignal<Option<String>>,
+    pub busy: RwSignal<bool>,
+    pub error: RwSignal<Option<String>>,
+    pub offered: RwSignal<Option<PaperResultsInfo>>,
+    pub query: RwSignal<String>,
+    /// The item being renamed, and the title typed so far.
+    pub renaming: RwSignal<Option<String>>,
+    pub new_title: RwSignal<String>,
+    /// The item whose removal waits for a second click.
+    pub removing: RwSignal<Option<String>>,
+    /// The last export, with the version it was made from.
+    pub exported: RwSignal<Option<(String, PaperExportInfo)>>,
+}
+
+impl BoardState {
+    pub(crate) fn new(
+        workspace: RwSignal<Option<PublicationWorkspaceInfo>>,
+        publication_id: RwSignal<String>,
+        revision_id: RwSignal<String>,
+        selected_item_id: RwSignal<Option<String>>,
+        busy: RwSignal<bool>,
+        error: RwSignal<Option<String>>,
+    ) -> Self {
+        Self {
+            workspace,
+            publication_id,
+            revision_id,
+            selected_item_id,
+            busy,
+            error,
+            offered: create_rw_signal(None),
+            query: create_rw_signal(String::new()),
+            renaming: create_rw_signal(None),
+            new_title: create_rw_signal(String::new()),
+            removing: create_rw_signal(None),
+            exported: create_rw_signal(None),
+        }
+    }
+
+    /// Closes what Escape closes on the board; false when nothing is open.
+    pub(crate) fn close_topmost(&self) -> bool {
+        if self.renaming.get_untracked().is_some() {
+            self.renaming.set(None);
+        } else if self.removing.get_untracked().is_some() {
+            self.removing.set(None);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn invoke(&self, command: &'static str, args: serde_json::Value) {
+        self.removing.set(None);
+        invoke_workspace(
+            command,
+            args,
+            self.workspace,
+            self.publication_id,
+            self.revision_id,
+            self.selected_item_id,
+            self.busy,
+            self.error,
+            |_| {},
+        );
+    }
+
+    fn change_item(&self, item: &str, change: &str, title: &str) {
+        self.invoke(
+            "change_paper_item",
+            serde_json::json!({ "input": {
+                "revisionId": self.revision_id.get_untracked(),
+                "itemId": item,
+                "change": change,
+                "title": title,
+            }}),
+        );
+    }
+
+    /// Takes each of these files at the content it has now.
+    fn refresh_files(self, mut bindings: Vec<String>) {
+        let Some(binding) = bindings.pop() else {
+            return;
+        };
+        invoke_workspace(
+            "change_paper_evidence",
+            serde_json::json!({ "bindingId": binding, "change": "refresh" }),
+            self.workspace,
+            self.publication_id,
+            self.revision_id,
+            self.selected_item_id,
+            self.busy,
+            self.error,
+            move |done| {
+                if done {
+                    self.refresh_files(bindings);
+                }
+            },
+        );
+    }
+
+    /// Reads again which results the paper does not use yet, whenever the
+    /// paper changes.
+    pub(crate) fn watch_offered(self) {
+        let asked = store_value(0_u64);
+        create_effect(move |_| {
+            let wanted = self.workspace.with(|workspace| {
+                let workspace = workspace.as_ref()?;
+                match &workspace.revision {
+                    // A finalized version takes no more results.
+                    Some(revision) => {
+                        (revision.state == "draft").then(|| Some(revision.id.clone()))
+                    }
+                    None => Some(None),
+                }
+            });
+            asked.update_value(|asked| *asked += 1);
+            let ask = asked.get_value();
+            let Some(revision) = wanted else {
+                self.offered.set(None);
+                return;
+            };
+            spawn_local(async move {
+                let args = to_value(&serde_json::json!({ "revisionId": revision }))
+                    .unwrap_or(JsValue::UNDEFINED);
+                let answer = invoke_checked("list_paper_results", args).await;
+                if asked.try_get_value() != Some(ask) {
+                    return;
+                }
+                match answer.map_err(error_text).and_then(|value| {
+                    serde_wasm_bindgen::from_value::<PaperResultsInfo>(value)
+                        .map_err(|error| error.to_string())
+                }) {
+                    Ok(offered) => self.offered.set(Some(offered)),
+                    Err(message) => {
+                        self.offered.set(Some(PaperResultsInfo::default()));
+                        self.error.set(Some(message));
+                    }
+                }
+            });
+        });
+    }
+
+    fn export(self, locale: Locale) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.error.set(None);
+        let revision = self.revision_id.get_untracked();
+        spawn_local(async move {
+            let args = to_value(&serde_json::json!({
+                "revisionId": revision,
+                "chinese": locale == Locale::Zh,
+            }))
+            .unwrap_or(JsValue::UNDEFINED);
+            let answer = invoke_checked("export_paper", args)
+                .await
+                .map_err(error_text)
+                .and_then(|value| {
+                    serde_wasm_bindgen::from_value::<Option<PaperExportInfo>>(value)
+                        .map_err(|error| error.to_string())
+                });
+            match answer {
+                Ok(Some(info)) => self.exported.set(Some((revision, info))),
+                // No folder was picked.
+                Ok(None) => {}
+                Err(message) => self.error.set(Some(message)),
+            }
+            self.busy.set(false);
+        });
+    }
+}
+
+fn is_image(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "svg" | "webp"
+        )
+    })
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, extension)| extension.to_uppercase())
+        .unwrap_or_default()
+}
+
+/// An image shown small; any other file by its type.
+#[component]
+fn Thumbnail(path: Option<String>, name: String, table: bool) -> impl IntoView {
+    let dom_id = unique_dom_id("paper-thumb");
+    if let Some(path) = path.filter(|_| is_image(&name)) {
+        fill_thumbnail(path, dom_id.clone());
+    }
+    view! {
+        <span class="paper-thumb" id=dom_id aria-hidden="true">
+            <span class="paper-thumb-type">
+                {compose_icon(if table { "table" } else { "image" })}
+                {extension(&name)}
+            </span>
+        </span>
+    }
+}
+
+/// What a figure or table still needs before the paper can go out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// It has no file yet.
+    Empty,
+    /// A file was made again since it was put into the paper.
+    Changed,
+    /// Nothing recorded says how a file was made.
+    Unrecorded,
+    /// A file left the project folder; the paper keeps its copy.
+    Missing,
+    Likely,
+    Exact,
+}
+
+impl Standing {
+    fn needs_work(self) -> bool {
+        matches!(self, Self::Empty | Self::Changed | Self::Unrecorded)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Changed => "changed",
+            Self::Unrecorded => "unrecorded",
+            Self::Missing => "missing",
+            Self::Likely => "likely",
+            Self::Exact => "exact",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Card {
+    item: PublicationItemInfo,
+    /// The file that stands for it, the one that can be shown first.
+    file: Option<(PublicationEvidenceBinding, Option<PublicationLineageInfo>)>,
+    names: Vec<String>,
+    changed: Vec<String>,
+    standing: Standing,
+    first: bool,
+    last: bool,
+}
+
+fn is_on_board(kind: &str) -> bool {
+    matches!(kind, "figure" | "table" | "supplement")
+}
+
+fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
+    let rows: Vec<PublicationItemInfo> = manuscript_rows(&workspace.items)
+        .into_iter()
+        .map(|(item, _)| item)
+        .filter(|item| is_on_board(&item.kind))
+        .collect();
+    let lineage_of = |binding: &PublicationEvidenceBinding| {
+        workspace
+            .lineage
+            .iter()
+            .find(|lineage| lineage.binding_id == binding.id)
+            .cloned()
+    };
+    let state_of = |binding: &PublicationEvidenceBinding| {
+        workspace
+            .evidence_files
+            .iter()
+            .find(|file| file.binding_id == binding.id)
+            .map(|file| file.state.as_str())
+    };
+    rows.iter()
+        .map(|item| {
+            let beside: Vec<&PublicationItemInfo> = rows
+                .iter()
+                .filter(|other| {
+                    other.kind == item.kind && other.parent_item_id == item.parent_item_id
+                })
+                .collect();
+            let mut files: Vec<_> = workspace
+                .bindings
+                .iter()
+                .filter(|binding| {
+                    binding.item_id.as_deref() == Some(&item.id)
+                        && binding.source_kind == "artifact_version"
+                        && binding.selection_state == "selected"
+                })
+                .map(|binding| (binding.clone(), lineage_of(binding)))
+                .collect();
+            let name = |lineage: &Option<PublicationLineageInfo>| {
+                lineage
+                    .as_ref()
+                    .map(|lineage| lineage.source_label.clone())
+                    .unwrap_or_default()
+            };
+            files.sort_by_key(|(_, lineage)| !is_image(&name(lineage)));
+            let changed: Vec<String> = files
+                .iter()
+                .filter(|(binding, _)| state_of(binding) == Some("changed"))
+                .map(|(binding, _)| binding.id.clone())
+                .collect();
+            let recorded = |lineage: &Option<PublicationLineageInfo>| {
+                lineage.as_ref().is_some_and(|lineage| {
+                    lineage.producing_run_id.is_some() || lineage.producing_execution_id.is_some()
+                })
+            };
+            let standing = if files.is_empty() {
+                Standing::Empty
+            } else if !changed.is_empty() {
+                Standing::Changed
+            } else if files.iter().any(|(_, lineage)| !recorded(lineage)) {
+                Standing::Unrecorded
+            } else if files
+                .iter()
+                .any(|(binding, _)| state_of(binding) == Some("missing"))
+            {
+                Standing::Missing
+            } else if files.iter().all(|(_, lineage)| {
+                lineage
+                    .as_ref()
+                    .is_some_and(|lineage| lineage.quality == "exact")
+            }) {
+                Standing::Exact
+            } else {
+                Standing::Likely
+            };
+            Card {
+                first: beside.first().is_some_and(|other| other.id == item.id),
+                last: beside.last().is_some_and(|other| other.id == item.id),
+                names: files.iter().map(|(_, lineage)| name(lineage)).collect(),
+                file: files.into_iter().next(),
+                item: item.clone(),
+                changed,
+                standing,
+            }
+        })
+        .collect()
+}
+
+/// Where a file came from, in one line.
+fn made_by(locale: Locale, lineage: &PublicationLineageInfo) -> Option<String> {
+    if lineage.producing_run_id.is_none() && lineage.producing_execution_id.is_none() {
+        return None;
+    }
+    let counts = tf(
+        locale,
+        "publication.board.counts",
+        &[
+            ("code", &lineage.code_snapshot_count.to_string()),
+            ("inputs", &lineage.run_input_count.to_string()),
+        ],
+    );
+    let title = lineage
+        .producing_run_title
+        .clone()
+        .or_else(|| lineage.producing_session_title.clone());
+    Some(match title {
+        Some(title) => format!("{title} · {counts}"),
+        None => counts,
+    })
+}
+
+#[component]
+pub(crate) fn PaperBoard(
+    locale: ReadSignal<Locale>,
+    state: BoardState,
+    /// The workspace this drawing of the board shows.
+    current: PublicationWorkspaceInfo,
+    on_show_sources: Callback<Option<String>>,
+) -> impl IntoView {
+    let draft = current
+        .revision
+        .as_ref()
+        .is_some_and(|revision| revision.state == "draft");
+    let cards = cards(&current);
+    let attention = cards
+        .iter()
+        .filter(|card| card.standing.needs_work())
+        .count();
+    let elsewhere = current
+        .bindings
+        .iter()
+        .filter(|binding| {
+            !cards
+                .iter()
+                .any(|card| binding.item_id.as_deref() == Some(&card.item.id))
+        })
+        .count();
+    let exportable = cards.iter().any(|card| card.file.is_some());
+    let total = cards.len();
+    let targets: Vec<(String, String)> = cards
+        .iter()
+        .map(|card| (card.item.id.clone(), card.item.title.clone()))
+        .collect();
+    let empty = cards.is_empty();
+
+    view! {
+        <section class="paper-board" data-testid="paper-board">
+            <div class="paper-board-head">
+                <div>
+                    <h3>{t(locale.get(), "publication.board.title")}</h3>
+                    <p class="publication-help" data-testid="paper-board-summary">
+                        {if empty {
+                            t(locale.get(), if draft { "publication.board.empty" } else { "publication.board.empty_final" })
+                        } else if attention == 0 {
+                            tf(locale.get(), "publication.board.summary_ready", &[("total", &total.to_string())])
+                        } else {
+                            tf(locale.get(), "publication.board.summary", &[
+                                ("total", &total.to_string()), ("attention", &attention.to_string()),
+                            ])
+                        }}
+                    </p>
+                </div>
+                <button type="button" class="primary" data-testid="export-paper"
+                    disabled=move || state.busy.get() || !exportable
+                    title=t(locale.get(), "publication.board.export_hint")
+                    on:click=move |_| state.export(locale.get_untracked())>
+                    {compose_icon("external-link")}{t(locale.get(), "publication.board.export")}
+                </button>
+            </div>
+            {move || state.exported.get()
+                .filter(|(revision, _)| *revision == state.revision_id.get())
+                .map(|(_, info)| export_result(locale.get(), state, info))}
+            {(!empty).then(|| view! {
+                <div class="paper-cards">
+                    {cards.into_iter().map(|card| paper_card(locale.get(), state, card, draft, on_show_sources)).collect_view()}
+                </div>
+            })}
+            {(elsewhere > 0).then(|| view! {
+                <button type="button" class="paper-board-link"
+                    on:click=move |_| on_show_sources.call(None)>
+                    {tf(locale.get(), "publication.board.elsewhere", &[("n", &elsewhere.to_string())])}
+                </button>
+            })}
+            {draft.then(|| view! { <Pool locale=locale state=state targets=targets /> })}
+        </section>
+    }
+}
+
+fn export_result(locale: Locale, state: BoardState, info: PaperExportInfo) -> View {
+    view! {
+        <section class="paper-export" role="status" data-testid="paper-export-result">
+            <div>
+                <strong>{tf(locale, "publication.export.done", &[
+                    ("items", &info.items.to_string()), ("files", &info.files.to_string()),
+                ])}</strong>
+                <code>{info.folder}</code>
+                {(!info.issues.is_empty()).then(|| view! {
+                    <p>{t(locale, "publication.export.check")}</p>
+                    <ul>
+                        {info.issues.into_iter().map(|issue| view! {
+                            <li data-issue=issue.kind.clone()>{tf(
+                                locale,
+                                &format!("publication.export.issue.{}", issue.kind),
+                                &[("item", &issue.item), ("file", issue.file.as_deref().unwrap_or_default())],
+                            )}</li>
+                        }).collect_view()}
+                    </ul>
+                })}
+            </div>
+            <button type="button" class="icon-btn"
+                title=t(locale, "publication.export.dismiss")
+                aria-label=t(locale, "publication.export.dismiss")
+                on:click=move |_| state.exported.set(None)>
+                {compose_icon("close")}
+            </button>
+        </section>
+    }
+    .into_view()
+}
+
+fn paper_card(
+    locale: Locale,
+    state: BoardState,
+    card: Card,
+    draft: bool,
+    on_show_sources: Callback<Option<String>>,
+) -> View {
+    let Card {
+        item,
+        file,
+        names,
+        changed,
+        standing,
+        first,
+        last,
+    } = card;
+    let id = store_value(item.id.clone());
+    let title = store_value(item.title.clone());
+    let changed = store_value(changed);
+    let source = file
+        .as_ref()
+        .and_then(|(_, lineage)| lineage.as_ref())
+        .and_then(|lineage| made_by(locale, lineage));
+    let name = names.first().cloned().unwrap_or_default();
+    let thumbnail = file
+        .as_ref()
+        .map(|(binding, _)| format!("artifact-version:{}", binding.source_id));
+    let renaming = move || state.renaming.get().as_deref() == Some(id.get_value().as_str());
+    let removing = move || state.removing.get().as_deref() == Some(id.get_value().as_str());
+    let rename = move || {
+        let wanted = state.new_title.get_untracked().trim().to_owned();
+        if state.busy.get_untracked() || wanted.is_empty() {
+            return;
+        }
+        state.renaming.set(None);
+        if wanted != title.get_value() {
+            state.change_item(&id.get_value(), "rename", &wanted);
+        }
+    };
+    let input_id = unique_dom_id("paper-title");
+    let label_for = input_id.clone();
+    view! {
+        <article class="paper-card" data-testid="paper-card" data-item-id=item.id.clone()
+            data-standing=standing.name()>
+            <button type="button" class="paper-card-face"
+                title=t(locale, "publication.board.sources")
+                aria-label=format!("{} — {}", item.title, t(locale, "publication.board.sources"))
+                on:click=move |_| on_show_sources.call(Some(id.get_value()))>
+                <Thumbnail path=thumbnail name=name.clone() table=item.kind == "table" />
+            </button>
+            <div class="paper-card-body">
+                {move || if renaming() {
+                    let input_id = input_id.clone();
+                    let label_for = label_for.clone();
+                    let title_input = create_node_ref::<html::Input>();
+                    title_input.on_load(|input| {
+                        let _ = input.on_mount(|input| {
+                            let _ = input.focus();
+                            input.select();
+                        });
+                    });
+                    view! {
+                        <form class="paper-card-rename" on:submit=move |event| { event.prevent_default(); rename(); }>
+                            <label class="sr-only" for=label_for>{t(locale, "publication.board.rename")}</label>
+                            <input type="text" id=input_id node_ref=title_input prop:value=move || state.new_title.get()
+                                on:input=move |event| state.new_title.set(event_target_value(&event)) />
+                            <button type="submit" class="primary"
+                                disabled=move || state.busy.get() || state.new_title.get().trim().is_empty()>
+                                {t(locale, "publication.board.rename_save")}
+                            </button>
+                        </form>
+                    }.into_view()
+                } else {
+                    view! { <h4>{title.get_value()}</h4> }.into_view()
+                }}
+                {(!name.is_empty()).then(|| view! {
+                    <p class="paper-card-file" title=names.join("\n")>
+                        {name}
+                        {(names.len() > 1).then(|| view! {
+                            <span>{tf(locale, "publication.board.more_files", &[("n", &(names.len() - 1).to_string())])}</span>
+                        })}
+                    </p>
+                })}
+                {source.map(|source| view! { <p class="paper-card-source" title=source.clone()>{source.clone()}</p> })}
+                {if standing == Standing::Changed && draft {
+                    view! {
+                        <button type="button" class="paper-standing is-changed" data-testid="paper-refresh"
+                            disabled=move || state.busy.get()
+                            on:click=move |_| state.refresh_files(changed.get_value())>
+                            {compose_icon("refresh")}{t(locale, "publication.board.standing.changed")}
+                        </button>
+                    }.into_view()
+                } else {
+                    view! {
+                        <span class=format!("paper-standing is-{}", standing.name())
+                            title=t(locale, &format!("publication.board.hint.{}", standing.name()))>
+                            {t(locale, &format!("publication.board.standing.{}", standing.name()))}
+                        </span>
+                    }.into_view()
+                }}
+            </div>
+            {draft.then(|| view! {
+                <div class="paper-card-tools">
+                    {move || if removing() {
+                        view! {
+                            <span>{t(locale, "publication.board.remove_confirm")}</span>
+                            <button type="button" class="secondary" on:click=move |_| state.removing.set(None)>
+                                {t(locale, "publication.cancel")}
+                            </button>
+                            <button type="button" class="primary" data-testid="paper-remove-confirm"
+                                disabled=move || state.busy.get()
+                                on:click=move |_| state.change_item(&id.get_value(), "remove", "")>
+                                {t(locale, "publication.board.remove_action")}
+                            </button>
+                        }.into_view()
+                    } else {
+                        view! {
+                            {[
+                                ("arrow-up", "move_up", "publication.board.move_up", first),
+                                ("arrow-down", "move_down", "publication.board.move_down", last),
+                            ].into_iter().map(|(icon, change, label, at_end)| view! {
+                                <button type="button" class="icon-btn" data-change=change
+                                    title=t(locale, label) aria-label=t(locale, label)
+                                    disabled=move || state.busy.get() || at_end
+                                    on:click=move |_| state.change_item(&id.get_value(), change, "")>
+                                    {compose_icon(icon)}
+                                </button>
+                            }).collect_view()}
+                            <button type="button" class="icon-btn" data-change="rename"
+                                title=t(locale, "publication.board.rename")
+                                aria-label=t(locale, "publication.board.rename")
+                                on:click=move |_| {
+                                    state.new_title.set(title.get_value());
+                                    state.renaming.set(Some(id.get_value()));
+                                }>
+                                {compose_icon("edit")}
+                            </button>
+                            <button type="button" class="icon-btn" data-change="remove"
+                                title=t(locale, "publication.board.remove")
+                                aria-label=t(locale, "publication.board.remove")
+                                on:click=move |_| state.removing.set(Some(id.get_value()))>
+                                {compose_icon("trash")}
+                            </button>
+                        }.into_view()
+                    }}
+                </div>
+            })}
+        </article>
+    }
+    .into_view()
+}
+
+/// The project's results that are in no figure or table of the paper yet.
+#[component]
+fn Pool(
+    locale: ReadSignal<Locale>,
+    state: BoardState,
+    targets: Vec<(String, String)>,
+) -> impl IntoView {
+    let targets = store_value(targets);
+    view! {
+        <section class="paper-pool" data-testid="paper-pool">
+            <div class="paper-pool-head">
+                <div>
+                    <h3>{t(locale.get(), "publication.pool.title")}</h3>
+                    <p class="publication-help">{t(locale.get(), "publication.pool.hint")}</p>
+                </div>
+                <input type="search" class="paper-pool-search"
+                    hidden=move || state.offered.with(|offered| offered.as_ref().is_none_or(|offered| offered.results.len() < 6))
+                    placeholder=t(locale.get(), "publication.pool.search")
+                    aria-label=t(locale.get(), "publication.pool.search")
+                    prop:value=move || state.query.get()
+                    on:input=move |event| state.query.set(event_target_value(&event)) />
+            </div>
+            {move || {
+                let Some(offered) = state.offered.get() else {
+                    return view! { <p class="publication-help">{t(locale.get(), "publication.pool.loading")}</p> }.into_view();
+                };
+                if offered.results.is_empty() {
+                    return view! {
+                        <p class="paper-pool-empty" data-testid="paper-pool-empty">{t(locale.get(), "publication.pool.empty")}</p>
+                    }.into_view();
+                }
+                let query = state.query.get().trim().to_lowercase();
+                let shown: Vec<PaperResultInfo> = offered.results.into_iter()
+                    .filter(|result| query.is_empty()
+                        || result.name.to_lowercase().contains(&query)
+                        || result.paths.iter().any(|path| path.to_lowercase().contains(&query))
+                        || [&result.session_title, &result.run_title].into_iter().flatten()
+                            .any(|title| title.to_lowercase().contains(&query)))
+                    .collect();
+                if shown.is_empty() {
+                    return view! { <p class="paper-pool-empty">{t(locale.get(), "publication.pool.no_match")}</p> }.into_view();
+                }
+                view! {
+                    <ul class="paper-pool-list">
+                        {shown.into_iter().map(|result| pool_row(locale.get(), state, result, targets)).collect_view()}
+                    </ul>
+                    {(offered.more > 0).then(|| view! {
+                        <p class="publication-help">{tf(locale.get(), "publication.pool.more", &[("n", &offered.more.to_string())])}</p>
+                    })}
+                }.into_view()
+            }}
+        </section>
+    }
+}
+
+fn pool_row(
+    locale: Locale,
+    state: BoardState,
+    result: PaperResultInfo,
+    targets: StoredValue<Vec<(String, String)>>,
+) -> View {
+    // "" starts a new figure or table, "supplement" a supplementary one, and
+    // anything else is the item to add the file to.
+    let target = create_rw_signal(String::new());
+    let table = result.kind == "table";
+    let thumbnail = result.paths.first().cloned().or_else(|| {
+        result
+            .artifact_id
+            .as_ref()
+            .map(|id| format!("artifact:{id}"))
+    });
+    let other_formats = result
+        .paths
+        .iter()
+        .skip(1)
+        .map(|path| extension(path))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let made = [
+        result.run_title.clone().or(result.session_title.clone()),
+        Some(format_relative_time(result.made_at, locale)).filter(|age| !age.is_empty()),
+        Some(format_bytes(result.size_bytes)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let place_label = tf(
+        locale,
+        "publication.pool.place_named",
+        &[("name", &result.name)],
+    );
+    let target_label = tf(locale, "publication.pool.target", &[("name", &result.name)]);
+    let name = result.name.clone();
+    let hover = result
+        .paths
+        .first()
+        .cloned()
+        .unwrap_or_else(|| name.clone());
+    let place = move |_| {
+        let wanted = target.get_untracked();
+        let (item, kind) = match wanted.as_str() {
+            "" => (None, None),
+            "supplement" => (None, Some("supplement")),
+            item => (Some(item.to_owned()), None),
+        };
+        state.invoke(
+            "place_paper_result",
+            serde_json::json!({ "input": {
+                "revisionId": state.revision_id.get_untracked(),
+                "paths": result.paths.clone(),
+                "artifactId": result.artifact_id.clone(),
+                "itemId": item,
+                "kind": kind,
+                "title": null,
+            }}),
+        );
+    };
+    view! {
+        <li class="paper-pool-row" data-testid="paper-pool-row" data-name=name.clone()>
+            <Thumbnail path=thumbnail name=name.clone() table=table />
+            <div class="paper-pool-text">
+                <strong title=hover>{name}</strong>
+                <span>
+                    {made}
+                    {(!other_formats.is_empty()).then(|| format!(" · {}", tf(
+                        locale, "publication.pool.also", &[("formats", &other_formats)],
+                    )))}
+                </span>
+            </div>
+            <select aria-label=target_label on:change=move |event| target.set(event_target_value(&event))>
+                <option value="" selected>{t(locale, if table { "publication.pool.new_table" } else { "publication.pool.new_figure" })}</option>
+                <option value="supplement">{t(locale, "publication.pool.new_supplement")}</option>
+                {targets.get_value().into_iter().map(|(id, title)| view! {
+                    <option value=id>{tf(locale, "publication.pool.add_to", &[("item", &title)])}</option>
+                }).collect_view()}
+            </select>
+            <button type="button" class="secondary" aria-label=place_label
+                disabled=move || state.busy.get() on:click=place>
+                {compose_icon("plus")}{t(locale, "publication.pool.place")}
+            </button>
+        </li>
+    }
+    .into_view()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace(value: serde_json::Value) -> PublicationWorkspaceInfo {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn item(id: &str, kind: &str, title: &str, ordinal: i64) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "revision_id": "r", "parent_item_id": null, "kind": kind,
+            "title": title, "content": "", "ordinal": ordinal,
+        })
+    }
+
+    fn binding(id: &str, item: &str, selection: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "revision_id": "r", "item_id": item, "source_kind": "artifact_version",
+            "source_id": format!("version-{id}"), "purpose": "", "supported_claim_item_id": null,
+            "selection_state": selection, "review_state": "unreviewed",
+            "reproduction_state": "not_run", "visibility": "private", "source_snapshot_json": "{}",
+        })
+    }
+
+    fn lineage(
+        binding: &str,
+        name: &str,
+        quality: &str,
+        execution: Option<&str>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "binding_id": binding, "source_label": name, "quality": quality,
+            "exact_version_id": null, "version_number": 1, "checksum": null,
+            "capture_timing": null, "producing_run_id": null, "producing_execution_id": execution,
+            "run_input_count": 1, "run_output_count": 1, "code_snapshot_count": 1,
+            "environment_captured": true,
+        })
+    }
+
+    #[test]
+    fn a_card_says_what_its_figure_still_needs() {
+        let current = workspace(serde_json::json!({
+            "publication": null, "revision": null, "readiness": null,
+            "effective_capability_level": null,
+            "items": [
+                item("intro", "section", "Intro", 0), item("f1", "figure", "Figure 1", 1),
+                item("f2", "figure", "Figure 2", 2), item("f3", "figure", "Figure 3", 3),
+                item("f4", "figure", "Figure 4", 4), item("t1", "table", "Table 1", 5),
+            ],
+            "bindings": [
+                binding("a", "f1", "selected"), binding("b", "f2", "selected"),
+                binding("c", "f3", "selected"), binding("d", "f4", "rejected"),
+                binding("e", "t1", "selected"),
+            ],
+            "lineage": [
+                lineage("a", "one.png", "exact", Some("e1")),
+                lineage("b", "two.png", "exact", Some("e2")),
+                lineage("c", "three.png", "uncertain", None),
+                lineage("d", "four.png", "exact", Some("e4")),
+                lineage("e", "table.csv", "likely", Some("e5")),
+            ],
+            "evidence_files": [
+                { "binding_id": "a", "path": "one.png", "state": "current" },
+                { "binding_id": "b", "path": "two.png", "state": "changed" },
+            ],
+        }));
+        let cards = cards(&current);
+        let standings: Vec<(&str, Standing)> = cards
+            .iter()
+            .map(|card| (card.item.id.as_str(), card.standing))
+            .collect();
+        // Sections stay off the board, and a rejected file does not count.
+        assert_eq!(
+            standings,
+            [
+                ("f1", Standing::Exact),
+                ("f2", Standing::Changed),
+                ("f3", Standing::Unrecorded),
+                ("f4", Standing::Empty),
+                ("t1", Standing::Likely),
+            ]
+        );
+        assert_eq!(cards[1].changed, ["b"]);
+        assert!(cards[0].first && !cards[0].last);
+        assert!(!cards[3].first && cards[3].last);
+        // The only table neither moves up nor down.
+        assert!(cards[4].first && cards[4].last);
+    }
+
+    #[test]
+    fn the_file_that_can_be_shown_stands_for_a_figure() {
+        let current = workspace(serde_json::json!({
+            "publication": null, "revision": null, "readiness": null,
+            "effective_capability_level": null,
+            "items": [item("f1", "figure", "Figure 1", 0)],
+            "bindings": [binding("pdf", "f1", "selected"), binding("png", "f1", "selected")],
+            "lineage": [
+                lineage("pdf", "one.pdf", "exact", Some("e")),
+                lineage("png", "one.png", "exact", Some("e")),
+            ],
+        }));
+        let cards = cards(&current);
+        assert_eq!(cards[0].names, ["one.png", "one.pdf"]);
+    }
+}

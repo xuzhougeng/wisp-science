@@ -5,6 +5,7 @@ use crate::dto::{
     PublicationReadinessInfo, PublicationWaiverInfo, PublicationWorkspaceInfo,
 };
 use crate::i18n::{t, tf, Locale};
+use crate::publication_board::{BoardState, PaperBoard};
 use crate::text::event_target_value;
 use crate::window_capture_escape;
 use leptos::*;
@@ -13,10 +14,37 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 
 // The evidence source and the outline order live in `wisp-dto`.
-use wisp_dto::publication_sources::manuscript_rows;
+pub(super) use wisp_dto::publication_sources::manuscript_rows;
 pub(super) use wisp_dto::publication_sources::PublicationEvidenceSource;
 
-fn error_text(error: JsValue) -> String {
+/// What a result previewed at `path` is to the paper: a registered result by
+/// its id, a project file by its path. `None` for a file on another machine.
+pub(super) fn previewed_evidence(path: &str, name: &str) -> Option<PublicationEvidenceSource> {
+    let (kind, id) = if let Some(id) = path.strip_prefix("artifact-version:") {
+        ("artifact_version", id)
+    } else if let Some(id) = path.strip_prefix("artifact:") {
+        ("artifact", id)
+    } else if path.starts_with("remote:") || path.contains("://") {
+        return None;
+    } else {
+        ("file", path)
+    };
+    (!id.is_empty()).then(|| PublicationEvidenceSource {
+        kind,
+        id: id.to_owned(),
+        label: name.to_owned(),
+    })
+}
+
+/// Only a file can become a figure or table of its own.
+fn can_start_item(source: &PublicationEvidenceSource) -> bool {
+    matches!(source.kind, "artifact_version" | "artifact" | "file")
+}
+
+/// The choice that starts a new figure or table instead of naming one.
+const NEW_ITEM: &str = "new-item";
+
+pub(super) fn error_text(error: JsValue) -> String {
     error.as_string().unwrap_or_else(|| format!("{error:?}"))
 }
 
@@ -97,7 +125,7 @@ fn refresh_workspace(
     });
 }
 
-fn invoke_workspace(
+pub(super) fn invoke_workspace(
     command: &'static str,
     args: serde_json::Value,
     workspace: RwSignal<Option<PublicationWorkspaceInfo>>,
@@ -206,7 +234,16 @@ pub(super) fn PublicationWorkspacePage(
     let busy = create_rw_signal(false);
     let error = create_rw_signal::<Option<String>>(None);
     let transient_readiness = create_rw_signal::<Option<PublicationReadinessInfo>>(None);
-    let page = create_rw_signal("evidence");
+    let page = create_rw_signal("figures");
+    let board = BoardState::new(
+        workspace,
+        publication_id,
+        revision_id,
+        selected_item_id,
+        busy,
+        error,
+    );
+    board.watch_offered();
 
     let new_title = create_rw_signal(String::new());
     let new_description = create_rw_signal(String::new());
@@ -242,6 +279,7 @@ pub(super) fn PublicationWorkspacePage(
         } else if binding_source.get_untracked().is_some() {
             binding_source.set(None);
             binding_seen.set(String::new());
+        } else if page.get_untracked() == "figures" && board.close_topmost() {
         } else if item_editor_open.get_untracked() {
             item_editor_open.set(false);
         } else {
@@ -266,9 +304,18 @@ pub(super) fn PublicationWorkspacePage(
         // The bind form replaces the evidence page until it is bound or cancelled.
         page.set("evidence");
         if binding_seen.get_untracked() != source.id {
+            let untargeted = if can_start_item(&source) {
+                NEW_ITEM
+            } else {
+                ""
+            };
             binding_seen.set(source.id);
             binding_revision.set(String::new());
-            binding_item.set(selected_item_id.get_untracked().unwrap_or_default());
+            binding_item.set(
+                selected_item_id
+                    .get_untracked()
+                    .unwrap_or_else(|| untargeted.into()),
+            );
             binding_purpose.set(String::new());
             binding_claim.set(String::new());
             binding_selection.set("selected".into());
@@ -419,10 +466,18 @@ pub(super) fn PublicationWorkspacePage(
                                 <h3>{t(locale.get(), "publication.create")}</h3>
                                 <p class="publication-help">{t(locale.get(), "publication.create_hint")}</p>
                                 <ol class="publication-onboarding">
-                                    <li>{t(locale.get(), "publication.evidence_hint")}</li>
-                                    <li>{t(locale.get(), "publication.explain_use")}</li>
-                                    <li>{t(locale.get(), "publication.tab_readiness")}</li>
+                                    <li>{t(locale.get(), "publication.create_step_pick")}</li>
+                                    <li>{t(locale.get(), "publication.create_step_order")}</li>
+                                    <li>{t(locale.get(), "publication.create_step_export")}</li>
                                 </ol>
+                                {move || board.offered.get()
+                                    .map(|offered| offered.results.len() + offered.more)
+                                    .filter(|found| *found > 0)
+                                    .map(|found| view! {
+                                        <p class="publication-found" data-testid="publication-found">
+                                            {tf(locale.get(), "publication.create_found", &[("n", &found.to_string())])}
+                                        </p>
+                                    })}
                                 </div>
                                 <div class="publication-create-fields">
                                 <label>
@@ -486,6 +541,7 @@ pub(super) fn PublicationWorkspacePage(
                         let current_for_select = current.clone();
                         let current_for_tree = current.clone();
                         let current_for_evidence = current.clone();
+                        let current_for_board = current.clone();
                         let current_for_readiness = current.clone();
                         let capsule_builds = current.capsule_builds.clone();
                         let reproduction_runs = current.reproduction_runs.clone();
@@ -612,13 +668,20 @@ pub(super) fn PublicationWorkspacePage(
 
 
                             <nav class="publication-page-tabs" aria-label=t(locale.get(), "publication.title")>
-                                {[("evidence", "publication.tab_evidence"), ("readiness", "publication.tab_readiness"), ("versions", "publication.tab_versions")].into_iter().map(|(value,key)| {
+                                {[("figures", "publication.tab_figures"), ("evidence", "publication.tab_evidence"), ("readiness", "publication.tab_readiness"), ("versions", "publication.tab_versions")].into_iter().map(|(value,key)| {
                                     let current = move || page.get() == value;
                                     view! {
                                         <button type="button" class:active=current aria-pressed=move || current().to_string() on:click=move |_| { binding_source.set(None); page.set(value); }>{t(locale.get(), key)}</button>
                                     }
                                 }).collect_view()}
                             </nav>
+                            <div hidden=move || page.get() != "figures" || binding_source.get().is_some()>
+                                <PaperBoard locale=locale state=board current=current_for_board
+                                    on_show_sources=Callback::new(move |item| {
+                                        selected_item_id.set(item);
+                                        page.set("evidence");
+                                    }) />
+                            </div>
                             <section class="publication-versions" hidden=move || page.get() != "versions" || binding_source.get().is_some()>
                                 <h3>{t(locale.get(), "publication.versions_hint")}</h3>
                                 {current.revisions.clone().into_iter().map(|old| {
@@ -629,7 +692,7 @@ pub(super) fn PublicationWorkspacePage(
                                                 <span class=format!("publication-state {}",old.state)>{t(locale.get(), &format!("publication.state.{}",old.state))}</span>
                                                 {old.manifest_sha256.map(|hash| view! { <details><summary>{t(locale.get(), "publication.frozen_manifest")}</summary><code>{hash}</code></details> })}
                                             </div>
-                                            <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| { revision_id.set(id.clone()); transient_readiness.set(None); page.set("evidence"); refresh_workspace(workspace,publication_id,revision_id,selected_item_id,loading,error); }>{t(locale.get(), "publication.view_version")}</button>
+                                            <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| { revision_id.set(id.clone()); transient_readiness.set(None); page.set("figures"); refresh_workspace(workspace,publication_id,revision_id,selected_item_id,loading,error); }>{t(locale.get(), "publication.view_version")}</button>
                                         </article>
                                     }
                                 }).collect_view()}
@@ -831,7 +894,9 @@ pub(super) fn PublicationWorkspacePage(
                                                         </span>
                                                         <span class="publication-selection">{t(locale.get(), &format!("publication.selection.{}", binding.selection_state))}</span>
                                                     </header>
-                                                    <div class="publication-purpose"><span>{t(locale.get(), "publication.purpose")}</span><p>{binding.purpose.clone()}</p></div>
+                                                    {(!binding.purpose.is_empty()).then(|| view! {
+                                                        <div class="publication-purpose"><span>{t(locale.get(), "publication.purpose")}</span><p>{binding.purpose.clone()}</p></div>
+                                                    })}
                                                     {binding.supported_claim_item_id.as_ref().and_then(|id| current_for_evidence.items.iter().find(|item| &item.id == id)).map(|claim| view! { <p class="publication-supported-claim">{t(locale.get(), "publication.supported_claim")}{": "}{claim.title.clone()}</p> })}
                                                     <details class="publication-technical"><summary>{t(locale.get(), "publication.technical")}</summary>
                                                     <dl>
@@ -863,7 +928,7 @@ pub(super) fn PublicationWorkspacePage(
                                                     {lineage.map(|lineage| view! {
                                                         <ol class="publication-source-chain">
                                                             <li><span>{t(locale.get(), "publication.sources.files")}</span><strong>{if lineage.input_labels.is_empty() { t(locale.get(), "publication.source_unrecorded").to_string() } else { lineage.input_labels.join(", ") }}</strong></li>
-                                                            <li><span>{t(locale.get(), "publication.sources.runs")}</span><strong>{lineage.producing_run_title.clone().unwrap_or_else(|| t(locale.get(), "publication.source_unrecorded").to_string())}</strong>
+                                                            <li><span>{t(locale.get(), if lineage.producing_execution_id.is_some() { "publication.sources.conversation" } else { "publication.sources.runs" })}</span><strong>{lineage.producing_run_title.clone().or_else(|| lineage.producing_session_title.clone()).unwrap_or_else(|| t(locale.get(), if lineage.producing_execution_id.is_some() { "publication.source_conversation" } else { "publication.source_unrecorded" }).to_string())}</strong>
                                                                 {(!lineage.code_labels.is_empty()).then(|| view! { <span>{lineage.code_labels.join(", ")}</span> })}
                                                             </li>
                                                             <li><span>{t(locale.get(), "publication.selected_result")}</span><strong>{lineage.source_label.clone()}</strong></li>
@@ -1219,6 +1284,8 @@ pub(super) fn PublicationWorkspacePage(
                     let current = workspace.get();
                     let revisions = current.as_ref().map(|workspace| workspace.revisions.clone()).unwrap_or_default();
                     let items = current.as_ref().map(|workspace| workspace.items.clone()).unwrap_or_default();
+                    let has_papers = current.as_ref().is_some_and(|workspace| !workspace.publications.is_empty());
+                    let startable = can_start_item(&source);
                     let has_draft = revisions.iter().any(|revision| revision.state == "draft");
                     let selected_is_draft = revisions.iter().any(|revision| {
                         revision.id == binding_revision.get() && revision.state == "draft"
@@ -1248,7 +1315,7 @@ pub(super) fn PublicationWorkspacePage(
                                 {if !has_draft {
                                     view! {
                                         <div class="publication-empty">
-                                            {t(locale.get(), "publication.bind_requires_draft")}
+                                            {t(locale.get(), if has_papers { "publication.bind_requires_draft" } else { "publication.bind_requires_paper" })}
                                         </div>
                                     }.into_view()
                                 } else {
@@ -1260,7 +1327,7 @@ pub(super) fn PublicationWorkspacePage(
                                                     on:change=move |event| {
                                                         let selected = event_target_value(&event);
                                                         binding_revision.set(selected.clone());
-                                                        binding_item.set(String::new());
+                                                        binding_item.set(if startable { NEW_ITEM.into() } else { String::new() });
                                                         binding_claim.set(String::new());
                                                         revision_id.set(selected);
                                                         refresh_workspace(
@@ -1288,6 +1355,11 @@ pub(super) fn PublicationWorkspacePage(
                                                 <span>{t(locale.get(), "publication.item_target")}</span>
                                                 <select prop:value=move || binding_item.get()
                                                     on:change=move |event| binding_item.set(event_target_value(&event))>
+                                                    {startable.then(|| view! {
+                                                        <option value=NEW_ITEM prop:selected=move || binding_item.get() == NEW_ITEM>
+                                                            {t(locale.get(), "publication.new_item")}
+                                                        </option>
+                                                    })}
                                                     <option value="" prop:selected=move || binding_item.get().is_empty()>
                                                         {t(locale.get(), "publication.unassigned")}
                                                     </option>
@@ -1303,9 +1375,12 @@ pub(super) fn PublicationWorkspacePage(
                                             </label>
                                             <label class="wide">
                                                 <span>{t(locale.get(), "publication.purpose")}</span>
-                                                <textarea prop:value=move || binding_purpose.get()
+                                                <textarea placeholder=t(locale.get(), "publication.purpose_optional") prop:value=move || binding_purpose.get()
                                                     on:input=move |event| binding_purpose.set(event_target_value(&event))></textarea>
                                             </label>
+                                            <details class="publication-more-options">
+                                            <summary>{t(locale.get(), "publication.more_options")}</summary>
+                                            <div class="publication-form-grid">
                                             <label>
                                                 <span>{t(locale.get(), "publication.supported_claim")}</span>
                                                 <select prop:value=move || binding_claim.get()
@@ -1346,6 +1421,8 @@ pub(super) fn PublicationWorkspacePage(
                                                     }).collect_view()}
                                                 </select>
                                             </label>
+                                            </div>
+                                            </details>
                                         </div>
                                         <footer>
                                             <button type="button" class="secondary"
@@ -1357,15 +1434,16 @@ pub(super) fn PublicationWorkspacePage(
                                             </button>
                                             <button type="button" class="primary"
                                                 disabled=move || busy.get() || !selected_is_draft
-                                                    || binding_purpose.get().trim().is_empty()
-                                                on:click={
+                                                                on:click={
                                                     let source = source.clone();
                                                     move |_| {
                                                         let selected_revision = binding_revision.get_untracked();
+                                                        let new_item = binding_item.get_untracked() == NEW_ITEM;
                                                         let args = serde_json::json!({ "input": {
                                                             "revisionId": selected_revision,
+                                                            "newItem": new_item,
                                                             "itemId": match binding_item.get_untracked() {
-                                                                value if value.is_empty() => None,
+                                                                value if value.is_empty() || value == NEW_ITEM => None,
                                                                 value => Some(value),
                                                             },
                                                             "sourceKind": source.kind,
@@ -1384,7 +1462,7 @@ pub(super) fn PublicationWorkspacePage(
                                                             selected_item_id, busy, error,
                                                             move |ok| if ok {
                                                                 transient_readiness.set(None);
-                                                                page.set("evidence");
+                                                                page.set(if new_item { "figures" } else { "evidence" });
                                                                 binding_source.set(None);
                                                                 binding_seen.set(String::new());
                                                             },

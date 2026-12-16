@@ -6,14 +6,20 @@ use crate::publication_reproduction::{
 };
 use crate::AppState;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tauri::State;
+use wisp_dto::{
+    PaperExportInfo, PaperExportIssue, PaperResultInfo, PaperResultsInfo,
+    PublicationEvidenceFileInfo,
+};
+use wisp_runs::paper_results;
 use wisp_store::publication_lineage::{lineage_summary, PublicationLineageSummary};
 use wisp_store::{
     CapsuleBuild, EvidenceBinding, EvidenceBindingDraft, EvidenceReview, EvidenceSelectionState,
     EvidenceSourceKind, EvidenceSupersession, EvidenceVisibility, Publication,
     PublicationEvidenceDrift, PublicationItem, PublicationItemKind, PublicationItemLink,
-    PublicationReadiness, PublicationReadinessFinding, PublicationRevision, PublicationWaiver,
-    ReproductionResult, ReproductionRun, Store,
+    PublicationReadiness, PublicationReadinessFinding, PublicationRevision,
+    PublicationRevisionState, PublicationWaiver, ReproductionResult, ReproductionRun, Store,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,6 +37,7 @@ pub(crate) struct PublicationWorkspace {
     pub readiness: Option<PublicationReadiness>,
     pub drift: Vec<PublicationEvidenceDrift>,
     pub lineage: Vec<PublicationLineageSummary>,
+    pub evidence_files: Vec<PublicationEvidenceFileInfo>,
     pub capsule_builds: Vec<CapsuleBuild>,
     pub effective_capability_level: Option<String>,
     pub reproduction_runs: Vec<ReproductionRun>,
@@ -42,6 +49,8 @@ pub(crate) struct PublicationWorkspace {
 pub(crate) enum WorkspaceSourceKind {
     Artifact,
     ArtifactVersion,
+    /// A file in the project folder, by its path.
+    File,
     Run,
     ExecutionLog,
     MessageSpan,
@@ -87,6 +96,9 @@ pub(crate) struct SavePublicationItemInput {
 pub(crate) struct BindPublicationEvidenceInput {
     revision_id: String,
     item_id: Option<String>,
+    /// Start a new figure or table for the result instead.
+    #[serde(default)]
+    new_item: bool,
     source_kind: WorkspaceSourceKind,
     source_id: String,
     #[serde(default)]
@@ -200,6 +212,14 @@ async fn writable_publication_mainline_project(
     Ok((project, activity))
 }
 
+async fn project_folder(store: &Store, project_id: &str) -> anyhow::Result<PathBuf> {
+    let (_, folder) = store
+        .get_project(project_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
+    Ok(PathBuf::from(folder))
+}
+
 pub(crate) async fn publication_workspace(
     store: &Store,
     project_id: &str,
@@ -267,6 +287,7 @@ pub(crate) async fn publication_workspace(
             readiness: None,
             drift: Vec::new(),
             lineage: Vec::new(),
+            evidence_files: Vec::new(),
             capsule_builds: Vec::new(),
             effective_capability_level: None,
             reproduction_runs: Vec::new(),
@@ -291,6 +312,19 @@ pub(crate) async fn publication_workspace(
         .map(readiness_from_report)
         .transpose()?;
     let drift = store.list_publication_evidence_drift(&revision.id).await?;
+    let evidence_files = if revision.state == PublicationRevisionState::Draft {
+        paper_results::evidence_files(store, &project_folder(store, project_id).await?, &bindings)
+            .await?
+            .into_iter()
+            .map(|file| PublicationEvidenceFileInfo {
+                binding_id: file.binding_id,
+                path: file.path,
+                state: file.state.as_str().into(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let capsule_builds = store.list_capsule_builds(&revision.id).await?;
     let reproduction_runs = store.list_reproduction_runs(&revision.id).await?;
     let mut reproduction_results = Vec::new();
@@ -321,6 +355,7 @@ pub(crate) async fn publication_workspace(
         readiness,
         drift,
         lineage,
+        evidence_files,
         capsule_builds,
         effective_capability_level,
         reproduction_runs,
@@ -378,6 +413,17 @@ pub(crate) async fn bind_evidence(
             }
             (EvidenceSourceKind::ArtifactVersion, context.version.id)
         }
+        WorkspaceSourceKind::File => {
+            let file = paper_results::register_file(
+                store,
+                &wisp_store::StateScope::mainline(project_id.to_owned()),
+                None,
+                &project_folder(store, project_id).await?,
+                &input.source_id,
+            )
+            .await?;
+            (EvidenceSourceKind::ArtifactVersion, file.version_id)
+        }
         WorkspaceSourceKind::Run => {
             let run = store
                 .get_run(&input.source_id)
@@ -401,11 +447,26 @@ pub(crate) async fn bind_evidence(
             input.source_id.clone(),
         ),
     };
-    store
+    let item_id = if input.new_item {
+        let file = match source_kind {
+            EvidenceSourceKind::ArtifactVersion => store
+                .get_artifact_version_context(&source_id)
+                .await?
+                .map(|found| found.filename),
+            _ => None,
+        };
+        let file =
+            file.ok_or_else(|| anyhow::anyhow!("Only a file can start a figure or table"))?;
+        Some(paper_results::add_item(store, &input.revision_id, &file, None, None).await?)
+    } else {
+        input.item_id.clone().filter(|id| !id.is_empty())
+    };
+    let added = input.new_item.then(|| item_id.clone()).flatten();
+    let bound = store
         .save_evidence_binding(&EvidenceBindingDraft {
             id: uuid::Uuid::new_v4().to_string(),
             revision_id: input.revision_id.clone(),
-            item_id: input.item_id.clone().filter(|id| !id.is_empty()),
+            item_id,
             source_kind,
             source_id,
             purpose: input.purpose.clone(),
@@ -416,7 +477,12 @@ pub(crate) async fn bind_evidence(
             selection_state: input.selection_state,
             visibility: input.visibility,
         })
-        .await
+        .await;
+    if let (Err(_), Some(added)) = (&bound, added) {
+        // Nothing was put into it.
+        store.delete_publication_item(&added).await.ok();
+    }
+    bound
 }
 
 #[tauri::command]
@@ -628,6 +694,247 @@ pub(super) async fn verify_publication_revision(
         .map_err(|error| error.to_string())
 }
 
+/// Refuses a version of another project's paper.
+async fn own_revision(store: &Store, revision_id: &str, project_id: &str) -> Result<(), String> {
+    match revision_project(store, revision_id).await {
+        Ok(owner) if owner == project_id => Ok(()),
+        Ok(_) => Err("Publication revision does not belong to the active project".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The project's figures and tables that the paper does not use yet.
+#[tauri::command]
+pub(super) async fn list_paper_results(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    revision_id: Option<String>,
+) -> Result<PaperResultsInfo, String> {
+    let project = publication_mainline_project(&state, window.label()).await?;
+    if let Some(revision) = revision_id.as_deref() {
+        own_revision(&state.store, revision, &project.id).await?;
+    }
+    paper_results_info(&state.store, &project.id, revision_id.as_deref())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn paper_results_info(
+    store: &Store,
+    project_id: &str,
+    revision_id: Option<&str>,
+) -> anyhow::Result<PaperResultsInfo> {
+    let root = project_folder(store, project_id).await?;
+    let offered = paper_results::offered_results(store, project_id, &root, revision_id).await?;
+    Ok(PaperResultsInfo {
+        results: offered
+            .results
+            .into_iter()
+            .map(|result| PaperResultInfo {
+                name: result.name,
+                kind: result.kind.as_str().into(),
+                paths: result.paths,
+                artifact_id: result.artifact_id,
+                size_bytes: result.size_bytes,
+                made_at: result.made_at,
+                session_id: result.session_id,
+                session_title: result.session_title,
+                run_title: result.run_title,
+            })
+            .collect(),
+        more: offered.more,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlacePaperResultInput {
+    revision_id: String,
+    #[serde(default)]
+    paths: Vec<String>,
+    artifact_id: Option<String>,
+    /// The figure or table to add it to; a new one when unset.
+    item_id: Option<String>,
+    kind: Option<PublicationItemKind>,
+    title: Option<String>,
+}
+
+/// Puts a result into the paper, as a new figure or table or into one that
+/// is there.
+#[tauri::command]
+pub(super) async fn place_paper_result(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    input: PlacePaperResultInput,
+) -> Result<PublicationWorkspace, String> {
+    let (project, _activity) =
+        writable_publication_mainline_project(&state, window.label()).await?;
+    own_revision(&state.store, &input.revision_id, &project.id).await?;
+    place_result(&state.store, &project.id, &input)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn place_result(
+    store: &Store,
+    project_id: &str,
+    input: &PlacePaperResultInput,
+) -> anyhow::Result<PublicationWorkspace> {
+    paper_results::place_result(
+        store,
+        &project_folder(store, project_id).await?,
+        &input.revision_id,
+        &input.paths,
+        input.artifact_id.as_deref().filter(|id| !id.is_empty()),
+        &paper_results::Place {
+            item_id: input.item_id.clone().filter(|id| !id.is_empty()),
+            kind: input.kind,
+            title: input.title.clone(),
+        },
+    )
+    .await?;
+    publication_workspace(store, project_id, None, Some(&input.revision_id)).await
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PaperItemChange {
+    Rename,
+    MoveUp,
+    MoveDown,
+    Remove,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChangePaperItemInput {
+    revision_id: String,
+    item_id: String,
+    change: PaperItemChange,
+    #[serde(default)]
+    title: String,
+}
+
+#[tauri::command]
+pub(super) async fn change_paper_item(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    input: ChangePaperItemInput,
+) -> Result<PublicationWorkspace, String> {
+    let (project, _activity) =
+        writable_publication_mainline_project(&state, window.label()).await?;
+    own_revision(&state.store, &input.revision_id, &project.id).await?;
+    let (store, item, revision) = (&state.store, &input.item_id, &input.revision_id);
+    match input.change {
+        PaperItemChange::Rename => {
+            paper_results::rename_item(store, item, revision, &input.title).await
+        }
+        PaperItemChange::MoveUp => paper_results::move_item(store, item, revision, true).await,
+        PaperItemChange::MoveDown => paper_results::move_item(store, item, revision, false).await,
+        PaperItemChange::Remove => paper_results::remove_item(store, item, revision).await,
+    }
+    .map_err(|error| error.to_string())?;
+    publication_workspace(store, &project.id, None, Some(revision))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PaperEvidenceChange {
+    /// Take the file at the content it has now.
+    Refresh,
+    Remove,
+}
+
+#[tauri::command]
+pub(super) async fn change_paper_evidence(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    binding_id: String,
+    change: PaperEvidenceChange,
+) -> Result<PublicationWorkspace, String> {
+    let (project, _activity) =
+        writable_publication_mainline_project(&state, window.label()).await?;
+    let store = &state.store;
+    let binding = store
+        .get_evidence_binding(&binding_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Evidence binding not found".to_string())?;
+    own_revision(store, &binding.revision_id, &project.id).await?;
+    match change {
+        PaperEvidenceChange::Refresh => {
+            paper_results::refresh_evidence(store, &project.root, &binding).await
+        }
+        PaperEvidenceChange::Remove => store.delete_evidence_binding(&binding.id).await,
+    }
+    .map_err(|error| error.to_string())?;
+    publication_workspace(store, &project.id, None, Some(&binding.revision_id))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Writes the paper's figures and tables, with their source data and code,
+/// into a folder the person picks, and shows it. `None` when none was picked.
+#[tauri::command]
+pub(super) async fn export_paper(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    revision_id: String,
+    chinese: bool,
+) -> Result<Option<PaperExportInfo>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    use tauri_plugin_opener::OpenerExt;
+    let project = publication_mainline_project(&state, window.label()).await?;
+    own_revision(&state.store, &revision_id, &project.id).await?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let _ = sender.send(folder);
+    });
+    let Some(parent) = receiver
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|folder| folder.into_path().map_err(|error| error.to_string()))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let exported = wisp_runs::paper_export::export_paper(
+        &state.store,
+        &project.root,
+        &revision_id,
+        &parent,
+        if chinese {
+            wisp_runs::paper_export::ExportLanguage::Chinese
+        } else {
+            wisp_runs::paper_export::ExportLanguage::English
+        },
+        crate::publication_freeze::capsule_security_violations,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    // The files are written whether or not a file manager can show them.
+    if let Err(error) = app.opener().reveal_item_in_dir(&exported.folder) {
+        tracing::warn!("exported paper folder was not shown: {error}");
+    }
+    Ok(Some(PaperExportInfo {
+        folder: exported.folder.to_string_lossy().into_owned(),
+        items: exported.items,
+        files: exported.files,
+        issues: exported
+            .issues
+            .into_iter()
+            .map(|issue| PaperExportIssue {
+                kind: issue.kind.as_str().into(),
+                item: issue.item,
+                file: issue.file,
+            })
+            .collect(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,6 +1011,7 @@ mod tests {
             "project",
             &BindPublicationEvidenceInput {
                 revision_id: revision.id.clone(),
+                new_item: false,
                 item_id: None,
                 source_kind: WorkspaceSourceKind::Artifact,
                 source_id: "artifact".into(),
@@ -770,6 +1078,7 @@ mod tests {
             "project",
             &BindPublicationEvidenceInput {
                 revision_id: revision.id.clone(),
+                new_item: false,
                 item_id: None,
                 source_kind: WorkspaceSourceKind::Run,
                 source_id: "run".into(),
@@ -787,6 +1096,67 @@ mod tests {
             publication_workspace(&store, "another-project", None, Some(&revision.id))
                 .await
                 .is_err()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_project_file_can_start_a_figure_of_its_own() {
+        let (root, store) = fixture("new_item").await;
+        let revision = draft_revision(&store).await;
+        std::fs::write(root.join("plot.png"), b"png").unwrap();
+        let input = |source_kind, source_id: &str| BindPublicationEvidenceInput {
+            revision_id: revision.id.clone(),
+            new_item: true,
+            item_id: None,
+            source_kind,
+            source_id: source_id.into(),
+            purpose: String::new(),
+            supported_claim_item_id: None,
+            selection_state: EvidenceSelectionState::Selected,
+            visibility: EvidenceVisibility::Private,
+        };
+        let binding = bind_evidence(
+            &store,
+            "project",
+            &input(WorkspaceSourceKind::File, "plot.png"),
+        )
+        .await
+        .unwrap();
+        let workspace = publication_workspace(&store, "project", None, Some(&revision.id))
+            .await
+            .unwrap();
+        assert_eq!(workspace.items.len(), 1);
+        assert_eq!(workspace.items[0].title, "Figure 1");
+        assert_eq!(
+            binding.item_id.as_deref(),
+            Some(workspace.items[0].id.as_str())
+        );
+
+        // What the page reads is what the host sends.
+        let sent = serde_json::to_value(&workspace).unwrap();
+        let read: wisp_dto::PublicationWorkspaceInfo = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.evidence_files.len(), 1);
+        assert_eq!(read.evidence_files[0].path, "plot.png");
+        assert_eq!(read.evidence_files[0].state, "current");
+        assert_eq!(read.lineage[0].path.as_deref(), Some("plot.png"));
+        assert_eq!(read.lineage[0].producing_execution_id, None);
+
+        // A conversation's message is no figure, and leaves none behind.
+        assert!(bind_evidence(
+            &store,
+            "project",
+            &input(WorkspaceSourceKind::ExecutionLog, "cell"),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            store
+                .list_publication_items(&revision.id)
+                .await
+                .unwrap()
+                .len(),
+            1
         );
         std::fs::remove_dir_all(root).unwrap();
     }

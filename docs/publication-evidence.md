@@ -7,11 +7,12 @@ Open **Publication** (**论文整理** in the Chinese interface) from the projec
 sidebar. It opens a dedicated project page
 and keeps the project sidebar available. Returning to a conversation or project
 files restores the ordinary workspace. Escape dismisses an open binding form,
-waiver dialog, or outline editor, one layer at a time; it does not close the
-project page itself.
+waiver dialog, title being renamed, pending removal, or outline editor, one
+layer at a time; it does not close the project page itself.
 
-The page has three sections: **Evidence**, **Finalization check**, and
-**Version history**. Evidence pairs the manuscript outline with the selected
+The page has four sections: **Figures & tables** (**图表**), **Evidence**
+(**来源明细**), **Finalization check** (**定稿归档**), and **Version history**
+(**版本记录**). It opens on Figures & tables. Evidence pairs the manuscript outline with the selected
 results, their analysis lineage, and the recorded purpose / selection rationale.
 Exact IDs and verification metadata remain available under **Version and
 verification details**. Version history opens the actual stored revision;
@@ -24,15 +25,97 @@ editing forms retain a readable width. Layout breakpoints follow the pane width,
 so resizing the sidebar or using a narrower window returns the page to stacked
 layouts without changing evidence order or selection.
 
+## Putting the paper's figures together
+
+Work in conversations as usual; nothing has to be registered along the way.
+When the paper is due, name it on the Publication page and fill it from what the
+project already made.
+
+**Results not in the paper yet** lists the figures and tables that the
+project's conversations and runs wrote, newest first, with the conversation or
+run that made each. One figure saved as PNG and PDF is one row. The images a
+reply showed are included; the data a project started from, files in hidden
+folders, files that are gone from the project folder, and results made inside an
+exploration that was not merged are not. At most 200 results are listed. **Add to
+paper** puts a result into the draft as a new figure or table with the next free
+number, as supplementary material, or into an item chosen beside the button.
+
+Each figure and table is a card with its thumbnail, files, the conversation or
+run behind it, and one status:
+
+| Status | Meaning |
+| --- | --- |
+| Source complete | The code, inputs and environment behind this exact content are on record |
+| Source likely | The source was matched by path and time, or its environment was not recorded |
+| Source not recorded | No conversation code or run is known to have written the file |
+| Made again since. Update | The project's file differs from the one in the paper; a click takes the new content |
+| Copy kept, project file gone | The file left the project folder; the paper still has its own copy |
+| No file yet | The item has no selected file |
+
+Only a file with an image format shows a thumbnail; a figure kept only as PDF,
+TIFF or EPS shows its type. Cards can be renamed, moved, and removed. Two
+numbered titles trade their numbers when one is moved, and later numbers close up
+when one is removed ("Figure 2B" is a panel and keeps its title). Removing a card
+never deletes a project file.
+
+An assistant can do the same in a conversation: ask it to put the paper's
+figures together, and `paper_evidence` with the `candidates` action shows it the
+same list.
+
+### How a file is traced to a conversation
+
+When conversation code writes a figure or table, Wisp keeps the SHA-256 of each
+such file (up to 64 MiB, and 100 files per call) beside the execution record.
+A file in the paper is then traced, in this order:
+
+1. to the Run that registered it;
+2. to the execution that left exactly this content;
+3. to the last execution that wrote the path before the file was registered, if
+   that execution's output was not kept. This is never shown as exact.
+
+Executions from before this was recorded have no checksums, so their figures are
+at most "likely". An execution known to have left other content is never named.
+The inputs shown are the files the code read, by path; their content at that
+moment is not kept.
+
+### Exporting for submission
+
+**Export for submission** asks for a folder and writes a new one inside it, for a
+draft as well as a finalized version. It never overwrites an earlier export.
+
+```text
+<Paper> - <Version>/
+  Figures/         Figure 1.png, Figure 1.pdf
+  Tables/          Table 1.csv
+  Supplementary/   Figure S1.png, Table S1.xlsx
+  Source data/     tables bound to a figure, and data files the code read
+  Code/            the code behind each figure and table
+  Sources.csv      every file with its code, inputs, and checksum
+  README.txt
+```
+
+Files in Figures, Tables and Supplementary are the paper's own copies, checked
+against the checksum they were added with; a newer file in the project does not
+replace them. Data and script files the code read are copied as they are in the
+project at export, which `README.txt` states. Inputs over 50 MiB, and ones that
+are missing or outside the project, are named in `Sources.csv` instead. The page
+then lists what to check: items without a file, files whose content is no longer
+available, files without a known source, inputs left out, and code that may hold
+a password or key (it is exported, so check it before sharing).
+
+The export is a working folder. The Capsule below is the locked, verifiable
+archive and stays optional.
+
+## Items and evidence
+
 A Publication contains ordered
 manuscript items (Section, Claim, Figure, Table, Methods, and Supplement) and
 one or more revisions. Draft revisions can be edited. Frozen and Published
 revisions are read-only; use **Clone revision** to continue work without
 changing historical evidence.
 
-The Publication page has no source browser: evidence is never searched for
-or picked from a list by hand. A draft revision shows a short hint instead, and
-evidence is attached in one of two ways:
+Besides the Figures & tables section, evidence is attached to any item of the
+outline in one of two ways:
 
 - ask the assistant in a conversation to set a file as evidence for the paper
   (for example "set `figures/fig1.png` as Figure 1 and
@@ -46,15 +129,18 @@ evidence is attached in one of two ways:
   or a Run by id, lists every paper with its items and evidence, and removes
   one binding. It works on files inside the project folder, in the project's
   own conversations (not in an exploration), and only on a draft revision; or
-- choose **Use in publication** on a registered Artifact tile or on a persisted
-  Run card.
+- choose **Use in publication** on a registered Artifact tile, on a persisted
+  Run card, or in the toolbar of an enlarged image, PDF or table, including one
+  opened from a reply.
 
 **Use in publication** opens the Publication page with the binding form directly
 under the page tabs, in place of the evidence list. **Cancel** or Escape closes
-only the form and returns to Evidence. The form records:
+only the form and returns to Evidence. A file starts a new figure or table
+unless another item is chosen. Without a paper the result stays selected while
+one is created on the same page. The form records:
 
 - the exact target revision and manuscript item;
-- the evidence purpose and optional supported Claim;
+- an optional purpose and, under **More options**, the supported Claim;
 - Candidate, Selected, or Rejected selection state;
 - Public, Restricted, or Private visibility.
 
@@ -83,6 +169,12 @@ level:
 - `traceable`
 - `re_executable`
 - `reproduced`
+
+A Figure or Table needs a source: a Run, or code recorded in a conversation. One
+made in a conversation is reported as the warning `produced_in_conversation`
+because Wisp cannot rerun it automatically; its code, inputs by path, and
+whether the content matched are kept in the manifest under `executions`. One
+with neither is the blocker `producing_run_missing`.
 
 Historical live files without trustworthy creation-time checksums are captured
 as a new `late_capture` version and reported as
@@ -193,17 +285,22 @@ reproducibility.
 1. Open **Publication**, create a Draft revision and Methods/Figure item, then
    choose **Use in publication** on a persisted Run card with exact inputs,
    outputs, code, and environment, and bind it.
-2. Confirm the draft's Evidence section shows the hint and no **Add evidence**
-   button. From a registered Artifact tile choose **Use in publication** and
+2. In a conversation have code draw a figure as PNG and PDF, then open
+   **Publication**. Confirm one row for it under **Results not in the paper yet**
+   and choose **Add to paper**. Draw it again and confirm the card offers the
+   update. Rename it, press Escape immediately, and confirm only the rename
+   closes. Choose **Export for submission** and compare the folder with
+   `Sources.csv`.
+3. Confirm the draft's Evidence section shows the hint. From a registered Artifact tile choose **Use in publication** and
    press Escape immediately; only the binding form should close and the
    project page should remain on Evidence. Choose it again and bind it.
-3. In **Finalization check**, choose Private or Restricted, check the revision,
+4. In **Finalization check**, choose Private or Restricted, check the revision,
    and confirm it remains Draft. Change a policy option and confirm the lock
    action becomes unavailable until another check. Then confirm and lock.
-4. On the frozen Run evidence card, choose **Verify in clean workspace**.
-5. Confirm the report lists environment parity and one result per output. A
+5. On the frozen Run evidence card, choose **Verify in clean workspace**.
+6. Confirm the report lists environment parity and one result per output. A
    changed output or environment must leave the capability at
    `re_executable`.
-6. Open **Version history**, clone a revision, and navigate back to the original.
+7. Open **Version history**, clone a revision, and navigate back to the original.
    Confirm the original evidence remains read-only. Return to a conversation via
    the sidebar and confirm the normal workspace is restored.

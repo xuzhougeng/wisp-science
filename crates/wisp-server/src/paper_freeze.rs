@@ -16,14 +16,15 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use wisp_runs::snapshot_store::{capture_file, SnapshotPolicy, DEFAULT_SNAPSHOT_LIMIT};
+use wisp_store::publication_lineage::recorded_execution;
 use wisp_store::{
     canonical_json, canonical_json_sha256, ArtifactCaptureTiming, ArtifactMaterialization,
     ArtifactVersionContext, EvidenceBinding, EvidenceReproductionState, EvidenceSelectionState,
     EvidenceSourceKind, EvidenceVisibility, ExternalResource, LineageBasis, LineageConfidence,
-    PublicationCapabilityLevel, PublicationFreezeCommit, PublicationFreezePolicy,
-    PublicationItemKind, PublicationLateCapture, PublicationReadiness, PublicationReadinessFinding,
-    PublicationRevision, PublicationRevisionState, PublicationWaiver, RunCodeSnapshot, RunInput,
-    RunOutput, RunRecord, RunStatus, Store,
+    ProducingExecution, PublicationCapabilityLevel, PublicationFreezeCommit,
+    PublicationFreezePolicy, PublicationItemKind, PublicationLateCapture, PublicationReadiness,
+    PublicationReadinessFinding, PublicationRevision, PublicationRevisionState, PublicationWaiver,
+    RunCodeSnapshot, RunInput, RunOutput, RunRecord, RunStatus, Store,
 };
 
 const MAX_TEXT_SCAN_BYTES: u64 = 1024 * 1024;
@@ -1701,6 +1702,7 @@ async fn prepare_publication_freeze(
         break;
     }
 
+    let mut executions = BTreeMap::<String, (ProducingExecution, BTreeSet<String>)>::new();
     for binding in selected
         .iter()
         .filter(|binding| binding.source_kind == EvidenceSourceKind::ArtifactVersion)
@@ -1721,16 +1723,48 @@ async fn prepare_publication_freeze(
             .is_some_and(|artifact| artifact.producing_run_id.is_none())
         {
             capability.re_executable = false;
-            findings.add(
-                FindingBucket::Blocker,
-                "producing_run_missing",
-                "Figure/Table evidence has no exact producing Run",
-                Some(&binding.id),
-                Some(EvidenceSourceKind::ArtifactVersion),
-                Some(effective_id),
-                true,
-                json!({}),
-            );
+            // Looked up at the bound version: a late capture is not stored yet.
+            let execution = match store
+                .get_artifact_version_context(&binding.source_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                Some(bound) => recorded_execution(store, &bound)
+                    .await
+                    .map_err(|error| error.to_string())?,
+                None => None,
+            };
+            match execution {
+                // The code is known, but only a Run can be repeated as it was.
+                Some(execution) => {
+                    findings.add(
+                        FindingBucket::Warning,
+                        "produced_in_conversation",
+                        "Figure/Table was made in a conversation; its code is recorded but \
+                         cannot be rerun automatically",
+                        Some(&binding.id),
+                        Some(EvidenceSourceKind::ArtifactVersion),
+                        Some(effective_id),
+                        true,
+                        json!({"execution_id": execution.log.id}),
+                    );
+                    executions
+                        .entry(execution.log.id.clone())
+                        .or_insert_with(|| (execution, BTreeSet::new()))
+                        .1
+                        .insert(effective_id.clone());
+                }
+                None => findings.add(
+                    FindingBucket::Blocker,
+                    "producing_run_missing",
+                    "Figure/Table evidence has no exact producing Run",
+                    Some(&binding.id),
+                    Some(EvidenceSourceKind::ArtifactVersion),
+                    Some(effective_id),
+                    true,
+                    json!({}),
+                ),
+            }
         }
     }
 
@@ -1809,6 +1843,58 @@ async fn prepare_publication_freeze(
             "source_path": source_path,
             "source_text": allowed.then_some(snapshot.source_text.as_str()),
             "storage_path": storage_path,
+        }));
+    }
+
+    let mut execution_values = Vec::<Value>::new();
+    for (id, (execution, made)) in &executions {
+        let log = &execution.log;
+        let flags = scan_security(&format!(
+            "{}\n{}\n{}",
+            log.source,
+            log.files_read.join("\n"),
+            log.files_written.join("\n")
+        ));
+        let allowed = add_security_findings(
+            &mut findings,
+            &flags,
+            "Conversation code",
+            None,
+            Some(EvidenceSourceKind::ExecutionLog),
+            Some(id),
+            policy.target_visibility,
+        );
+        if !allowed && policy.target_visibility == EvidenceVisibility::Public {
+            findings.add(
+                FindingBucket::Omission,
+                "sensitive_code_omitted",
+                "Code text is omitted from the Public manifest",
+                None,
+                Some(EvidenceSourceKind::ExecutionLog),
+                Some(id),
+                false,
+                json!({}),
+            );
+        }
+        let portable = |paths: &[String]| -> Vec<String> {
+            paths
+                .iter()
+                .filter_map(|path| safe_relative_path(path))
+                .collect()
+        };
+        execution_values.push(json!({
+            "artifact_version_ids": made,
+            "cell_index": log.cell_index,
+            "checksum": hex::encode(Sha256::digest(log.source.as_bytes())),
+            "content_included": allowed,
+            "content_matched": execution.content_matched,
+            "environment_hash": log.env_hash,
+            "executed_at": execution.created_at,
+            "files_read": portable(&log.files_read),
+            "files_written": portable(&log.files_written),
+            "id": id,
+            "language": log.language,
+            "source_text": allowed.then_some(log.source.as_str()),
         }));
     }
 
@@ -2362,6 +2448,7 @@ async fn prepare_publication_freeze(
         "code": code_values,
         "environments": environment_values,
         "evidence": evidence_values,
+        "executions": execution_values,
         "external_resources": external_values,
         "files": file_values,
         "inputs": input_values,
