@@ -15022,7 +15022,8 @@ test("branching from a paged transcript uses the global user-turn index", async 
   await page.goto("/?mockLongSession=1");
   await page.locator(".proj-card-main").first().click();
   const firstLoadedUser = page.locator(".msg.user", { hasText: "Newest page first question" });
-  await firstLoadedUser.getByRole("button", { name: "Branch" }).click();
+  // Above the fold of a thread that follows its latest row; see chat-scroll.ts.
+  await clickInChat(firstLoadedUser.getByRole("button", { name: "Branch" }));
 
   await expect.poll(() => lastInvokeArgs(page, "branch_session")).toMatchObject({
     sessionId: "long-session",
@@ -19696,6 +19697,13 @@ test("an imported conversation's results are summarized and copied on demand", a
     await expect(file(name).getByRole("checkbox")).not.toBeChecked();
   }
   await expect(card).toContainText("1 selected, 2.0 KB");
+  // Checkbox, name and size share one line.
+  const [checkboxBox, sizeBox] = await Promise.all([
+    file("run.py").getByRole("checkbox").boundingBox(),
+    file("run.py").locator(".session-result-file-size").boundingBox(),
+  ]);
+  expect(Math.abs(checkboxBox!.y - sizeBox!.y)).toBeLessThan(10);
+  expect(sizeBox!.x).toBeGreaterThan(checkboxBox!.x + 100);
   expect(await invokeArgsList(page, "summarize_external_session")).toHaveLength(0);
   expect(await invokeArgsList(page, "sync_external_session_outputs")).toHaveLength(0);
 
@@ -19707,12 +19715,15 @@ test("an imported conversation's results are summarized and copied on demand", a
 
   // One file fails without stopping the others, and stays selected.
   await file("run.py").getByRole("checkbox").check();
+  await file("run.py").evaluate((row) => ((row as any).__rowProbe = true));
   await card.getByRole("button", { name: "Copy to project" }).click();
   await expect(file("outputs/deg.csv")).toContainText("In project");
   await expect(file("figures/volcano.pdf")).toContainText("In project");
   await expect(files.getByRole("alert")).toContainText("was changed in this project and was not replaced");
   await expect(file("run.py").getByRole("checkbox")).toBeChecked();
   expect(await invokeArgsList(page, "sync_external_session_outputs")).toHaveLength(3);
+  // Copying updates rows in place; a rebuilt list would lose the scroll position.
+  expect(await file("run.py").evaluate((row) => (row as any).__rowProbe === true)).toBe(true);
 
   // Large data stays on the server as a link.
   await file("run.py").getByRole("checkbox").uncheck();

@@ -9,8 +9,19 @@ const SUMMARY_FILES: usize = 150;
 
 /// Rows offered for selection: the file exists and the project lacks this
 /// version of it.
-fn selectable(item: &ExternalSessionOutput) -> bool {
-    item.exists && item.sync_state != "synced"
+fn selectable(exists: bool, sync_state: &str) -> bool {
+    exists && sync_state != "synced"
+}
+
+/// The listing without the state that syncing changes. Rows are built from
+/// this, so copying a file updates its row in place instead of rebuilding the
+/// list and losing the reading position.
+fn without_sync_state(outputs: &ExternalSessionOutputs) -> ExternalSessionOutputs {
+    let mut outputs = outputs.clone();
+    for item in &mut outputs.items {
+        item.sync_state.clear();
+    }
+    outputs
 }
 
 /// What a fresh listing proposes: deliverables the handoff asked for and
@@ -22,7 +33,9 @@ fn suggested(
 ) -> HashSet<String> {
     items
         .iter()
-        .filter(|item| selectable(item) && item.sync_state != "linked" && !item.large)
+        .filter(|item| {
+            selectable(item.exists, &item.sync_state) && item.sync_state != "linked" && !item.large
+        })
         .filter(|item| {
             item.origin == "expected"
                 || summary.is_some_and(|summary| {
@@ -97,11 +110,13 @@ pub(crate) fn SessionResultBanner(
     create_effect(move |_| {
         let card_open = open.with(Option::is_some);
         let session = active_session.get();
-        if result
-            .with_untracked(|result| result.as_ref().map(|r| r.session_id.clone()))
-            .as_ref()
-            != session.as_ref()
-        {
+        // The strip sits in the chat thread, which re-follows its latest row
+        // on every change: touch it only when there is something to change.
+        if result.with_untracked(|result| {
+            result
+                .as_ref()
+                .is_some_and(|result| Some(&result.session_id) != session.as_ref())
+        }) {
             result.set(None);
         }
         let Some(session_id) = session.filter(|_| !card_open) else {
@@ -109,8 +124,10 @@ pub(crate) fn SessionResultBanner(
         };
         spawn_local(async move {
             let fetched = fetch_result(&session_id).await.ok().flatten();
-            if active_session.try_get_untracked().flatten().as_ref() == Some(&session_id) {
-                let _ = result.try_set(fetched);
+            if active_session.try_get_untracked().flatten().as_ref() == Some(&session_id)
+                && result.try_with_untracked(|shown| *shown != fetched) == Some(true)
+            {
+                result.set(fetched);
             }
         });
     });
@@ -429,6 +446,17 @@ pub(crate) fn SessionResultModal(
         }
     };
 
+    let listing =
+        create_memo(move |_| outputs.with(|outputs| outputs.as_ref().map(without_sync_state)));
+    let sync_states = create_memo(move |_| {
+        outputs.with(|outputs| {
+            outputs
+                .iter()
+                .flat_map(|outputs| &outputs.items)
+                .map(|item| (item.path.clone(), item.sync_state.clone()))
+                .collect::<HashMap<_, _>>()
+        })
+    });
     let files_view = move || {
         let loc = locale.get();
         if files_loading.get() {
@@ -438,7 +466,7 @@ pub(crate) fn SessionResultModal(
         if let Some(error) = files_error.get() {
             return view! { <p class="session-result-error" role="alert">{error}</p> }.into_view();
         }
-        let Some(listed) = outputs.get() else {
+        let Some(listed) = listing.get() else {
             return ().into_view();
         };
         let notes = result.with(|result| {
@@ -471,35 +499,48 @@ pub(crate) fn SessionResultModal(
                             let note = notes.get(&item.path).cloned();
                             let checked_path = item.path.clone();
                             let toggle_path = item.path.clone();
-                            let enabled = selectable(&item);
-                            let state_key = match item.sync_state.as_str() {
-                                _ if !item.exists => Some("result.state_missing"),
-                                "synced" => Some("result.state_synced"),
-                                "outdated" => Some("result.state_outdated"),
-                                "linked" => Some("result.state_linked"),
-                                _ => None,
-                            };
-                            let state_title = matches!(item.sync_state.as_str(), "synced" | "outdated")
-                                .then(|| item.local_path.clone());
+                            let state_path = item.path.clone();
+                            let state = create_memo(move |_| {
+                                sync_states.with(|states| states.get(&state_path).cloned().unwrap_or_default())
+                            });
+                            let exists = item.exists;
+                            let local_path = item.local_path.clone();
                             view! {
-                                <label class="session-result-file" class:missing=!item.exists data-state=item.sync_state.clone()>
+                                <label class="session-result-file" class:missing=!exists data-state=state>
                                     <input type="checkbox"
-                                        disabled=move || !enabled || sync_progress.get().is_some()
+                                        disabled=move || !selectable(exists, &state.get()) || sync_progress.get().is_some()
                                         prop:checked=move || selected.with(|paths| paths.contains(&checked_path))
-                                        on:change=move |_| selected.update(|paths| {
-                                            if !paths.remove(&toggle_path) {
-                                                paths.insert(toggle_path.clone());
-                                            }
-                                        }) />
+                                        on:change=move |ev| {
+                                            let checked = event_target_checked(&ev);
+                                            selected.update(|paths| {
+                                                if checked {
+                                                    paths.insert(toggle_path.clone());
+                                                } else {
+                                                    paths.remove(&toggle_path);
+                                                }
+                                            });
+                                        } />
                                     <span class="session-result-file-main">
                                         <span class="session-result-file-name" title=item.path.clone()>{item.display_path.clone()}</span>
                                         {note.filter(|note| !note.is_empty()).map(|note| view! {
                                             <span class="session-result-file-note">{note}</span>
                                         })}
                                     </span>
-                                    {state_key.map(|key| view! {
-                                        <span class="session-result-file-state" title=state_title>{t(loc, key)}</span>
-                                    })}
+                                    {move || {
+                                        let state = state.get();
+                                        let key = match state.as_str() {
+                                            _ if !exists => "result.state_missing",
+                                            "synced" => "result.state_synced",
+                                            "outdated" => "result.state_outdated",
+                                            "linked" => "result.state_linked",
+                                            _ => return None,
+                                        };
+                                        let title = matches!(state.as_str(), "synced" | "outdated")
+                                            .then(|| local_path.clone());
+                                        Some(view! {
+                                            <span class="session-result-file-state" title=title>{t(loc, key)}</span>
+                                        })
+                                    }}
                                     <span class="session-result-file-size" class:large=item.large>
                                         {item.size_bytes.map(|size| format_bytes(size.max(0) as u64))}
                                     </span>

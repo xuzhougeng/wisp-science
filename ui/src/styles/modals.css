@@ -1378,10 +1378,11 @@ textarea.host-input { min-height:64px; resize:vertical; }
 .session-result-files { display: flex; flex-direction: column; gap: 2px; }
 .session-result-files-head { display: flex; align-items: center; justify-content: space-between; }
 .session-result-files-head h3 { margin: 0; font-size: calc(13.5px * var(--ui-font-scale, 1)); }
-.session-result-file { display: flex; align-items: flex-start; gap: 9px; padding: 5px 8px; border-radius: var(--radius-sm); font-size: calc(12.5px * var(--ui-font-scale, 1)); cursor: pointer; }
+/* Outranks `.modal label` (a column) and `.modal input` (a padded field). */
+.modal .session-result-file { display: flex; flex-direction: row; align-items: flex-start; gap: 9px; padding: 5px 8px; border-radius: var(--radius-sm); font-size: calc(12.5px * var(--ui-font-scale, 1)); cursor: pointer; }
 .session-result-file:hover { background: var(--surface-hover); }
-.session-result-file input { flex: 0 0 auto; width: auto; margin: 3px 0 0; }
-.session-result-file.missing { color: var(--text-faint); cursor: default; }
+.modal .session-result-file input { flex: 0 0 auto; width: 14px; height: 14px; margin: 3px 0 0; padding: 0; accent-color: var(--clay); }
+.modal .session-result-file.missing { color: var(--text-faint); cursor: default; }
 .session-result-file-main { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
 .session-result-file-name { overflow-wrap: anywhere; }
 .session-result-file-note, .session-result-file-state, .session-result-file-size { color: var(--text-muted); font-size: calc(11.5px * var(--ui-font-scale, 1)); }
