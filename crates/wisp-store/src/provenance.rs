@@ -533,6 +533,11 @@ mod output_tests {
         }
     }
 
+    /// A checksum of the length the table requires, named by its content.
+    fn sha256(content: &str) -> String {
+        format!("{content:0>64}")
+    }
+
     /// Records a cell as if it ran at `at`, with the content it left.
     async fn record(store: &Store, log: ExecLog, at: i64, left: &[(&str, &str)]) {
         store.insert_execution_log(&log).await.unwrap();
@@ -544,9 +549,9 @@ mod output_tests {
             .unwrap();
         let outputs: Vec<ExecutionOutput> = left
             .iter()
-            .map(|(path, sha256)| ExecutionOutput {
+            .map(|(path, content)| ExecutionOutput {
                 path: (*path).into(),
-                sha256: (*sha256).into(),
+                sha256: sha256(content),
                 size_bytes: 1,
             })
             .collect();
@@ -598,11 +603,11 @@ mod output_tests {
         )
         .await;
 
-        let made = |checksum: &'static str, at| {
+        let made = |content: &'static str, at| {
             let store = store.clone();
             async move {
                 store
-                    .producing_execution("p", path, Some(checksum), at)
+                    .producing_execution("p", path, Some(&sha256(content)), at)
                     .await
                     .unwrap()
                     .map(|found| (found.log.id, found.content_matched))
@@ -613,7 +618,7 @@ mod output_tests {
         // Both are known to have left something else, so neither is named.
         assert_eq!(made("edited by hand", 300).await, None);
         assert!(store
-            .producing_execution("p", "figures/b.png", Some("one"), 300)
+            .producing_execution("p", "figures/b.png", Some(&sha256("one")), 300)
             .await
             .unwrap()
             .is_none());

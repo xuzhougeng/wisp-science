@@ -1,12 +1,13 @@
 import { test, expect, type Page } from "@playwright/test";
 import { tauriMock } from "./mock-tauri";
+import { openSidebarEntry } from "./sidebar-nav";
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(tauriMock); });
 
 async function open(page: Page, query = "mockPublication=draft") {
   await page.goto(`/?${query}&mockLocale=en`);
   await page.locator(".proj-card-main").first().click();
-  await page.locator(".sidebar").getByRole("button", { name: "Publication", exact: true }).click();
+  await openSidebarEntry(page, "Publication");
   await expect(page.getByTestId("paper-board")).toBeVisible();
 }
 
