@@ -139,6 +139,64 @@ Idle gaps: Kimi K3 and K3.1 Pro still served the whole cached prefix after
 "ttl": "1h"}`, so Wisp does not send that option. DeepSeek Flash still served
 it after 25 minutes.
 
+## Probing the cache in the product
+
+The measurements above were taken with the benchmark's own request shaping.
+The cache probe measures the requests Wisp itself sends, in the desktop app,
+the CLI and `wisp-server`. Code: `crates/wisp-llm/src/cache_probe.rs`.
+
+Set `WISP_CACHE_PROBE` to a file path before starting the process. Every model
+request built through `wisp_llm::build` (the conversation, subagents, review,
+follow-up and memory calls) then appends one JSON line to that file. The probe
+is off without the variable. A record holds sizes, positions and token counts,
+and no prompt text.
+
+```sh
+WISP_CACHE_PROBE=target/cache-probe.jsonl cargo run -p wisp-cli -- run "Inspect this project"
+WISP_CACHE_PROBE=target/cache-probe.jsonl cargo tauri dev
+cargo run -p wisp-cli -- cache-report target/cache-probe.jsonl          # Markdown
+cargo run -p wisp-cli -- cache-report --json target/cache-probe.jsonl   # wisp.cache-probe-summary.v1
+```
+
+The probe cuts each request body into ordered segments in the order the
+provider reads the prompt: one per tool schema, the system prompt, then one
+per message (per content block for Anthropic, per input item for Responses).
+It compares them with the requests the same process already sent to the same
+endpoint and model:
+
+| Field | Meaning |
+|---|---|
+| `relation` | Against the earlier request of the same conversation that shares the longest prefix: `first`, `extends` (starts with all of it, rule 5 holds), `diverges` (shares part of it), `unrelated` (shares nothing; a side call with its own prompt). |
+| `divergence` | For `diverges`: position and kind (`tool`, `system`, `user`, `assistant`, `tool_result`) of the first segment that no longer matched, the parent bytes after it (`dropped_bytes`), and the bytes after it that the parent also carried (`resent_bytes`). |
+| `reusable_prefix_bytes` | Longest prefix shared with any earlier request, from any conversation. This is what the provider could serve from cache. |
+| `expected_cached_tokens`, `resent_tokens` | The provider's input token count scaled by the byte share of the reusable prefix and of `resent_bytes`. Estimates: bytes are not tokens, and images weigh more in bytes. |
+| `verdict` | `cold` (nothing reusable), `too_small` (reusable prefix under 1,024 tokens), `hit` (at least 80% of it came from cache), `partial`, `miss` (under 20%), `unreported` (no input token count), `failed`. |
+| `idle_ms` | Time since the request that supplied the reusable prefix finished. |
+
+`cache-report` adds these up per provider, endpoint and model:
+
+- **Hit** is cached input over all input, the number the provider bills by.
+- **Reusable** is the ceiling the request shapes allow. A low value with many
+  `diverges` requests is a request shaping problem; the divergence table says
+  which kind of segment moved and how many tokens were billed again.
+- **Captured** is cached over reusable. A low value with `extends` requests is
+  a provider effect: an expired entry (see "misses after 5 minutes idle"), a
+  minimum cacheable size, or a cache that needs an option Wisp does not send.
+  The Anthropic Messages API is such a case: it caches only what a request
+  marks with `cache_control`, and Wisp sends none, so a direct Anthropic
+  endpoint reports nothing cached.
+  It can exceed 100% when the provider still holds a prefix from an earlier
+  run, which the probe has not seen.
+- **Resent** is input that an earlier request of the conversation already
+  carried and that sits behind the changed segment.
+
+A divergence is expected after a compaction, a rewind, and for a side call
+that shares the conversation's tools and system prompt. Context queued after a
+turn started is dropped when the turn ends and shows as a small divergence at
+the next turn. The probe remembers eight requests per conversation and 64 per
+endpoint and model, and nothing across restarts: the first request after a
+restart is `first` even when the provider still has the conversation cached.
+
 ## Running the benchmark
 
 The scripts use only the Python standard library and call a live endpoint:

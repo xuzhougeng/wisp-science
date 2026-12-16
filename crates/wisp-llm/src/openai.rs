@@ -596,6 +596,16 @@ fn append_stream_content_delta(
     }
 }
 
+impl crate::cache_probe::WireShape for OpenAiProvider {
+    fn cache_segments(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+    ) -> Vec<crate::cache_probe::Segment> {
+        crate::cache_probe::chat_segments(&self.build_body(messages, tools, true))
+    }
+}
+
 #[async_trait]
 impl Provider for OpenAiProvider {
     fn name(&self) -> &str {

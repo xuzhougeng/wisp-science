@@ -24,6 +24,7 @@ const USAGE: &str = "Usage:
   wisp-science run [--output console|jsonl] <prompt>
   wisp-science rpc
   wisp-science eval [--mode offline|live] [--suite suite.yaml] [options]
+  wisp-science cache-report [--json] <probe.jsonl>
   wisp-science dev
 
 Eval defaults to the built-in deterministic offline suite and requires no API key.
@@ -40,6 +41,9 @@ Use --mode live for a real configured model. Common options:
   --compare BASELINE        Compare against an eval v1 report
   --min-pass-rate PERCENT   Required attempt pass rate (default 100)
 
+Set WISP_CACHE_PROBE=<file> on any command (or on the desktop app) to append one
+prompt-cache record per model request to that file; cache-report summarizes it.
+
 With no command, wisp-science starts the interactive terminal.";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,6 +54,10 @@ enum CliCommand {
         output: OutputFormat,
     },
     Eval(eval::EvalOptions),
+    CacheReport {
+        path: PathBuf,
+        json: bool,
+    },
     Rpc,
     Dev,
     Help,
@@ -131,6 +139,23 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<CliCommand> {
             Ok(CliCommand::Rpc)
         }
         "-h" | "--help" | "help" => Ok(CliCommand::Help),
+        "cache-report" => {
+            let mut path = None;
+            let mut json = false;
+            for arg in args {
+                if arg == "--json" {
+                    json = true;
+                } else if arg.starts_with('-') {
+                    bail!("unknown cache-report option '{arg}'");
+                } else {
+                    replace_path(&mut path, "the probe file", arg)?;
+                }
+            }
+            let path = path.ok_or_else(|| {
+                anyhow::anyhow!("cache-report requires the file WISP_CACHE_PROBE wrote")
+            })?;
+            Ok(CliCommand::CacheReport { path, json })
+        }
         "run" => {
             let mut output = OutputFormat::Console;
             let mut prompt = Vec::new();
@@ -234,6 +259,20 @@ fn replace_path(target: &mut Option<PathBuf>, option: &str, value: String) -> Re
         bail!("{option} may only be specified once");
     }
     Ok(())
+}
+
+/// Summarize a prompt-cache probe file (`WISP_CACHE_PROBE`).
+fn cache_report(path: &std::path::Path, json: bool) -> Result<String> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("cannot open probe file {}", path.display()))?;
+    let records = wisp_llm::cache_probe::read_records(std::io::BufReader::new(file))
+        .with_context(|| format!("cannot read probe file {}", path.display()))?;
+    let summary = wisp_llm::cache_probe::summarize(&records);
+    if json {
+        Ok(format!("{}\n", serde_json::to_string_pretty(&summary)?))
+    } else {
+        Ok(wisp_llm::cache_probe::render_markdown(&summary))
+    }
 }
 
 fn parse_u64(option: &str, value: &str) -> Result<u64> {
@@ -1325,6 +1364,10 @@ async fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    if let CliCommand::CacheReport { path, json } = &command {
+        print!("{}", cache_report(path, *json)?);
+        return Ok(());
+    }
     // `cargo run dev` passes "dev" as argv[1]; forward to the desktop shell.
     if command == CliCommand::Dev {
         let status = std::process::Command::new("cargo")
@@ -1696,6 +1739,88 @@ mod tests {
 
     fn command(args: &[&str]) -> Result<CliCommand> {
         parse_command(args.iter().map(|arg| (*arg).to_string()))
+    }
+
+    #[test]
+    fn parses_cache_report_command() {
+        assert_eq!(
+            command(&["cache-report", "probe.jsonl"]).unwrap(),
+            CliCommand::CacheReport {
+                path: PathBuf::from("probe.jsonl"),
+                json: false,
+            }
+        );
+        assert_eq!(
+            command(&["cache-report", "--json", "probe.jsonl"]).unwrap(),
+            CliCommand::CacheReport {
+                path: PathBuf::from("probe.jsonl"),
+                json: true,
+            }
+        );
+        assert!(command(&["cache-report"])
+            .unwrap_err()
+            .to_string()
+            .contains("requires the file"));
+        assert!(command(&["cache-report", "a.jsonl", "b.jsonl"])
+            .unwrap_err()
+            .to_string()
+            .contains("only be specified once"));
+        assert!(command(&["cache-report", "--wat", "a.jsonl"])
+            .unwrap_err()
+            .to_string()
+            .contains("unknown cache-report option"));
+    }
+
+    #[test]
+    fn cache_report_summarizes_a_probe_file() {
+        let dir = std::env::temp_dir().join(format!("wisp-cache-report-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probe.jsonl");
+        {
+            let probe = wisp_llm::CacheProbe::to_file(&path).unwrap();
+            let lineage = wisp_llm::cache_probe::Lineage {
+                session_id: "frame-1".into(),
+                provider: "openai-compatible".into(),
+                endpoint: "api.example.com".into(),
+                model: "model-a".into(),
+            };
+            let mut messages = vec![serde_json::json!({"role": "system", "content": "rules"})];
+            for (input_tokens, cached_input_tokens) in [(1_000, 0), (3_000, 900)] {
+                let body = serde_json::json!({ "messages": messages });
+                let pending = probe.begin(&lineage, wisp_llm::cache_probe::chat_segments(&body));
+                probe.finish(
+                    pending,
+                    Ok(&wisp_llm::Usage {
+                        input_tokens,
+                        cached_input_tokens,
+                        output_tokens: 5,
+                        reasoning_tokens: 0,
+                    }),
+                );
+                messages.push(serde_json::json!({"role": "user", "content": "next"}));
+            }
+        }
+
+        let markdown = cache_report(&path, false).unwrap();
+        assert!(
+            markdown.contains("## openai-compatible · api.example.com · model-a"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("| 2 | 1 | 4000 | 900 | 22.5% |"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("extends 1, first 1"), "{markdown}");
+
+        let json: serde_json::Value =
+            serde_json::from_str(&cache_report(&path, true).unwrap()).unwrap();
+        assert_eq!(json["schema"], "wisp.cache-probe-summary.v1");
+        assert_eq!(json["groups"][0]["requests"], 2);
+        assert_eq!(json["groups"][0]["cached_input_tokens"], 900);
+
+        let missing = cache_report(&dir.join("absent.jsonl"), false).unwrap_err();
+        assert!(missing.to_string().contains("cannot open probe file"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

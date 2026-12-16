@@ -14,6 +14,7 @@
 //! probabilities, no text.
 
 pub mod anthropic;
+pub mod cache_probe;
 pub mod chatgpt_auth;
 pub mod codex_auth;
 pub mod magpie;
@@ -28,14 +29,16 @@ mod system_proxy;
 pub mod systemone;
 pub mod xai_auth;
 
+pub use cache_probe::CacheProbe;
 pub use message::{
     tool_call_pairing, Completion, Content, FunctionCall, ImageUrl, Message, Part, Role, ToolCall,
     ToolSchema, Usage,
 };
 pub use provider::{
-    ambient_proxy_env, annotate_transport_error, build, is_context_overflow_message,
-    is_fail_fast_transport, is_model_transport_failure, is_retriable, is_stream_interruption,
-    leftover_proxy_note, NullSink, Provider, ProviderConfig, ProviderKind, StreamSink,
+    ambient_proxy_env, annotate_transport_error, build, build_with_probe,
+    is_context_overflow_message, is_fail_fast_transport, is_model_transport_failure, is_retriable,
+    is_stream_interruption, leftover_proxy_note, NullSink, Provider, ProviderConfig, ProviderKind,
+    StreamSink,
 };
 pub use provider::{LlmError, Result};
 pub use routed::RoutedProvider;

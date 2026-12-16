@@ -710,14 +710,41 @@ pub trait Provider: Send + Sync {
     ) -> Result<Completion>;
 }
 
-/// Construct the concrete provider for a config.
+/// Construct the concrete provider for a config. Its requests are measured by
+/// the prompt-cache probe when `WISP_CACHE_PROBE` is set.
 pub fn build(cfg: ProviderConfig) -> Box<dyn Provider> {
+    build_with_probe(cfg, crate::cache_probe::global())
+}
+
+/// [`build`] with an explicit prompt-cache probe, or none.
+pub fn build_with_probe(
+    cfg: ProviderConfig,
+    probe: Option<std::sync::Arc<crate::cache_probe::CacheProbe>>,
+) -> Box<dyn Provider> {
+    use crate::cache_probe::{attach, endpoint_label};
+    let session_id = cfg.session_id.clone();
+    let endpoint = endpoint_label(&cfg.base_url);
     match cfg.kind {
-        ProviderKind::OpenAiCompatible => Box::new(crate::openai::OpenAiProvider::new(cfg)),
+        ProviderKind::OpenAiCompatible => attach(
+            crate::openai::OpenAiProvider::new(cfg),
+            probe,
+            session_id,
+            endpoint,
+        ),
         ProviderKind::OpenAiResponses | ProviderKind::OpenAiCodex | ProviderKind::OpenAiChatGpt => {
-            Box::new(crate::responses::OpenAiResponsesProvider::new(cfg))
+            attach(
+                crate::responses::OpenAiResponsesProvider::new(cfg),
+                probe,
+                session_id,
+                endpoint,
+            )
         }
-        ProviderKind::Anthropic => Box::new(crate::anthropic::AnthropicProvider::new(cfg)),
+        ProviderKind::Anthropic => attach(
+            crate::anthropic::AnthropicProvider::new(cfg),
+            probe,
+            session_id,
+            endpoint,
+        ),
     }
 }
 
