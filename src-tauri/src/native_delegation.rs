@@ -269,9 +269,10 @@ pub(crate) async fn run_native_agent_with_approval(
     let provenance_root = project_root.to_path_buf();
     let provenance_task = tokio::spawn(async move {
         while let Some(record) = provenance_rx.recv().await {
-            let outputs = wisp_runs::execution_outputs::measure_in_background(
+            let files = wisp_runs::execution_outputs::measure_in_background(
                 &provenance_root,
                 &record.files_written,
+                &record.files_read,
             )
             .await;
             let log = ExecLog {
@@ -296,7 +297,7 @@ pub(crate) async fn run_native_agent_with_approval(
                 env_hash: None,
             };
             provenance_store.insert_execution_log(&log).await?;
-            wisp_runs::execution_outputs::keep(&provenance_store, &log.id, &outputs).await;
+            wisp_runs::execution_outputs::keep(&provenance_store, &log.id, &files).await;
         }
         anyhow::Ok(())
     });

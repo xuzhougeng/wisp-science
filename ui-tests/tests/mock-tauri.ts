@@ -2058,6 +2058,8 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   let paperConversation = "";
   let paperConversations = 0;
   (window as any).__changePaperFile = (path: string) => changedPaperFiles.add(path);
+  const changedPaperInputs = new Map<string, string[]>();
+  (window as any).__changePaperInputs = (path: string, inputs: string[]) => changedPaperInputs.set(path, inputs);
   const addPaperItem = (kind: string, title?: string | null) => {
     const label = kind === "table" ? "Table " : kind === "supplement" ? "Figure S" : "Figure ";
     const id = `publication-item-${publicationItems.length + 1}-${Date.now()}`;
@@ -2178,6 +2180,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
       .map((binding) => ({
         binding_id: binding.id, path: binding.mock_path,
         state: changedPaperFiles.has(binding.mock_path) ? "changed" : "current",
+        changed_inputs: changedPaperInputs.get(binding.mock_path) ?? [],
       })) : [],
     capsule_builds: publicationCapsuleBuilds,
     effective_capability_level: publicationReproductionRuns.length

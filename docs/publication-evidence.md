@@ -49,6 +49,7 @@ run behind it, and one status:
 | Source likely | The source was matched by path and time, or its environment was not recorded |
 | Source not recorded | No conversation code or run is known to have written the file |
 | Made again since. Update | The project's file differs from the one in the paper; a click takes the new content |
+| May need redoing. Input changed: … | The file is unchanged, but a script or data file it was made from has other content now |
 | Copy kept, project file gone | The file left the project folder; the paper still has its own copy |
 | No file yet | The item has no selected file |
 
@@ -107,8 +108,32 @@ A file in the paper is then traced, in this order:
 
 Executions from before this was recorded have no checksums, so their figures are
 at most "likely". An execution known to have left other content is never named.
-The inputs shown are the files the code read, by path; their content at that
-moment is not kept.
+The inputs shown are the files the code read, by path.
+
+### When a figure may need redoing
+
+A call that writes a figure or table also keeps the SHA-256 of the project files
+it read (with the same limits), and a Run is bound to the exact content of its
+declared inputs. A draft compares these with the project folder. When one has
+other content, the card says **May need redoing** (**可能需要重做**) and names
+it; hover for the full list. `paper_evidence` tells the assistant the same, and
+the export lists it among what to check, because the source data it copies is
+then not what the figure was drawn from.
+
+Wisp only knows that the content changed, not whether the change matters: a
+script that gained a section for another figure counts too. Running the code
+again settles it, also when the figure comes out identical. Putting the input
+back does as well. An input that was deleted is not reported.
+
+This covers what is on record, so no notice is not a promise that a figure is up
+to date:
+
+- A file counts as read when its project path appears in the command or code. For
+  `Rscript plot.R` that is the script, not the data the script opens itself.
+- Only direct inputs are compared. Data behind an intermediate table counts once
+  that table is made again.
+- Files over 64 MiB that conversation code read, files outside the project, and
+  conversation figures made before this was recorded are not compared.
 
 ### Exporting for submission
 
@@ -132,8 +157,9 @@ replace them. Data and script files the code read are copied as they are in the
 project at export, which `README.txt` states. Inputs over 50 MiB, and ones that
 are missing or outside the project, are named in `Sources.csv` instead. The page
 then lists what to check: items without a file, files whose content is no longer
-available, files without a known source, inputs left out, and code that may hold
-a password or key (it is exported, so check it before sharing).
+available, files without a known source, inputs that changed since, inputs left
+out, and code that may hold a password or key (it is exported, so check it
+before sharing).
 
 The export is a working folder. The Capsule below is the locked, verifiable
 archive and stays optional.

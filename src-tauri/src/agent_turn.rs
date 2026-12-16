@@ -1773,9 +1773,10 @@ async fn send_message_inner_with_continuation(
                     .await;
                 }
                 // Before anything slow, so a later call has not rewritten them.
-                let outputs = wisp_runs::execution_outputs::measure_in_background(
+                let files = wisp_runs::execution_outputs::measure_in_background(
                     &undo_root,
                     &rec.files_written,
+                    &rec.files_read,
                 )
                 .await;
                 if rec.language != "r" && env_hash.is_none() {
@@ -1809,7 +1810,7 @@ async fn send_message_inner_with_continuation(
                     env_hash: record_env_hash,
                 };
                 match store.insert_execution_log(&e).await {
-                    Ok(()) => wisp_runs::execution_outputs::keep(&store, &e.id, &outputs).await,
+                    Ok(()) => wisp_runs::execution_outputs::keep(&store, &e.id, &files).await,
                     Err(e) => tracing::warn!("provenance persist failed: {e}"),
                 }
             }

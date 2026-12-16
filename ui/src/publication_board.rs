@@ -306,6 +306,8 @@ enum Standing {
     Empty,
     /// A file was made again since it was put into the paper.
     Changed,
+    /// What a file was made from changed since, and the file did not.
+    Outdated,
     /// Nothing recorded says how a file was made.
     Unrecorded,
     /// A file left the project folder; the paper keeps its copy.
@@ -316,13 +318,17 @@ enum Standing {
 
 impl Standing {
     fn needs_work(self) -> bool {
-        matches!(self, Self::Empty | Self::Changed | Self::Unrecorded)
+        matches!(
+            self,
+            Self::Empty | Self::Changed | Self::Outdated | Self::Unrecorded
+        )
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Empty => "empty",
             Self::Changed => "changed",
+            Self::Outdated => "outdated",
             Self::Unrecorded => "unrecorded",
             Self::Missing => "missing",
             Self::Likely => "likely",
@@ -340,6 +346,8 @@ struct Card {
     /// The files that can be shown large, at the content the paper keeps.
     shown: Vec<ModalArtifact>,
     changed: Vec<String>,
+    /// What its files were made from that changed since.
+    changed_inputs: Vec<String>,
     standing: Standing,
     first: bool,
     last: bool,
@@ -362,13 +370,14 @@ fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
             .find(|lineage| lineage.binding_id == binding.id)
             .cloned()
     };
-    let state_of = |binding: &PublicationEvidenceBinding| {
+    let file_of = |binding: &PublicationEvidenceBinding| {
         workspace
             .evidence_files
             .iter()
             .find(|file| file.binding_id == binding.id)
-            .map(|file| file.state.as_str())
     };
+    let state_of =
+        |binding: &PublicationEvidenceBinding| file_of(binding).map(|file| file.state.as_str());
     rows.iter()
         .map(|item| {
             let beside: Vec<&PublicationItemInfo> = rows
@@ -403,6 +412,17 @@ fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
                 .filter(|(binding, _)| state_of(binding) == Some("changed"))
                 .map(|(binding, _)| binding.id.clone())
                 .collect();
+            // One figure in two formats names an input once.
+            let mut changed_inputs: Vec<String> = Vec::new();
+            for input in files
+                .iter()
+                .filter_map(|(binding, _)| file_of(binding))
+                .flat_map(|file| &file.changed_inputs)
+            {
+                if !changed_inputs.contains(input) {
+                    changed_inputs.push(input.clone());
+                }
+            }
             let recorded = |lineage: &Option<PublicationLineageInfo>| {
                 lineage.as_ref().is_some_and(|lineage| {
                     lineage.producing_run_id.is_some() || lineage.producing_execution_id.is_some()
@@ -412,6 +432,8 @@ fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
                 Standing::Empty
             } else if !changed.is_empty() {
                 Standing::Changed
+            } else if !changed_inputs.is_empty() {
+                Standing::Outdated
             } else if files.iter().any(|(_, lineage)| !recorded(lineage)) {
                 Standing::Unrecorded
             } else if files
@@ -444,10 +466,30 @@ fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
                 file: files.into_iter().next(),
                 item: item.clone(),
                 changed,
+                changed_inputs,
                 standing,
             }
         })
         .collect()
+}
+
+/// The changed inputs as a card names them: the first, and how many more.
+fn input_names(locale: Locale, inputs: &[String]) -> String {
+    let Some(first) = inputs.first() else {
+        return String::new();
+    };
+    let name = first.rsplit('/').next().unwrap_or(first);
+    match inputs.len() - 1 {
+        0 => name.to_owned(),
+        more => format!(
+            "{name} {}",
+            tf(
+                locale,
+                "publication.board.more_files",
+                &[("n", &more.to_string())]
+            )
+        ),
+    }
 }
 
 /// Where a file came from, in one line.
@@ -599,6 +641,7 @@ fn paper_card(
         names,
         shown,
         changed,
+        changed_inputs,
         standing,
         first,
         last,
@@ -715,8 +758,10 @@ fn paper_card(
                 } else {
                     view! {
                         <span class=format!("paper-standing is-{}", standing.name())
-                            title=t(locale, &format!("publication.board.hint.{}", standing.name()))>
-                            {t(locale, &format!("publication.board.standing.{}", standing.name()))}
+                            title=tf(locale, &format!("publication.board.hint.{}", standing.name()),
+                                &[("files", &changed_inputs.join(", "))])>
+                            {tf(locale, &format!("publication.board.standing.{}", standing.name()),
+                                &[("files", &input_names(locale, &changed_inputs))])}
                         </span>
                     }.into_view()
                 }}
@@ -1004,11 +1049,13 @@ mod tests {
                 item("intro", "section", "Intro", 0), item("f1", "figure", "Figure 1", 1),
                 item("f2", "figure", "Figure 2", 2), item("f3", "figure", "Figure 3", 3),
                 item("f4", "figure", "Figure 4", 4), item("t1", "table", "Table 1", 5),
+                item("f5", "figure", "Figure 5", 6), item("f6", "figure", "Figure 6", 7),
             ],
             "bindings": [
                 binding("a", "f1", "selected"), binding("b", "f2", "selected"),
                 binding("c", "f3", "selected"), binding("d", "f4", "rejected"),
-                binding("e", "t1", "selected"),
+                binding("e", "t1", "selected"), binding("f", "f5", "selected"),
+                binding("f2", "f5", "selected"), binding("g", "f6", "selected"),
             ],
             "lineage": [
                 lineage("a", "one.png", "exact", Some("e1")),
@@ -1016,10 +1063,20 @@ mod tests {
                 lineage("c", "three.png", "uncertain", None),
                 lineage("d", "four.png", "exact", Some("e4")),
                 lineage("e", "table.csv", "likely", Some("e5")),
+                lineage("f", "five.png", "exact", Some("e6")),
+                lineage("f2", "five.pdf", "exact", Some("e6")),
+                lineage("g", "six.png", "exact", Some("e7")),
             ],
             "evidence_files": [
                 { "binding_id": "a", "path": "one.png", "state": "current" },
                 { "binding_id": "b", "path": "two.png", "state": "changed" },
+                { "binding_id": "f", "path": "five.png", "state": "current",
+                  "changed_inputs": ["data/counts.csv", "plot.R"] },
+                { "binding_id": "f2", "path": "five.pdf", "state": "current",
+                  "changed_inputs": ["data/counts.csv"] },
+                // What it was made from still tells when the file itself is gone.
+                { "binding_id": "g", "path": "six.png", "state": "missing",
+                  "changed_inputs": ["data/counts.csv"] },
             ],
         }));
         let cards = cards(&current);
@@ -1036,11 +1093,22 @@ mod tests {
                 ("f3", Standing::Unrecorded),
                 ("f4", Standing::Empty),
                 ("t1", Standing::Likely),
+                ("f5", Standing::Outdated),
+                ("f6", Standing::Outdated),
             ]
         );
         assert_eq!(cards[1].changed, ["b"]);
+        assert_eq!(cards[5].changed_inputs, ["data/counts.csv", "plot.R"]);
+        assert_eq!(
+            input_names(Locale::En, &cards[5].changed_inputs),
+            "counts.csv +1 more"
+        );
+        assert_eq!(
+            input_names(Locale::En, &cards[6].changed_inputs),
+            "counts.csv"
+        );
         assert!(cards[0].first && !cards[0].last);
-        assert!(!cards[3].first && cards[3].last);
+        assert!(!cards[6].first && cards[6].last);
         // The only table neither moves up nor down.
         assert!(cards[4].first && cards[4].last);
     }

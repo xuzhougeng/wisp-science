@@ -52,9 +52,9 @@ fn exec_log_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ExecLog> {
     })
 }
 
-/// The content one execution left in one of the files it wrote.
+/// The content of one file an execution wrote, as it left it, or read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutionOutput {
+pub struct ExecutionFile {
     pub path: String,
     pub sha256: String,
     pub size_bytes: i64,
@@ -114,34 +114,99 @@ impl Store {
     pub async fn record_execution_outputs(
         &self,
         execution_id: &str,
-        outputs: &[ExecutionOutput],
+        outputs: &[ExecutionFile],
     ) -> Result<()> {
-        if outputs.is_empty() {
+        self.record_execution_files("execution_outputs", execution_id, outputs)
+            .await
+    }
+
+    /// Keeps what `execution_id` read to make its result files.
+    pub async fn record_execution_inputs(
+        &self,
+        execution_id: &str,
+        inputs: &[ExecutionFile],
+    ) -> Result<()> {
+        self.record_execution_files("execution_inputs", execution_id, inputs)
+            .await
+    }
+
+    async fn record_execution_files(
+        &self,
+        table: &'static str,
+        execution_id: &str,
+        files: &[ExecutionFile],
+    ) -> Result<()> {
+        if files.is_empty() {
             return Ok(());
         }
         if let Some(store) = self
             .route_entity("execution_log", "id", execution_id)
             .await?
         {
-            return Box::pin(store.record_execution_outputs(execution_id, outputs)).await;
+            return Box::pin(store.record_execution_files(table, execution_id, files)).await;
         }
+        let insert = format!(
+            "INSERT INTO {table}(execution_id,path,sha256,size_bytes) VALUES(?,?,?,?) \
+             ON CONFLICT(execution_id,path) DO UPDATE SET \
+               sha256=excluded.sha256,size_bytes=excluded.size_bytes"
+        );
         let mut tx = self.begin_write().await?;
-        for output in outputs {
-            sqlx::query(
-                "INSERT INTO execution_outputs(execution_id,path,sha256,size_bytes) \
-                 VALUES(?,?,?,?) \
-                 ON CONFLICT(execution_id,path) DO UPDATE SET \
-                   sha256=excluded.sha256,size_bytes=excluded.size_bytes",
-            )
-            .bind(execution_id)
-            .bind(&output.path)
-            .bind(&output.sha256)
-            .bind(output.size_bytes)
-            .execute(&mut *tx)
-            .await?;
+        for file in files {
+            sqlx::query(&insert)
+                .bind(execution_id)
+                .bind(&file.path)
+                .bind(&file.sha256)
+                .bind(file.size_bytes)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// What the execution that left exactly the content `checksum` at `path`
+    /// had read, the last one when several did. Empty when no execution is
+    /// known to have left it, or its inputs were not kept.
+    pub async fn inputs_of_execution_result(
+        &self,
+        project_id: &str,
+        path: &str,
+        checksum: &str,
+    ) -> Result<Vec<ExecutionFile>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.inputs_of_execution_result(project_id, path, checksum)).await;
+        }
+        // The same choice as `producing_execution` makes by content.
+        let made: Vec<(String, String)> = sqlx::query_as(
+            "SELECT e.id,o.path FROM execution_outputs o \
+             JOIN execution_log e ON e.id=o.execution_id JOIN frames f ON f.id=e.frame_id \
+             WHERE o.sha256=? AND f.project_id=? AND f.exploration_id IS NULL \
+             ORDER BY e.created_at DESC,e.cell_index DESC,e.id",
+        )
+        .bind(checksum)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let Some((execution, _)) = made
+            .iter()
+            .find(|(_, output)| same_workspace_path(output, path))
+        else {
+            return Ok(Vec::new());
+        };
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT path,sha256,size_bytes FROM execution_inputs WHERE execution_id=? ORDER BY path",
+        )
+        .bind(execution)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(path, sha256, size_bytes)| ExecutionFile {
+                path,
+                sha256,
+                size_bytes,
+            })
+            .collect())
     }
 
     /// The execution in one of the project's own conversations that made the
@@ -542,9 +607,9 @@ mod output_tests {
             .execute(&store.pool)
             .await
             .unwrap();
-        let outputs: Vec<ExecutionOutput> = left
+        let outputs: Vec<ExecutionFile> = left
             .iter()
-            .map(|(path, sha256)| ExecutionOutput {
+            .map(|(path, sha256)| ExecutionFile {
                 path: (*path).into(),
                 sha256: (*sha256).into(),
                 size_bytes: 1,
@@ -561,6 +626,48 @@ mod output_tests {
         store.create_project("p", "P", "").await.unwrap();
         store.create_frame("f", "p", "OPERON", "m").await.unwrap();
         store
+    }
+
+    #[tokio::test]
+    async fn the_inputs_are_those_of_the_last_execution_that_left_the_content() {
+        let store = store().await;
+        let same = "a".repeat(64);
+        let input = |sha: &str| ExecutionFile {
+            path: "data/counts.csv".into(),
+            sha256: sha.repeat(64),
+            size_bytes: 1,
+        };
+        for (id, index, sha) in [("one", 0, "b"), ("two", 1, "c")] {
+            record(
+                &store,
+                cell(id, "f", index, &["a.png"]),
+                10 + index,
+                &[("a.png", &same)],
+            )
+            .await;
+            store
+                .record_execution_inputs(id, &[input(sha)])
+                .await
+                .unwrap();
+        }
+        let inputs = |path: &'static str, sha: String| {
+            let store = store.clone();
+            async move {
+                store
+                    .inputs_of_execution_result("p", path, &sha)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(inputs("a.png", same.clone()).await, [input("c")]);
+        // Nothing is said of other content or another file.
+        assert!(inputs("a.png", "d".repeat(64)).await.is_empty());
+        assert!(inputs("b.png", same.clone()).await.is_empty());
+        sqlx::query("DELETE FROM execution_log WHERE id='two'")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(inputs("a.png", same).await, [input("b")]);
     }
 
     #[test]

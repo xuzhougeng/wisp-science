@@ -17,7 +17,7 @@ use wisp_store::{
 };
 
 use crate::execution_outputs::hash_file;
-use crate::paper_results::{numbered, result_kind, ResultKind};
+use crate::paper_results::{changed_inputs, numbered, recorded_inputs, result_kind, ResultKind};
 use crate::publication_capsule::SecurityScan;
 
 /// A larger input is named in the list instead of copied: raw data belongs in
@@ -37,6 +37,8 @@ pub enum ExportIssueKind {
     SourceUnknown,
     /// The code seems to hold a password or key.
     PossibleSecret,
+    /// An input is not what the figure or table was made from any more.
+    InputChanged,
     /// An input is too large to copy or no longer there.
     InputLeftOut,
 }
@@ -48,6 +50,7 @@ impl ExportIssueKind {
             Self::Unavailable => "unavailable",
             Self::SourceUnknown => "source_unknown",
             Self::PossibleSecret => "possible_secret",
+            Self::InputChanged => "input_changed",
             Self::InputLeftOut => "input_left_out",
         }
     }
@@ -557,6 +560,7 @@ pub async fn export_paper(
         // Two files of one figure often come from the same code.
         let mut code_written: HashMap<String, String> = HashMap::new();
         let mut inputs_written: HashMap<String, String> = HashMap::new();
+        let mut inputs_changed: HashSet<String> = HashSet::new();
         for result in &results {
             let (stem, extension) = split_name(&result.filename);
             let stem = file_name(&stem, 80);
@@ -586,6 +590,20 @@ pub async fn export_paper(
                 to: exported.clone(),
                 sha256: result.version.checksum.clone(),
             });
+
+            let inputs = recorded_inputs(store, result).await?;
+            let changed = {
+                let root = root.to_path_buf();
+                tokio::task::spawn_blocking(move || {
+                    changed_inputs(&root, &inputs, &mut HashMap::new())
+                })
+                .await?
+            };
+            for input in changed {
+                if inputs_changed.insert(input.clone()) {
+                    issues.push(issue(ExportIssueKind::InputChanged, Some(input)));
+                }
+            }
 
             let source = source_of(store, result).await?;
             let mut code_files = Vec::new();
@@ -914,6 +932,35 @@ mod tests {
                 ("Figure 1", ExportIssueKind::InputLeftOut),
                 ("Figure 2", ExportIssueKind::Empty),
             ]
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn source_data_that_changed_since_is_reported_once() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"1,2");
+        project
+            .execute(
+                "cell",
+                "plot()",
+                &["data/counts.csv"],
+                &[("figures/a.png", b"png"), ("figures/a.pdf", b"pdf")],
+            )
+            .await;
+        project
+            .place(&["figures/a.png", "figures/a.pdf"], Place::default())
+            .await;
+        project.write("data/counts.csv", b"3,4");
+        let parent = tempfile_folder();
+        let exported = export(&project, &parent).await.unwrap();
+        assert_eq!(
+            exported.issues,
+            [ExportIssue {
+                kind: ExportIssueKind::InputChanged,
+                item: "Figure 1".into(),
+                file: Some("data/counts.csv".into()),
+            }]
         );
         std::fs::remove_dir_all(parent).unwrap();
     }

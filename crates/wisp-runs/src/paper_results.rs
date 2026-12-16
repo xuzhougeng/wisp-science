@@ -3,7 +3,8 @@
 //! A researcher works in conversations; at the end the paper needs a few of
 //! the files those conversations left behind. This finds them without
 //! anybody registering anything, puts one into the paper, notices when it was
-//! made again, and keeps the outline's numbering in order.
+//! made again or when what it was made from changed, and keeps the outline's
+//! numbering in order.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use anyhow::{anyhow, ensure, Context, Result};
 use wisp_store::{
     same_workspace_path, workspace_path_of, ArtifactCaptureTiming, ArtifactVersionContext,
     ArtifactVersionDraft, EvidenceBinding, EvidenceBindingDraft, EvidenceSelectionState,
-    EvidenceSourceKind, EvidenceVisibility, PublicationItem, PublicationItemKind,
+    EvidenceSourceKind, EvidenceVisibility, ExecutionFile, PublicationItem, PublicationItemKind,
     PublicationRevisionState, StateScope, Store,
 };
 
@@ -263,6 +264,9 @@ pub struct EvidenceFile {
     pub binding_id: String,
     pub path: String,
     pub state: FileState,
+    /// The files it was made from that have other content now, so it may
+    /// have to be made again. Not told for a file that already was.
+    pub changed_inputs: Vec<String>,
 }
 
 fn file_state(root: &Path, path: &str, checksum: &str, size: Option<i64>) -> FileState {
@@ -285,8 +289,70 @@ fn file_state(root: &Path, path: &str, checksum: &str, size: Option<i64>) -> Fil
     }
 }
 
+/// The project files `result` was made from, at the content they had then: the
+/// inputs of its run, or what the code that left exactly this content read.
+/// Empty when that was not recorded.
+pub(crate) async fn recorded_inputs(
+    store: &Store,
+    result: &ArtifactVersionContext,
+) -> Result<Vec<ExecutionFile>> {
+    let Some(run) = result.version.producing_run_id.as_deref() else {
+        let path = result.logical_key.as_deref().and_then(workspace_path_of);
+        return match (path, result.version.checksum.as_deref()) {
+            (Some(path), Some(checksum)) => {
+                store
+                    .inputs_of_execution_result(&result.project_id, path, checksum)
+                    .await
+            }
+            _ => Ok(Vec::new()),
+        };
+    };
+    let mut inputs = Vec::new();
+    for input in store.list_run_inputs(run).await? {
+        let Some(version) = input.artifact_version_id.as_deref() else {
+            continue;
+        };
+        let Some(read) = store.get_artifact_version_context(version).await? else {
+            continue;
+        };
+        let path = read.logical_key.as_deref().and_then(workspace_path_of);
+        if let (Some(path), Some(sha256), Some(size_bytes)) =
+            (path, read.version.checksum, read.version.size_bytes)
+        {
+            inputs.push(ExecutionFile {
+                path: path.to_owned(),
+                sha256,
+                size_bytes,
+            });
+        }
+    }
+    Ok(inputs)
+}
+
+/// Which of `inputs` have other content in the project folder now. One that
+/// is gone is not: data is often cleared away once its figures are made.
+/// `compared` keeps the answers, as figures often share their inputs.
+pub(crate) fn changed_inputs(
+    root: &Path,
+    inputs: &[ExecutionFile],
+    compared: &mut HashMap<(String, String), bool>,
+) -> Vec<String> {
+    inputs
+        .iter()
+        .filter(|input| {
+            *compared
+                .entry((input.path.clone(), input.sha256.clone()))
+                .or_insert_with(|| {
+                    file_state(root, &input.path, &input.sha256, Some(input.size_bytes))
+                        == FileState::Changed
+                })
+        })
+        .map(|input| input.path.clone())
+        .collect()
+}
+
 /// Compares every bound file that has a place in the project folder with
-/// what is there now.
+/// what is there now, and so what it was made from.
 pub async fn evidence_files(
     store: &Store,
     root: &Path,
@@ -300,6 +366,7 @@ pub async fn evidence_files(
         let Some(context) = store.get_artifact_version_context(version_id).await? else {
             continue;
         };
+        let inputs = recorded_inputs(store, &context).await?;
         let path = context.logical_key.as_deref().and_then(workspace_path_of);
         if let (Some(path), Some(checksum)) = (path, context.version.checksum) {
             bound.push((
@@ -307,17 +374,26 @@ pub async fn evidence_files(
                 path.to_owned(),
                 checksum,
                 context.version.size_bytes,
+                inputs,
             ));
         }
     }
     let root = root.to_path_buf();
     Ok(tokio::task::spawn_blocking(move || {
+        let mut compared = HashMap::new();
         bound
             .into_iter()
-            .map(|(binding_id, path, checksum, size)| EvidenceFile {
-                state: file_state(&root, &path, &checksum, size),
-                binding_id,
-                path,
+            .map(|(binding_id, path, checksum, size, inputs)| {
+                let state = file_state(&root, &path, &checksum, size);
+                EvidenceFile {
+                    changed_inputs: match state {
+                        FileState::Changed => Vec::new(),
+                        _ => changed_inputs(&root, &inputs, &mut compared),
+                    },
+                    state,
+                    binding_id,
+                    path,
+                }
             })
             .collect()
     })
@@ -986,8 +1062,9 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            let outputs = execution_outputs::measure(&self.root, &written);
-            execution_outputs::keep(&self.store, id, &outputs).await;
+            let read: Vec<String> = read.iter().map(|path| (*path).to_owned()).collect();
+            let kept = execution_outputs::measure(&self.root, &written, &read);
+            execution_outputs::keep(&self.store, id, &kept).await;
         }
 
         pub async fn place(&self, paths: &[&str], place: Place) -> String {
@@ -1008,6 +1085,17 @@ pub(crate) mod tests {
                 .await
                 .unwrap()
                 .results
+        }
+
+        async fn changed_inputs(&self, path: &str) -> Vec<String> {
+            let bindings = self.store.list_evidence_bindings("draft").await.unwrap();
+            evidence_files(&self.store, &self.root, &bindings)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|file| file.path == path)
+                .unwrap()
+                .changed_inputs
         }
 
         async fn states(&self) -> Vec<(String, FileState)> {
@@ -1181,6 +1269,151 @@ pub(crate) mod tests {
             project.states().await,
             [("figures/a.png".into(), FileState::Missing)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_figure_whose_inputs_changed_may_have_to_be_made_again() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"1,2");
+        project.write("plot.R", b"plot(x)");
+        let read = ["data/counts.csv", "plot.R"];
+        let figures: [(&str, &[u8]); 2] = [("figures/a.png", b"png"), ("figures/a.pdf", b"pdf")];
+        project
+            .execute("one", "Rscript plot.R data/counts.csv", &read, &figures)
+            .await;
+        project
+            .place(&["figures/a.png", "figures/a.pdf"], Place::default())
+            .await;
+        let unchanged: Vec<String> = Vec::new();
+        assert_eq!(project.changed_inputs("figures/a.png").await, unchanged);
+
+        // The same size, so only the content tells.
+        project.write("data/counts.csv", b"3,4");
+        for path in ["figures/a.png", "figures/a.pdf"] {
+            assert_eq!(project.changed_inputs(path).await, ["data/counts.csv"]);
+        }
+        project.write("plot.R", b"plot(x, col = 2)");
+        assert_eq!(project.changed_inputs("figures/a.png").await, read);
+        // An input put back as it was is no longer a reason, and neither is
+        // one that was cleared away.
+        project.write("data/counts.csv", b"1,2");
+        assert_eq!(project.changed_inputs("figures/a.png").await, ["plot.R"]);
+        std::fs::remove_file(project.root.join("data/counts.csv")).unwrap();
+        assert_eq!(project.changed_inputs("figures/a.png").await, ["plot.R"]);
+
+        // Run again with the new script: one format came out the same, the
+        // other has newer content to take instead.
+        project
+            .execute(
+                "two",
+                "Rscript plot.R",
+                &["plot.R"],
+                &[("figures/a.png", b"png"), ("figures/a.pdf", b"PDF")],
+            )
+            .await;
+        assert_eq!(
+            project.states().await,
+            [
+                ("figures/a.pdf".into(), FileState::Changed),
+                ("figures/a.png".into(), FileState::Current),
+            ]
+        );
+        for path in ["figures/a.png", "figures/a.pdf"] {
+            assert_eq!(project.changed_inputs(path).await, unchanged);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_s_figure_is_compared_with_the_inputs_the_run_was_given() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"1,2");
+        project.write("figures/fit.png", b"png");
+        let input = register_file(
+            &project.store,
+            &StateScope::mainline("p"),
+            Some("f"),
+            &project.root,
+            "data/counts.csv",
+        )
+        .await
+        .unwrap();
+        project
+            .store
+            .create_run(&RunRecord::new("run", "p", "local", "Fit", "command"))
+            .await
+            .unwrap();
+        project
+            .store
+            .save_run_input(&wisp_store::RunInput {
+                id: "input".into(),
+                run_id: "run".into(),
+                artifact_version_id: Some(input.version_id),
+                external_resource_id: None,
+                source_ref: "data/counts.csv".into(),
+                role: "input".into(),
+                required: true,
+                basis: wisp_store::LineageBasis::Declared,
+                confidence: wisp_store::LineageConfidence::Exact,
+                created_at: 1,
+            })
+            .await
+            .unwrap();
+        let captured = capture_file(
+            &project.root,
+            &project.root.join("figures/fit.png"),
+            SnapshotPolicy::Always,
+        )
+        .unwrap();
+        project
+            .store
+            .save_artifact_version(&ArtifactVersionDraft {
+                version_id: None,
+                artifact_id: wisp_store::logical_artifact_id("p", "path:figures/fit.png"),
+                project_id: "p".into(),
+                root_frame_id: "f".into(),
+                filename: "fit.png".into(),
+                content_type: "image/png".into(),
+                storage_path: captured.storage_path,
+                logical_key: Some("path:figures/fit.png".into()),
+                size_bytes: Some(3),
+                checksum: Some(captured.checksum),
+                producing_run_id: Some("run".into()),
+                env_snapshot_hash: None,
+                materialization: captured.materialization,
+                capture_timing: ArtifactCaptureTiming::AtCreation,
+            })
+            .await
+            .unwrap();
+        project.place(&["figures/fit.png"], Place::default()).await;
+        let unchanged: Vec<String> = Vec::new();
+        assert_eq!(project.changed_inputs("figures/fit.png").await, unchanged);
+        project.write("data/counts.csv", b"3,4");
+        assert_eq!(
+            project.changed_inputs("figures/fit.png").await,
+            ["data/counts.csv"]
+        );
+    }
+
+    #[test]
+    fn only_calls_that_leave_a_result_keep_what_they_read() {
+        let root = std::env::temp_dir().join(format!("wisp_inputs_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.png", "counts.csv", "model.rds"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let paths = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let names = |files: &[ExecutionFile]| -> Vec<String> {
+            files.iter().map(|file| file.path.clone()).collect()
+        };
+        let read = paths(&["counts.csv", "gone.csv", "a.png"]);
+        let drawn = execution_outputs::measure(&root, &paths(&["a.png"]), &read);
+        assert_eq!(names(&drawn.outputs), ["a.png"]);
+        assert_eq!(names(&drawn.inputs), ["counts.csv"]);
+        let fitted = execution_outputs::measure(&root, &paths(&["model.rds"]), &read);
+        assert!(fitted.outputs.is_empty() && fitted.inputs.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]

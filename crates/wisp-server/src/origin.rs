@@ -91,8 +91,10 @@ pub(crate) async fn record(
             continue;
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let outputs =
-            wisp_runs::execution_outputs::measure_in_background(&root, &files_written).await;
+        let files_read = named(&record.files_read);
+        let files =
+            wisp_runs::execution_outputs::measure_in_background(&root, &files_written, &files_read)
+                .await;
         store
             .insert_execution_log(&ExecLog {
                 id: id.clone(),
@@ -106,11 +108,11 @@ pub(crate) async fn record(
                 exit_status: if record.success { "ok" } else { "error" }.into(),
                 wall_s: None,
                 files_written,
-                files_read: named(&record.files_read),
+                files_read,
                 env_hash: None,
             })
             .await?;
-        wisp_runs::execution_outputs::keep(store, &id, &outputs).await;
+        wisp_runs::execution_outputs::keep(store, &id, &files).await;
         cell += 1;
     }
     Ok(())
