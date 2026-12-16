@@ -315,7 +315,20 @@ mod tests {
 
     #[tokio::test]
     async fn origin_migration_is_idempotent_and_drops_stale_codex_counts() {
+        check_codex_cache_upgrade(crate::EXTERNAL_SESSION_ORIGINS_MIGRATION).await;
+    }
+
+    #[tokio::test]
+    async fn thread_cache_upgrade_only_evicts_codex_discovery_once() {
+        check_codex_cache_upgrade(crate::CODEX_THREAD_CACHE_MIGRATION).await;
+    }
+
+    async fn check_codex_cache_upgrade(migration: &str) {
         let (store, path) = store_with_frame().await;
+        store
+            .record_codex_import("keep", "f1", "/keep.jsonl")
+            .await
+            .unwrap();
         for provider in ["codex", "claude"] {
             store
                 .replace_external_session_cache(
@@ -340,7 +353,7 @@ mod tests {
                 .unwrap();
         }
         sqlx::query("DELETE FROM wisp_schema_migrations WHERE version=?")
-            .bind(crate::EXTERNAL_SESSION_ORIGINS_MIGRATION)
+            .bind(migration)
             .execute(&store.pool)
             .await
             .unwrap();
@@ -356,7 +369,30 @@ mod tests {
                 left
             );
         }
+        assert_eq!(
+            reopened.find_codex_import("keep").await.unwrap().as_deref(),
+            Some("f1")
+        );
+        let mut rebuilt = reopened
+            .list_external_session_cache("local", "claude")
+            .await
+            .unwrap()
+            .remove(0);
+        rebuilt.provider = "codex".into();
+        reopened
+            .replace_external_session_cache("local", "codex", &[rebuilt.clone()])
+            .await
+            .unwrap();
         drop(reopened);
+        let current = Store::open(&path).await.unwrap();
+        assert_eq!(
+            current
+                .list_external_session_cache("local", "codex")
+                .await
+                .unwrap(),
+            [rebuilt]
+        );
+        drop(current);
         let _ = std::fs::remove_file(path);
     }
 

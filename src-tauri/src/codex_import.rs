@@ -3,7 +3,7 @@
 //! session ids are namespaced so they cannot collide with Codex thread ids.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use tauri::State;
 pub(super) use wisp_dto::{
@@ -185,6 +185,93 @@ struct SessionCandidate {
     modified_at_ms: i64,
     metadata: SessionMetadata,
     changed_since_import: bool,
+}
+
+/// Desktop puts Guardian reviews and delegated work alongside user threads.
+/// They often repeat the parent's prompt. Never deduplicate by prompt or title.
+fn codex_worker(meta: &serde_json::Value) -> bool {
+    meta["source"].get("subagent").is_some()
+        || meta["source"] == "subagent"
+        || matches!(
+            meta["thread_source"].as_str(),
+            Some("guardian_review" | "subagent")
+        )
+}
+
+/// Titles can change independently of the rollout. Read the recent index on
+/// each listing (including cache hits) and let the last nonempty name win.
+fn codex_thread_names(sessions: &Path) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    let Some(parent) = sessions.parent() else {
+        return names;
+    };
+    let Ok(mut file) = std::fs::File::open(parent.join("session_index.jsonl")) else {
+        return names;
+    };
+    let Ok(meta) = file.metadata() else {
+        return names;
+    };
+    let budget = 1024 * 1024;
+    if file
+        .seek(SeekFrom::Start(meta.len().saturating_sub(budget)))
+        .is_err()
+    {
+        return names;
+    }
+    for line in BufReader::new(file.take(budget))
+        .lines()
+        .map_while(Result::ok)
+    {
+        let Ok(row) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let (Some(id), Some(title)) = (row["id"].as_str(), row["thread_name"].as_str()) else {
+            continue;
+        };
+        if !title.trim().is_empty() {
+            names.insert(id.to_string(), title.trim().chars().take(120).collect());
+        }
+    }
+    names
+}
+
+fn apply_codex_titles(candidates: &mut [SessionCandidate], names: &HashMap<String, String>) {
+    for candidate in candidates {
+        if let Some(name) = names.get(&candidate.metadata.session_id) {
+            candidate.metadata.title.clone_from(name);
+        }
+    }
+}
+
+/// Compare path components, never display labels or a string prefix. Do not
+/// resolve arbitrary working directories from transcripts on the filesystem.
+fn local_path_key(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(dunce::simplified(path).to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_owned()
+    }
+}
+
+fn project_rank(root: Option<&Path>, cwd: &str) -> u8 {
+    let Some(root) = root.filter(|root| root.is_absolute()) else {
+        return 2;
+    };
+    let path = local_path_key(Path::new(cwd));
+    if path == root {
+        0
+    } else if path.strip_prefix(root).is_ok_and(|tail| {
+        !tail
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    }) {
+        1
+    } else {
+        2
+    }
 }
 
 /// Codex prepends AGENTS.md and environment wrappers as synthetic user turns;
@@ -860,28 +947,7 @@ fn compact_codex_rollout(mut reader: impl BufRead) -> Result<String, String> {
     String::from_utf8(compact).map_err(|e| e.to_string())
 }
 
-fn read_metadata_preview(provider: ImportProvider, path: &Path) -> Result<String, String> {
-    if provider == ImportProvider::Codex {
-        // A Codex session_meta line can contain the full instruction bundle,
-        // and the first real prompt commonly follows a large developer line.
-        // Read complete JSONL records up to the title search budget instead of
-        // cutting the byte stream in the middle of the first records.
-        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut reader = BufReader::new(file);
-        let mut bytes = Vec::new();
-        let mut line = Vec::new();
-        while (bytes.len() as u64) < CODEX_TITLE_SEARCH_BYTES {
-            line.clear();
-            let read = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            if read == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&line);
-        }
-        return Ok(String::from_utf8_lossy(&bytes).into_owned());
-    }
+fn read_claude_metadata_preview(path: &Path) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut bytes = vec![];
     file.take(METADATA_PREFIX_BYTES)
@@ -970,7 +1036,7 @@ fn metadata_from_codex_file(
     stamp: &FileStamp,
 ) -> Result<Option<SessionMetadata>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file).take(LOCAL_CODEX_MAX_BYTES + 1);
     let mut line = String::new();
     let mut session_id = String::new();
     let mut cwd = String::new();
@@ -982,11 +1048,15 @@ fn metadata_from_codex_file(
 
     loop {
         line.clear();
-        if reader
+        let read = reader
+            .by_ref()
+            .take(CONTEXT_ROLLOUT_MAX_BYTES + 1)
             .read_line(&mut line)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            == 0
-        {
+            .map_err(|e| format!("{}: {e}", path.display()))? as u64;
+        if read > CONTEXT_ROLLOUT_MAX_BYTES || reader.limit() == 0 {
+            return Ok(None);
+        }
+        if read == 0 {
             break;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
@@ -999,6 +1069,9 @@ fn metadata_from_codex_file(
                     .get("payload")
                     .filter(|p| p.is_object())
                     .unwrap_or(&value);
+                if codex_worker(payload) {
+                    return Ok(None);
+                }
                 if let Some(id) = payload.get("id").and_then(serde_json::Value::as_str) {
                     session_id = id.to_string();
                 }
@@ -1160,23 +1233,17 @@ fn candidates_from_stamps(
             }) {
                 return Some(candidate_from_cache(record));
             }
-            let metadata = if provider == ImportProvider::Codex
-                && stamp.size <= CONTEXT_ROLLOUT_MAX_BYTES as i64
-            {
-                metadata_from_codex_file(Path::new(&stamp.path), &stamp)
-                    .ok()
-                    .flatten()
-                    .or_else(|| {
-                        read_metadata_preview(provider, Path::new(&stamp.path))
-                            .ok()
-                            .and_then(|jsonl| metadata_from_jsonl(provider, &jsonl, &stamp))
-                    })
-            } else {
-                read_metadata_preview(provider, Path::new(&stamp.path))
+            let metadata = match provider {
+                // An excluded worker must not be resurrected by a preview
+                // or a previously cached row. Only I/O errors can fall back.
+                ImportProvider::Codex if stamp.size > LOCAL_CODEX_MAX_BYTES as i64 => return None,
+                ImportProvider::Codex => metadata_from_codex_file(Path::new(&stamp.path), &stamp)
+                    .unwrap_or_else(|_| previous.map(metadata_from_cache)),
+                ImportProvider::Claude => read_claude_metadata_preview(Path::new(&stamp.path))
                     .ok()
                     .and_then(|jsonl| metadata_from_jsonl(provider, &jsonl, &stamp))
-            }
-            .or_else(|| previous.map(metadata_from_cache))?;
+                    .or_else(|| previous.map(metadata_from_cache)),
+            }?;
             Some(SessionCandidate {
                 path: stamp.path,
                 file_size: stamp.size,
@@ -1541,8 +1608,18 @@ fn parse_context_metadata(
             continue;
         }
         let jsonl = String::from_utf8_lossy(&payload[cursor..end]);
-        let metadata = metadata_from_jsonl(provider, &jsonl, &stamp);
         cursor = end;
+        if provider == ImportProvider::Codex
+            && jsonl.lines().next().is_some_and(|line| {
+                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|row| {
+                    row["type"] == "session_meta"
+                        && codex_worker(row.get("payload").unwrap_or(&row))
+                })
+            })
+        {
+            continue;
+        }
+        let metadata = metadata_from_jsonl(provider, &jsonl, &stamp);
         let metadata = metadata.or_else(|| previous.map(metadata_from_cache));
         if let Some(metadata) = metadata {
             candidates.push(SessionCandidate {
@@ -1676,13 +1753,16 @@ async fn list_candidates(
     store: &Store,
     project: &str,
     candidates: Vec<SessionCandidate>,
+    local_root: Option<&Path>,
 ) -> Result<Vec<ExternalSessionInfo>, String> {
     let imports = store
         .codex_imports_in_project(project)
         .await
         .map_err(|e| e.to_string())?;
-    let mut out = vec![];
+    let root = local_root.map(local_path_key);
+    let mut ranked = Vec::with_capacity(candidates.len());
     for candidate in candidates {
+        let rank = project_rank(root.as_deref(), &candidate.metadata.cwd);
         let import_key = provider.import_key(&candidate.metadata.session_id);
         let imported = project_import(&imports, project, &import_key);
         let state = match imported {
@@ -1697,19 +1777,31 @@ async fn list_candidates(
             }
             None => "new",
         };
-        out.push(ExternalSessionInfo {
-            path: candidate.path,
-            session_id: candidate.metadata.session_id,
-            title: candidate.metadata.title,
-            cwd: candidate.metadata.cwd,
-            message_count: candidate.metadata.message_count,
-            last_active_at: candidate.metadata.last_active_at_ms / 1000,
-            state: state.to_string(),
-            imported_session_id: imported.map(|(frame_id, _)| frame_id.clone()),
-        });
+        ranked.push((
+            rank,
+            candidate.metadata.last_active_at_ms,
+            ExternalSessionInfo {
+                path: candidate.path,
+                session_id: candidate.metadata.session_id,
+                title: candidate.metadata.title,
+                cwd: candidate.metadata.cwd,
+                in_project: rank < 2,
+                message_count: candidate.metadata.message_count,
+                last_active_at: candidate.metadata.last_active_at_ms / 1000,
+                state: state.to_string(),
+                imported_session_id: imported.map(|(frame_id, _)| frame_id.clone()),
+            },
+        ));
     }
-    out.sort_by(|a, b| b.last_active_at.cmp(&a.last_active_at));
-    Ok(out)
+    // Rank the full result before paging, even when the metadata came from
+    // the global cache. A thread copied to another rollout remains one row.
+    ranked.sort_by_key(|(rank, at, item)| (*rank, std::cmp::Reverse((*at, item.message_count))));
+    let mut seen = HashSet::new();
+    Ok(ranked
+        .into_iter()
+        .map(|(_, _, item)| item)
+        .filter(|item| provider != ImportProvider::Codex || seen.insert(item.session_id.clone()))
+        .collect())
 }
 
 #[cfg(test)]
@@ -1718,9 +1810,15 @@ async fn list_sessions_in(
     store: &Store,
     root: &Path,
 ) -> Vec<ExternalSessionInfo> {
-    list_candidates(provider, store, "p", local_candidates(provider, root, &[]))
-        .await
-        .unwrap()
+    list_candidates(
+        provider,
+        store,
+        "p",
+        local_candidates(provider, root, &[]),
+        None,
+    )
+    .await
+    .unwrap()
 }
 
 /// Scope lookups to this project, including the legacy key. A global miss
@@ -2041,16 +2139,10 @@ async fn list_sessions(
     // zero-message, directory-name placeholder. Rebuild those entries once
     // the complete metadata scanner is available.
     let needs_cache_repair = cached.iter().any(cached_metadata_needs_repair);
-    if !refresh.unwrap_or(false) && !cached.is_empty() && !needs_cache_repair {
-        return list_candidates(
-            provider,
-            &state.store,
-            project,
-            cached.iter().map(candidate_from_cache).collect(),
-        )
-        .await;
-    }
-    let candidates = if context_id == "local" {
+    let use_cache = !refresh.unwrap_or(false) && !cached.is_empty() && !needs_cache_repair;
+    let mut candidates = if use_cache {
+        cached.iter().map(candidate_from_cache).collect()
+    } else if context_id == "local" {
         let Some(root) = provider.root().filter(|root| root.is_dir()) else {
             state
                 .store
@@ -2079,16 +2171,41 @@ async fn list_sessions(
         .await
         .map_err(|e| format!("{} scan task failed: {e}", provider.label()))??
     };
-    let cache = candidates
-        .iter()
-        .map(|candidate| cache_record(&context_id, provider, candidate))
-        .collect::<Vec<_>>();
-    state
-        .store
-        .replace_external_session_cache(&context_id, provider.cache_name(), &cache)
-        .await
-        .map_err(|e| e.to_string())?;
-    list_candidates(provider, &state.store, project, candidates).await
+    if !use_cache {
+        let cache = candidates
+            .iter()
+            .map(|candidate| cache_record(&context_id, provider, candidate))
+            .collect::<Vec<_>>();
+        state
+            .store
+            .replace_external_session_cache(&context_id, provider.cache_name(), &cache)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    let local_root = if context_id == "local" && provider == ImportProvider::Codex {
+        if let Some(sessions) = provider.root() {
+            let names = tokio::task::spawn_blocking(move || codex_thread_names(&sessions))
+                .await
+                .map_err(|e| e.to_string())?;
+            apply_codex_titles(&mut candidates, &names);
+        }
+        state
+            .store
+            .get_project(project)
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|(_, root)| PathBuf::from(root))
+    } else {
+        None
+    };
+    list_candidates(
+        provider,
+        &state.store,
+        project,
+        candidates,
+        local_root.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2743,6 +2860,7 @@ mod tests {
             &store,
             "a",
             vec![candidate_from_cache(&cached)],
+            None,
         )
         .await
         .unwrap();
@@ -2751,6 +2869,7 @@ mod tests {
             &store,
             "b",
             vec![candidate_from_cache(&cached)],
+            None,
         )
         .await
         .unwrap();
@@ -2786,6 +2905,7 @@ mod tests {
             &store,
             "a",
             vec![candidate_from_cache(&cached)],
+            None,
         )
         .await
         .unwrap();
@@ -3403,6 +3523,127 @@ mod tests {
         assert!(candidates[0].changed_since_import);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn codex_listing_excludes_workers_and_uses_the_latest_desktop_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let provider = ImportProvider::Codex;
+        let main = CODEX_JSONL.replace("codex-abc", "primary");
+        let main_path = sessions.join("rollout-main.jsonl");
+        std::fs::write(&main_path, &main).unwrap();
+        for (index, fields) in [
+            r#""source":{"subagent":{"other":"guardian"}},"parent_thread_id":"primary""#,
+            r#""source":{"subagent":{"thread_spawn":{"parent_thread_id":"primary"}}}"#,
+            r#""thread_source":"guardian_review","source":"vscode""#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let child = CODEX_JSONL.replace(
+                r#""id":"codex-abc""#,
+                &format!(r#""id":"child-{index}",{fields}"#),
+            );
+            std::fs::write(sessions.join(format!("rollout-{index}.jsonl")), &child).unwrap();
+            let remote = framed_metadata("/home/me/.codex/sessions/rollout-worker.jsonl", &child);
+            assert!(parse_context_metadata(provider, remote.as_bytes(), &[])
+                .unwrap()
+                .is_empty());
+        }
+        let mut candidates = local_candidates(provider, &sessions, &[]);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].metadata.session_id, "primary");
+        assert_eq!(candidates[0].metadata.title, "Fix the renderer crash");
+        let cached = cache_record("local", provider, &candidates[0]);
+        std::fs::write(
+            dir.path().join("session_index.jsonl"),
+            concat!(
+                "{\"id\":\"primary\",\"thread_name\":\"Old name\"}\n",
+                "{\"id\":\"primary\",\"thread_name\":\"规划数据建模\"}\n",
+                "{\"id\":\"primary\",\"thread_name\":\" \"}\n",
+                "{\"partial\":"
+            ),
+        )
+        .unwrap();
+        apply_codex_titles(&mut candidates, &codex_thread_names(&sessions));
+        assert_eq!(candidates[0].metadata.title, "规划数据建模");
+        let mut from_cache = vec![candidate_from_cache(&cached)];
+        apply_codex_titles(&mut from_cache, &codex_thread_names(&sessions));
+        assert_eq!(from_cache[0].metadata.title, candidates[0].metadata.title);
+    }
+
+    #[tokio::test]
+    async fn codex_listing_ranks_the_current_project_before_paging_and_preserves_distinct_threads()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("test.sqlite")).await.unwrap();
+        let root = temp.path().join("数据");
+        let sibling = temp.path().join("数据-backup");
+        store
+            .create_project("p", "test", root.to_str().unwrap())
+            .await
+            .unwrap();
+        let provider = ImportProvider::Codex;
+        let record = |id: &str, cwd: &Path, at: i64| ExternalSessionCacheRecord {
+            source_id: "local".into(),
+            provider: "codex".into(),
+            source_path: format!("rollout-{id}-{at}.jsonl"),
+            file_size: 123,
+            modified_at_ms: at,
+            session_id: id.into(),
+            title: "Same first prompt".into(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            message_count: 5,
+            created_at_ms: 1,
+            last_active_at_ms: at,
+            changed_since_import: false,
+        };
+        let mut records = (0..26)
+            .map(|i| record(&format!("other-{i}"), &sibling, 100 + i))
+            .collect::<Vec<_>>();
+        records.extend([
+            record("exact-old", &root, 4),
+            record("exact-old", &root, 1),
+            record("exact-new", &root, 5),
+            record("nested", &root.join("results"), 20),
+            record("escape", &root.join("../elsewhere"), 40),
+        ]);
+        let rows = || records.iter().map(candidate_from_cache).collect();
+        let ranked = list_candidates(provider, &store, "p", rows(), Some(&root))
+            .await
+            .unwrap();
+        assert_eq!(ranked.len(), 30);
+        assert_eq!(
+            ranked[..4]
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["exact-new", "exact-old", "nested", "other-25"]
+        );
+        assert_eq!(ranked[1].path, "rollout-exact-old-4.jsonl");
+        assert!(ranked[..3].iter().all(|s| s.in_project));
+        assert!(ranked[3..].iter().all(|s| !s.in_project));
+        let switched = list_candidates(provider, &store, "p", rows(), Some(&sibling))
+            .await
+            .unwrap();
+        assert_eq!(switched[0].session_id, "other-25");
+        assert!(switched[0].in_project);
+        let remote = list_candidates(provider, &store, "p", rows(), None)
+            .await
+            .unwrap();
+        assert_eq!(remote[0].session_id, "other-25");
+        assert!(remote.iter().all(|s| !s.in_project));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codex_listing_recognizes_windows_paths_across_case_and_separator_changes() {
+        let root = local_path_key(Path::new(r"\\?\D:\Science\项目"));
+        assert_eq!(project_rank(Some(&root), "d:/SCIENCE/项目/"), 0);
+        assert_eq!(project_rank(Some(&root), "D:/Science/项目/plots"), 1);
+        assert_eq!(project_rank(Some(&root), "D:/Science/项目副本"), 2);
     }
 
     #[test]

@@ -215,6 +215,15 @@ can be imported into the current project without copy/paste (#464).
   time with the title, working directory, message count, and last activity.
   Use the search field to match a title, project path, session ID, or source
   path. Click a row to load a bounded preview of its first conversation turns.
+- Local Codex conversations appear in three groups, most recent first within
+  each group. The project root comes first, followed by its subfolders and
+  then other directories. **Current project only** limits search and bulk
+  import to the first two groups. Changing the source clears that filter.
+- Wisp uses the local Codex Desktop thread name when available and falls
+  back to the first real prompt. The list excludes background reviews and
+  subagents. Multiple files with the same thread ID appear once. Independent
+  conversations that share a title remain separate. The first listing after
+  this upgrade rebuilds the Codex cache and preserves existing imports.
 - **Import** copies the conversation, tool calls and their results included,
   into a regular Wisp session; the original chronology is preserved in the sidebar ordering. Wisp creates or
   reuses a `codex` or `claude` group for newly imported sessions. The dialog

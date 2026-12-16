@@ -19682,6 +19682,52 @@ test("Ctrl+P imports Codex conversations from local, WSL, or SSH without rescann
   await expect(modal.getByRole("button", { name: "Import all" })).toBeDisabled();
 });
 
+test("Codex project filter keeps search and bulk import inside the active folder", async ({ page }) => {
+  await enterApp(page);
+  await page.evaluate(() => {
+    const rows = (window as any).__mockCodexSessions;
+    rows[0].in_project = true;
+    rows[0].title = "Spatial mapping";
+    rows[1].state = "new";
+    rows[1].title = "Unrelated mapping";
+    rows.splice(1, 0, {
+      ...rows[0], session_id: "codex-child", title: "Mapping plots",
+      cwd: "/mock/project/results", path: "/mock/.codex/sessions/rollout-child.jsonl",
+    });
+  });
+  await page.keyboard.press("Control+p");
+  await page.locator("#action-palette-input").fill("import codex");
+  await page.locator("#action-palette-input").press("Enter");
+  const modal = page.locator(".codex-import-modal");
+  const titles = modal.locator(".codex-import-title");
+  const filter = modal.getByRole("checkbox", { name: "Current project only" });
+  const search = modal.getByRole("searchbox");
+  await expect(titles).toHaveText(["Spatial mapping", "Mapping plots", "Unrelated mapping"]);
+  await expect(modal.locator(".codex-import-project")).toHaveCount(2);
+  await expect(filter).not.toBeChecked();
+  await filter.check();
+  await expect(titles).toHaveText(["Spatial mapping", "Mapping plots"]);
+  await search.fill("unrelated");
+  await expect(titles).toHaveCount(0);
+  await expect(modal.getByRole("button", { name: "Import filtered (0)" })).toBeDisabled();
+  await search.fill("mapping");
+  await modal.getByRole("button", { name: "Refresh" }).click();
+  await expect(filter).toBeChecked();
+  await modal.getByRole("button", { name: "Import filtered (2)" }).click();
+  await expect(modal.locator(".codex-import-row.imported")).toHaveCount(2);
+  const calls = await invokeArgsList(page, "import_codex_sessions");
+  expect(calls.flatMap((call: any) => call.paths)).toEqual([
+    "/mock/.codex/sessions/2026/07/01/rollout-a.jsonl", "/mock/.codex/sessions/rollout-child.jsonl",
+  ]);
+  await filter.uncheck();
+  await expect(titles).toHaveCount(3);
+  await filter.check();
+  await modal.getByRole("combobox", { name: "Source" }).selectOption("ssh:gpu-server");
+  await expect(filter).toHaveCount(0);
+  await expect(modal.locator(".codex-import-project")).toHaveCount(0);
+  await expect(titles).toHaveCount(3);
+});
+
 function localDelivery(revision = "first") {
   return {
     title: "Spatial mapping",
