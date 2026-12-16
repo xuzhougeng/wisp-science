@@ -32,7 +32,264 @@ pub fn canonical_json_sha256(value: &serde_json::Value) -> (String, String) {
     (canonical, hex::encode(digest.finalize()))
 }
 
+fn exec_log_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ExecLog> {
+    let written: String = row.try_get("files_written")?;
+    let read: String = row.try_get("files_read")?;
+    Ok(ExecLog {
+        id: row.try_get("id")?,
+        frame_id: row.try_get("frame_id")?,
+        cell_index: row.try_get("cell_index")?,
+        tool: row.try_get("tool")?,
+        language: row.try_get("language")?,
+        source: row.try_get("source")?,
+        stdout: row.try_get("stdout").unwrap_or_default(),
+        stderr: row.try_get("stderr").unwrap_or_default(),
+        exit_status: row.try_get("exit_status")?,
+        wall_s: row.try_get("wall_s").ok(),
+        files_written: serde_json::from_str(&written).unwrap_or_default(),
+        files_read: serde_json::from_str(&read).unwrap_or_default(),
+        env_hash: row.try_get("env_hash").ok(),
+    })
+}
+
+/// The content one execution left in one of the files it wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionOutput {
+    pub path: String,
+    pub sha256: String,
+    pub size_bytes: i64,
+}
+
+/// The execution in a conversation that made a file.
+#[derive(Debug, Clone)]
+pub struct ProducingExecution {
+    pub log: ExecLog,
+    /// The conversation it ran in, as it is titled now.
+    pub conversation: Option<String>,
+    pub created_at: i64,
+    /// The execution is known to have written exactly this content. Without
+    /// it, it is the last recorded execution that wrote the path before the
+    /// content was registered.
+    pub content_matched: bool,
+}
+
+/// One file the project's conversations wrote, at the last execution that
+/// wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFile {
+    pub path: String,
+    pub frame_id: String,
+    pub conversation: Option<String>,
+    pub written_at: i64,
+}
+
+/// An execution is recorded a little after it finished (its environment may
+/// be captured first), so a file it made can be registered before it.
+const RECORDING_DELAY_SECS: i64 = 180;
+
+/// The project-relative path a logical key names. The same file is
+/// registered as `path:…` by a run or the paper tools and as `source:…` when
+/// a reply links it; both name one file.
+pub fn workspace_path_of(logical_key: &str) -> Option<&str> {
+    let path = logical_key
+        .strip_prefix("path:")
+        .or_else(|| logical_key.strip_prefix("source:"))?;
+    // A linked file outside the project keeps its absolute path.
+    let absolute = path.starts_with(['/', '\\']) || path.as_bytes().get(1) == Some(&b':');
+    (!path.is_empty() && !absolute).then_some(path)
+}
+
+/// Whether two project-relative paths name one file. Windows keeps linked
+/// paths in lower case.
+pub fn same_workspace_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
 impl Store {
+    /// Keeps what `execution_id` left in its result files.
+    pub async fn record_execution_outputs(
+        &self,
+        execution_id: &str,
+        outputs: &[ExecutionOutput],
+    ) -> Result<()> {
+        if outputs.is_empty() {
+            return Ok(());
+        }
+        if let Some(store) = self
+            .route_entity("execution_log", "id", execution_id)
+            .await?
+        {
+            return Box::pin(store.record_execution_outputs(execution_id, outputs)).await;
+        }
+        let mut tx = self.begin_write().await?;
+        for output in outputs {
+            sqlx::query(
+                "INSERT INTO execution_outputs(execution_id,path,sha256,size_bytes) \
+                 VALUES(?,?,?,?) \
+                 ON CONFLICT(execution_id,path) DO UPDATE SET \
+                   sha256=excluded.sha256,size_bytes=excluded.size_bytes",
+            )
+            .bind(execution_id)
+            .bind(&output.path)
+            .bind(&output.sha256)
+            .bind(output.size_bytes)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The execution in one of the project's own conversations that made the
+    /// file at `path` with the content `checksum`, registered at
+    /// `registered_at`. An execution known to have left other content there
+    /// is never named.
+    pub async fn producing_execution(
+        &self,
+        project_id: &str,
+        path: &str,
+        checksum: Option<&str>,
+        registered_at: i64,
+    ) -> Result<Option<ProducingExecution>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.producing_execution(project_id, path, checksum, registered_at))
+                .await;
+        }
+        // See `find_provenance_by_path` for the substring prefilter.
+        let needle = serde_json::to_string(path).unwrap_or_default();
+        let escaped = needle
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let rows = sqlx::query(
+            "SELECT e.id,e.files_written,e.created_at,o.path AS output_path,o.sha256 \
+             FROM execution_log e JOIN frames f ON f.id=e.frame_id \
+             LEFT JOIN execution_outputs o ON o.execution_id=e.id \
+             WHERE f.project_id=? AND f.exploration_id IS NULL \
+               AND e.files_written LIKE '%' || ? || '%' ESCAPE '\\' \
+             ORDER BY e.created_at DESC,e.cell_index DESC,e.id",
+        )
+        .bind(project_id)
+        .bind(&escaped)
+        .fetch_all(&self.pool)
+        .await?;
+        struct Candidate {
+            id: String,
+            created_at: i64,
+            /// The content it left at `path`, when that was kept.
+            left: Option<String>,
+        }
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for row in &rows {
+            let id: String = row.try_get("id")?;
+            let left = match row.try_get::<Option<String>, _>("output_path")? {
+                Some(output) if same_workspace_path(&output, path) => {
+                    row.try_get::<Option<String>, _>("sha256")?
+                }
+                _ => None,
+            };
+            // One row per kept output of an execution, together.
+            if let Some(known) = candidates.last_mut().filter(|known| known.id == id) {
+                known.left = known.left.take().or(left);
+                continue;
+            }
+            let written: String = row.try_get("files_written")?;
+            let written: Vec<String> = serde_json::from_str(&written).unwrap_or_default();
+            if written.iter().any(|file| same_workspace_path(file, path)) {
+                candidates.push(Candidate {
+                    id,
+                    created_at: row.try_get("created_at")?,
+                    left,
+                });
+            }
+        }
+        let exact = checksum.and_then(|checksum| {
+            candidates
+                .iter()
+                .find(|found| found.left.as_deref() == Some(checksum))
+        });
+        let (found, content_matched) = match exact {
+            Some(found) => (found, true),
+            None => {
+                let Some(found) = candidates.iter().find(|found| {
+                    found.left.is_none()
+                        && found.created_at <= registered_at.saturating_add(RECORDING_DELAY_SECS)
+                }) else {
+                    return Ok(None);
+                };
+                (found, false)
+            }
+        };
+        let row = sqlx::query(
+            "SELECT e.*,f.title AS conversation FROM execution_log e \
+             JOIN frames f ON f.id=e.frame_id WHERE e.id=?",
+        )
+        .bind(&found.id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Some(ProducingExecution {
+            conversation: row
+                .try_get::<Option<String>, _>("conversation")?
+                .filter(|title| !title.trim().is_empty()),
+            created_at: found.created_at,
+            content_matched,
+            log: exec_log_from_row(&row)?,
+        }))
+    }
+
+    /// The project's own conversation that was active last.
+    pub async fn latest_project_conversation(&self, project_id: &str) -> Result<Option<String>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.latest_project_conversation(project_id)).await;
+        }
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM frames WHERE project_id=? AND exploration_id IS NULL \
+             ORDER BY parent_frame_id IS NOT NULL,updated_at DESC,id LIMIT 1",
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Every file the project's own conversations wrote, newest first.
+    pub async fn files_written_in_project(&self, project_id: &str) -> Result<Vec<WrittenFile>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.files_written_in_project(project_id)).await;
+        }
+        let rows = sqlx::query(
+            "SELECT e.frame_id,e.files_written,e.created_at,f.title AS conversation \
+             FROM execution_log e JOIN frames f ON f.id=e.frame_id \
+             WHERE f.project_id=? AND f.exploration_id IS NULL AND e.files_written<>'[]' \
+             ORDER BY e.created_at DESC,e.cell_index DESC,e.id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut files = Vec::new();
+        for row in rows {
+            let written: String = row.try_get("files_written")?;
+            let written: Vec<String> = serde_json::from_str(&written).unwrap_or_default();
+            for path in written {
+                if seen.insert(path.clone()) {
+                    files.push(WrittenFile {
+                        path,
+                        frame_id: row.try_get("frame_id")?,
+                        conversation: row
+                            .try_get::<Option<String>, _>("conversation")?
+                            .filter(|title| !title.trim().is_empty()),
+                        written_at: row.try_get("created_at")?,
+                    });
+                }
+            }
+        }
+        Ok(files)
+    }
+
     /// Next `cell_index` for a frame = count of existing rows.
     pub async fn next_cell_index(&self, frame_id: &str) -> Result<i64> {
         if let Some(store) = self.route_entity("frames", "id", frame_id).await? {
@@ -222,22 +479,7 @@ impl Store {
             let fw: String = r.try_get("files_written")?;
             let written: Vec<String> = serde_json::from_str(&fw).unwrap_or_default();
             if written.iter().any(|p| p == path) {
-                let fr: String = r.try_get("files_read")?;
-                return Ok(Some(ExecLog {
-                    id: r.try_get("id")?,
-                    frame_id: r.try_get("frame_id")?,
-                    cell_index: r.try_get("cell_index")?,
-                    tool: r.try_get("tool")?,
-                    language: r.try_get("language")?,
-                    source: r.try_get("source")?,
-                    stdout: r.try_get("stdout").unwrap_or_default(),
-                    stderr: r.try_get("stderr").unwrap_or_default(),
-                    exit_status: r.try_get("exit_status")?,
-                    wall_s: r.try_get("wall_s").ok(),
-                    files_written: written,
-                    files_read: serde_json::from_str(&fr).unwrap_or_default(),
-                    env_hash: r.try_get("env_hash").ok(),
-                }));
+                return Ok(Some(exec_log_from_row(&r)?));
             }
         }
         Ok(None)

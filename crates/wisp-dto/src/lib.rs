@@ -5000,6 +5000,16 @@ pub struct PublicationLineageInfo {
     pub producing_run_id: Option<String>,
     #[serde(default)]
     pub producing_run_title: Option<String>,
+    /// The conversation execution that made the result, when no run did.
+    #[serde(default)]
+    pub producing_execution_id: Option<String>,
+    #[serde(default)]
+    pub producing_session_id: Option<String>,
+    #[serde(default)]
+    pub producing_session_title: Option<String>,
+    /// The project-relative path of the result.
+    #[serde(default)]
+    pub path: Option<String>,
     #[serde(default)]
     pub input_labels: Vec<String>,
     #[serde(default)]
@@ -5008,6 +5018,68 @@ pub struct PublicationLineageInfo {
     pub run_output_count: usize,
     pub code_snapshot_count: usize,
     pub environment_captured: bool,
+}
+
+/// How a bound file compares with the one in the project folder now.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PublicationEvidenceFileInfo {
+    pub binding_id: String,
+    pub path: String,
+    /// `current`, `changed` (made again since) or `missing`.
+    pub state: String,
+}
+
+/// A result of the project that the paper does not use yet.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperResultInfo {
+    pub name: String,
+    /// `figure` or `table`.
+    pub kind: String,
+    /// The file, then the same figure in other formats.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Set instead of `paths` when only a run has kept the result.
+    #[serde(default)]
+    pub artifact_id: Option<String>,
+    pub size_bytes: u64,
+    /// Seconds.
+    pub made_at: i64,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_title: Option<String>,
+    #[serde(default)]
+    pub run_title: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaperResultsInfo {
+    #[serde(default)]
+    pub results: Vec<PaperResultInfo>,
+    /// Older results left out.
+    #[serde(default)]
+    pub more: usize,
+}
+
+/// What to look at in an exported paper before submitting it.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperExportIssue {
+    /// `empty`, `unavailable`, `source_unknown`, `possible_secret` or
+    /// `input_left_out`.
+    pub kind: String,
+    pub item: String,
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperExportInfo {
+    pub folder: String,
+    /// Figures and tables written.
+    pub items: usize,
+    pub files: usize,
+    #[serde(default)]
+    pub issues: Vec<PaperExportIssue>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
@@ -5078,6 +5150,9 @@ pub struct PublicationWorkspaceInfo {
     pub drift: Vec<PublicationEvidenceDriftInfo>,
     #[serde(default)]
     pub lineage: Vec<PublicationLineageInfo>,
+    /// Only for a draft: a finalized version keeps its own copies.
+    #[serde(default)]
+    pub evidence_files: Vec<PublicationEvidenceFileInfo>,
     #[serde(default)]
     pub capsule_builds: Vec<CapsuleBuildInfo>,
     pub effective_capability_level: Option<String>,

@@ -3,19 +3,19 @@
 //! source up by hand. The paper's figures, tables and source data are kept
 //! in one place: the paper's draft version.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use wisp_llm::ToolSchema;
 use wisp_store::{
-    ArtifactCaptureTiming, ArtifactVersionDraft, EvidenceBinding, EvidenceBindingDraft,
-    EvidenceSelectionState, EvidenceSourceKind, EvidenceVisibility, Publication, PublicationItem,
-    PublicationItemKind, PublicationRevision, PublicationRevisionState, StateScope, Store,
+    workspace_path_of, EvidenceBinding, EvidenceBindingDraft, EvidenceSelectionState,
+    EvidenceSourceKind, EvidenceVisibility, Publication, PublicationItem, PublicationItemKind,
+    PublicationRevision, PublicationRevisionState, StateScope, Store,
 };
 use wisp_tools::{Tool, ToolEnv, ToolResult};
 
-use crate::snapshot_store::{capture_file, SnapshotPolicy, DEFAULT_SNAPSHOT_LIMIT};
+use crate::paper_results::{bound_path, offered_results, register_file, same_result};
 
 /// Label of the version a paper started from the conversation begins with.
 const FIRST_VERSION: &str = "Initial submission";
@@ -217,103 +217,6 @@ impl PaperEvidenceTool {
         Ok((item, true))
     }
 
-    /// Registers the project file at `path` as a result, at the content it
-    /// has now, and returns the exact version to bind. A file that has not
-    /// changed since it was last registered keeps that version.
-    async fn register_file(&self, root: &Path, path: &str) -> Result<RegisteredFile> {
-        let root = dunce::canonicalize(root).context("The project folder is not available")?;
-        let typed = PathBuf::from(path.trim());
-        let source = if typed.is_absolute() {
-            typed
-        } else {
-            root.join(typed)
-        };
-        let real = dunce::canonicalize(&source).map_err(|_| anyhow!("No file at {path}"))?;
-        let inside = real.strip_prefix(&root).map_err(|_| {
-            anyhow!(
-                "{path} is outside the project folder. Copy the file into the project, or \
-                 harvest it from its run, then set it as evidence."
-            )
-        })?;
-        ensure!(real.is_file(), "{path} is not a file");
-        let relative = inside
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        ensure!(
-            !relative.is_empty()
-                && !relative
-                    .split('/')
-                    .any(|part| part == ".wisp" || part == ".git"),
-            "{path} is not a project file that can be evidence"
-        );
-        let capture_root = root.clone();
-        let capture_source = real.clone();
-        let captured = tokio::task::spawn_blocking(move || {
-            capture_file(
-                &capture_root,
-                &capture_source,
-                SnapshotPolicy::UpTo(DEFAULT_SNAPSHOT_LIMIT),
-            )
-        })
-        .await
-        .context("The file could not be read")?
-        .map_err(|error| anyhow!("{path} could not be registered: {error}"))?;
-        let logical_key = format!("path:{relative}");
-        let artifact_id = wisp_store::scoped_logical_artifact_id(
-            self.project(),
-            self.scope.scope_key(),
-            &logical_key,
-        );
-        let name = real
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("file")
-            .to_owned();
-        if let Some(latest) = self
-            .store
-            .get_latest_artifact_version_context(&artifact_id)
-            .await?
-        {
-            if latest.version.checksum.as_deref() == Some(captured.checksum.as_str()) {
-                return Ok(RegisteredFile {
-                    version_id: latest.version.id,
-                    artifact_id,
-                    name,
-                    path: relative,
-                    registered: false,
-                });
-            }
-        }
-        let version_id = self
-            .store
-            .save_artifact_version(&ArtifactVersionDraft {
-                version_id: None,
-                artifact_id: artifact_id.clone(),
-                project_id: self.project().to_owned(),
-                root_frame_id: self.frame_id.clone(),
-                filename: name.clone(),
-                content_type: crate::mime::mime_for_path(&real).into(),
-                storage_path: captured.storage_path,
-                logical_key: Some(logical_key),
-                size_bytes: i64::try_from(captured.size_bytes).ok(),
-                checksum: Some(captured.checksum),
-                producing_run_id: None,
-                env_snapshot_hash: None,
-                materialization: captured.materialization,
-                capture_timing: ArtifactCaptureTiming::AtCreation,
-            })
-            .await?;
-        Ok(RegisteredFile {
-            version_id,
-            artifact_id,
-            name,
-            path: relative,
-            registered: true,
-        })
-    }
-
     async fn set(&self, args: &Value, root: &Path) -> Result<Value> {
         self.require_mainline()?;
         let path = text_arg(args, "path");
@@ -342,7 +245,9 @@ impl PaperEvidenceTool {
         }
         let source = match (path, artifact, run) {
             (Some(path), _, _) => {
-                let file = self.register_file(root, path).await?;
+                let file =
+                    register_file(&self.store, &self.scope, Some(&self.frame_id), root, path)
+                        .await?;
                 Source {
                     kind: EvidenceSourceKind::ArtifactVersion,
                     id: file.version_id,
@@ -367,7 +272,7 @@ impl PaperEvidenceTool {
                     path: found
                         .logical_key
                         .as_deref()
-                        .and_then(|key| key.strip_prefix("path:"))
+                        .and_then(workspace_path_of)
                         .map(str::to_owned),
                     registered: false,
                 }
@@ -411,10 +316,8 @@ impl PaperEvidenceTool {
         let older: Vec<&EvidenceBinding> = bound
             .iter()
             .filter(|binding| {
-                binding.source_kind == EvidenceSourceKind::ArtifactVersion
-                    && binding.source_id != source.id
-                    && source.artifact.is_some()
-                    && snapshot_text(binding, "artifact_id") == source.artifact
+                binding.source_id != source.id
+                    && same_result(binding, source.artifact.as_deref(), source.path.as_deref())
             })
             .collect();
         // A reason given earlier stays when this call gives none.
@@ -469,6 +372,48 @@ impl PaperEvidenceTool {
         }))
     }
 
+    /// The project's figures and tables the paper does not use yet, so a
+    /// paper can be put together without the user naming every file.
+    async fn candidates(&self, args: &Value, root: &Path) -> Result<Value> {
+        self.require_mainline()?;
+        let has_papers = !self
+            .store
+            .list_publications(self.project())
+            .await?
+            .is_empty();
+        let revision = match text_arg(args, "paper") {
+            None if !has_papers => None,
+            wanted => match self.find_paper(wanted).await? {
+                PaperChoice::Existing(paper) => newest_revision(&self.store, &paper.id).await?,
+                PaperChoice::New(_) => None,
+            },
+        };
+        let offered = offered_results(
+            &self.store,
+            self.project(),
+            root,
+            revision.as_ref().map(|revision| revision.id.as_str()),
+        )
+        .await?;
+        let results: Vec<Value> = offered
+            .results
+            .iter()
+            .map(|result| {
+                json!({
+                    "name": result.name,
+                    "kind": result.kind.as_str(),
+                    "paths": result.paths,
+                    "artifact_id": result.artifact_id,
+                    "made_at": chrono::DateTime::from_timestamp(result.made_at, 0)
+                        .map(|at| at.to_rfc3339()),
+                    "conversation": result.session_title,
+                    "run": result.run_title,
+                })
+            })
+            .collect();
+        Ok(json!({ "results": results, "older_results_left_out": offered.more }))
+    }
+
     async fn remove(&self, args: &Value) -> Result<Value> {
         self.require_mainline()?;
         let id = text_arg(args, "binding_id")
@@ -516,14 +461,6 @@ async fn ensure_draft(store: &Store, paper: &Publication) -> Result<Option<Publi
             revision.label
         ),
     }
-}
-
-struct RegisteredFile {
-    version_id: String,
-    artifact_id: String,
-    name: String,
-    path: String,
-    registered: bool,
 }
 
 struct Source {
@@ -594,8 +531,7 @@ fn evidence_row(binding: &EvidenceBinding) -> Value {
         "binding_id": binding.id,
         "kind": binding.source_kind.as_str(),
         "name": snapshot_text(binding, "filename").or_else(|| snapshot_text(binding, "title")),
-        "path": snapshot_text(binding, "logical_key")
-            .and_then(|key| key.strip_prefix("path:").map(str::to_owned)),
+        "path": bound_path(binding),
         "purpose": binding.purpose,
         "selection": binding.selection_state.as_str(),
     })
@@ -617,13 +553,17 @@ impl Tool for PaperEvidenceTool {
              result by `artifact_id`, or a run by `run_id`) and binds it to `item`, the figure, \
              table or section of the paper it is for, adding the paper or the item when the \
              title is new. Setting the same file again after it changed replaces the older \
-             content. `list` shows every paper with its items and evidence; `remove` unbinds \
+             content. `list` shows every paper with its items and evidence; `candidates` shows \
+             the figures and tables the project's conversations and runs made that the paper \
+             does not use yet, newest first: use it when the user asks to put the paper's \
+             figures together, propose which result is which figure, and `set` the ones the \
+             user agrees to, one `set` per path when a figure has several formats. `remove` unbinds \
              one by `binding_id`. Call `list` first when unsure which paper or item is meant; \
              never ask the user to look a file up on the paper's page.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "set", "remove"] },
+                    "action": { "type": "string", "enum": ["list", "candidates", "set", "remove"] },
                     "path": {
                         "type": "string",
                         "description": "A file in the project folder, relative to it or absolute."
@@ -678,10 +618,11 @@ impl Tool for PaperEvidenceTool {
     async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
         let result = match text_arg(args, "action") {
             Some("list") => self.list().await,
+            Some("candidates") => self.candidates(args, env.project_root()).await,
             Some("set") => self.set(args, env.project_root()).await,
             Some("remove") => self.remove(args).await,
             _ => Err(anyhow!(
-                "paper_evidence requires action: list, set or remove"
+                "paper_evidence requires action: list, candidates, set or remove"
             )),
         };
         match result {
@@ -696,6 +637,7 @@ impl Tool for PaperEvidenceTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use wisp_tools::ToolEvent;
 
     struct TestEnv(PathBuf);

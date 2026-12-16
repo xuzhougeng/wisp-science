@@ -104,7 +104,10 @@ pub use project_transfer::{
     project_export_source_error, verify_exported_project_database, ProjectTransferStats,
 };
 pub use projects::{is_assistant_project_id, ASSISTANT_PROJECT_ID};
-pub use provenance::{canonical_json, canonical_json_sha256};
+pub use provenance::{
+    canonical_json, canonical_json_sha256, same_workspace_path, workspace_path_of, ExecutionOutput,
+    ProducingExecution, WrittenFile,
+};
 pub use remote_staging::RemoteStagingEntry;
 pub use run_code_retention::RUN_CODE_SNAPSHOT_RUNS_KEPT;
 pub use schedules::{
@@ -998,6 +1001,10 @@ impl Store {
             .await?;
         // Researcher-private project memos; never read by the agent.
         sqlx::raw_sql(include_str!("../migrations/0067_project_memos.sql"))
+            .execute(pool)
+            .await?;
+        // The content each execution left in the result files it wrote.
+        sqlx::raw_sql(include_str!("../migrations/0074_execution_outputs.sql"))
             .execute(pool)
             .await?;
         // Derived per-project progress memory for the research assistant.

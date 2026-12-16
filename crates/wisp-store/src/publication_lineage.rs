@@ -1,11 +1,14 @@
 //! What the publication page says about where a piece of evidence came
 //! from: the run that made it, that run's inputs and code, whether its
-//! environment was captured, and how exact the lineage is. Shared by the
-//! WebView's publication workspace and the embedded host.
+//! environment was captured, and how exact the lineage is. A result made in
+//! a conversation rather than by a run is traced to the execution recorded
+//! there. Shared by the WebView's publication workspace and the embedded
+//! host.
 
 use crate::{
-    canonical_json_sha256, ArtifactCaptureTiming, EvidenceBinding, EvidenceSourceKind,
-    LineageBasis, LineageConfidence, Store,
+    canonical_json_sha256, workspace_path_of, ArtifactCaptureTiming, ArtifactVersionContext,
+    EvidenceBinding, EvidenceSourceKind, LineageBasis, LineageConfidence, ProducingExecution,
+    Store,
 };
 use serde::Serialize;
 
@@ -21,6 +24,13 @@ pub struct PublicationLineageSummary {
     pub capture_timing: Option<ArtifactCaptureTiming>,
     pub producing_run_id: Option<String>,
     pub producing_run_title: Option<String>,
+    /// The conversation execution that made the result, when no run did.
+    pub producing_execution_id: Option<String>,
+    /// The conversation that execution ran in, by id and by title.
+    pub producing_session_id: Option<String>,
+    pub producing_session_title: Option<String>,
+    /// The project-relative path of the result.
+    pub path: Option<String>,
     pub input_labels: Vec<String>,
     pub code_labels: Vec<String>,
     pub run_input_count: usize,
@@ -38,6 +48,27 @@ fn environment_captured(snapshot: &str) -> bool {
     }
 }
 
+/// The execution in a conversation that made a result no run claims.
+pub async fn recorded_execution(
+    store: &Store,
+    result: &ArtifactVersionContext,
+) -> anyhow::Result<Option<ProducingExecution>> {
+    if result.version.producing_run_id.is_some() {
+        return Ok(None);
+    }
+    let Some(path) = result.logical_key.as_deref().and_then(workspace_path_of) else {
+        return Ok(None);
+    };
+    store
+        .producing_execution(
+            &result.project_id,
+            path,
+            result.version.checksum.as_deref(),
+            result.version.created_at,
+        )
+        .await
+}
+
 pub async fn lineage_summary(
     store: &Store,
     binding: &EvidenceBinding,
@@ -53,9 +84,17 @@ pub async fn lineage_summary(
     let mut code_labels = Vec::new();
     let mut environment = false;
     let mut anchored = false;
+    let mut path = None;
+    let mut execution = None;
 
     if let Some(version_id) = binding.artifact_version_id.as_deref() {
         if let Some(context) = store.get_artifact_version_context(version_id).await? {
+            execution = recorded_execution(store, &context).await?;
+            path = context
+                .logical_key
+                .as_deref()
+                .and_then(workspace_path_of)
+                .map(str::to_owned);
             source_label = context.filename;
             exact_version_id = Some(context.version.id);
             version_number = Some(context.version.version_number);
@@ -171,6 +210,23 @@ pub async fn lineage_summary(
                 LineageConfidence::Likely
             };
         }
+    } else if let Some(execution) = &execution {
+        environment |= execution.log.env_hash.is_some();
+        input_labels = execution.log.files_read.clone();
+        code_labels = vec![format!(
+            "{} #{}",
+            execution.log.language, execution.log.cell_index
+        )];
+        run_input_count = execution.log.files_read.len();
+        run_output_count = execution.log.files_written.len();
+        code_snapshot_count = 1;
+        bases.push(LineageBasis::Observed);
+        // Only the content says which of several executions made the file.
+        quality = if execution.content_matched && environment {
+            LineageConfidence::Exact
+        } else {
+            LineageConfidence::Likely
+        };
     }
 
     Ok(PublicationLineageSummary {
@@ -184,6 +240,10 @@ pub async fn lineage_summary(
         capture_timing,
         producing_run_id,
         producing_run_title,
+        producing_execution_id: execution.as_ref().map(|found| found.log.id.clone()),
+        producing_session_id: execution.as_ref().map(|found| found.log.frame_id.clone()),
+        producing_session_title: execution.and_then(|found| found.conversation),
+        path,
         input_labels,
         code_labels,
         run_input_count,

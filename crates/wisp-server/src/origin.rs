@@ -90,9 +90,12 @@ pub(crate) async fn record(
         if record.source.trim().is_empty() && files_written.is_empty() {
             continue;
         }
+        let id = uuid::Uuid::new_v4().to_string();
+        let outputs =
+            wisp_runs::execution_outputs::measure_in_background(&root, &files_written).await;
         store
             .insert_execution_log(&ExecLog {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: id.clone(),
                 frame_id: frame.to_owned(),
                 cell_index: cell,
                 tool: record.tool.clone(),
@@ -107,6 +110,7 @@ pub(crate) async fn record(
                 env_hash: None,
             })
             .await?;
+        wisp_runs::execution_outputs::keep(store, &id, &outputs).await;
         cell += 1;
     }
     Ok(())
