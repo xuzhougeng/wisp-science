@@ -1,0 +1,1804 @@
+//! How a figure or table of the paper was derived, checked against what the
+//! project recorded.
+//!
+//! The rule is a proof assistant's: whoever states a derivation does not
+//! grade it. The assistant says what each step does and where the starting
+//! data came from. What the project recorded decides whether a step holds,
+//! and a step nothing backs is listed as a gap instead of being passed over.
+//! The level is computed here and nowhere else.
+//!
+//! A derivation is kept with its figure or table, in the item's metadata, so
+//! a new version of the paper starts with it and a finalized one keeps it.
+
+use std::collections::VecDeque;
+use std::path::Path;
+
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use wisp_store::publication_lineage::{environment_captured, recorded_execution};
+use wisp_store::{
+    logical_artifact_id, same_workspace_path, workspace_path_of, ArtifactCaptureTiming,
+    ArtifactVersionContext, EvidenceBinding, EvidenceSelectionState, EvidenceSourceKind, ExecLog,
+    ExternalResource, PublicationItem, Store,
+};
+
+use crate::execution_outputs::hash_file;
+use crate::paper_export::is_code;
+
+/// Where an item's metadata keeps its derivation.
+pub const METADATA_KEY: &str = "derivation";
+const SCHEMA: u32 = 1;
+/// Steps followed back from one figure before the chain is cut.
+const STEP_LIMIT: usize = 40;
+const STEP_NOTES: usize = 40;
+const ORIGINS: usize = 60;
+const OPEN_POINTS: usize = 20;
+const READS: usize = 30;
+const PATH_LIMIT: usize = 500;
+const TEXT_LIMIT: usize = 1_000;
+/// A larger starting file is named without a checksum.
+const PIN_LIMIT: u64 = 64 * 1024 * 1024;
+/// A larger script is not searched for the files it names.
+const SCRIPT_LIMIT: u64 = 2 * 1024 * 1024;
+/// An execution is recorded a little after it finished, so a file it made
+/// can be registered before it.
+const RECORDING_DELAY_SECS: i64 = 180;
+
+/// How far the records carry a figure or table back to its starting data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Nothing on record made the file and no step was stated.
+    None,
+    /// Steps exist, but the one that made the paper's file is not verified.
+    Stated,
+    /// The code that made exactly this content is on record; the chain
+    /// behind it has gaps.
+    LastStep,
+    /// Every step back to declared starting data holds on record.
+    Closed,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Stated => "stated",
+            Self::LastStep => "last_step",
+            Self::Closed => "closed",
+        }
+    }
+
+    fn meaning(self) -> &'static str {
+        match self {
+            Self::None => "Nothing on record made this file, and no step was stated.",
+            Self::Stated => {
+                "Steps are stated or matched by path and time, but the step that made the \
+                 paper's file is not verified by its content."
+            }
+            Self::LastStep => {
+                "The code that made exactly this content is on record. The chain behind it \
+                 has the gaps listed."
+            }
+            Self::Closed => {
+                "Every step back to the declared starting points holds on record. It rests \
+                 on those starting points being what they are said to be."
+            }
+        }
+    }
+}
+
+/// What backs a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proof {
+    /// The record names the code and holds the checksum of what it left.
+    Verified,
+    /// A record was matched by path and time; what it left was not kept.
+    Recorded,
+    /// Stated by the assistant; nothing on record made the file.
+    Asserted,
+}
+
+impl Proof {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Recorded => "recorded",
+            Self::Asserted => "asserted",
+        }
+    }
+}
+
+/// One step: the file it made, and how.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub produces: String,
+    pub proof: Proof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// The conversation and cell, or the run, as they are called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
+    /// What the step does, in the assistant's words.
+    #[serde(default)]
+    pub does: String,
+    #[serde(default)]
+    pub reads: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremiseKind {
+    /// Data that entered the project from outside, as the assistant declared.
+    Data,
+    /// A script of the project a step ran.
+    Code,
+    /// A registered external resource a run read.
+    External,
+}
+
+impl PremiseKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Data => "data",
+            Self::Code => "code",
+            Self::External => "external",
+        }
+    }
+}
+
+/// What the derivation starts from and does not explain further.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Premise {
+    pub path: String,
+    pub kind: PremiseKind,
+    /// Where it came from, in the assistant's words.
+    #[serde(default)]
+    pub what: String,
+    /// Its content when it was declared, when that could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub declared_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GapCode {
+    NoFile,
+    StepMissing,
+    ChangedAfterCode,
+    StepAsserted,
+    ContentNotKept,
+    InputUnexplained,
+    ScriptInputsUnknown,
+    ReadUnconfirmed,
+    CodeMissing,
+    EnvironmentMissing,
+    PremiseChanged,
+    PremiseMissing,
+    TraceCut,
+    /// Something the assistant is unsure of. Its subject is the text.
+    OpenPoint,
+}
+
+impl GapCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoFile => "no_file",
+            Self::StepMissing => "step_missing",
+            Self::ChangedAfterCode => "changed_after_code",
+            Self::StepAsserted => "step_asserted",
+            Self::ContentNotKept => "content_not_kept",
+            Self::InputUnexplained => "input_unexplained",
+            Self::ScriptInputsUnknown => "script_inputs_unknown",
+            Self::ReadUnconfirmed => "read_unconfirmed",
+            Self::CodeMissing => "code_missing",
+            Self::EnvironmentMissing => "environment_missing",
+            Self::PremiseChanged => "premise_changed",
+            Self::PremiseMissing => "premise_missing",
+            Self::TraceCut => "trace_cut",
+            Self::OpenPoint => "open_point",
+        }
+    }
+
+    fn meaning(self) -> &'static str {
+        match self {
+            Self::NoFile => "The item has no file yet, so there is nothing to derive.",
+            Self::StepMissing => "Nothing on record made this file, and no step was stated for it.",
+            Self::ChangedAfterCode => {
+                "Recorded code wrote this path but left other content: the file was changed \
+                 afterwards outside recorded code."
+            }
+            Self::StepAsserted => "This step is only stated; nothing on record made the file.",
+            Self::ContentNotKept => {
+                "The record was matched by path and time. What that code left was not kept, \
+                 so it is not certain it made this content."
+            }
+            Self::InputUnexplained => {
+                "A step read this file, nothing on record made it, and it is not declared \
+                 as starting data."
+            }
+            Self::ScriptInputsUnknown => {
+                "The step ran this script; what the script read is not on record. Read the \
+                 script and state the step's `reads`."
+            }
+            Self::ReadUnconfirmed => {
+                "The step is said to read this file, but neither its code nor the scripts \
+                 it ran name it."
+            }
+            Self::CodeMissing => "The code of the step that made this file was not kept.",
+            Self::EnvironmentMissing => {
+                "The environment of the step that made this file was not recorded."
+            }
+            Self::PremiseChanged => {
+                "This starting file differs from when it was declared. Declare it again \
+                 with `repin` once the user confirms the new content is meant."
+            }
+            Self::PremiseMissing => {
+                "This starting file can no longer be read in the project folder."
+            }
+            Self::TraceCut => "The chain goes on from here; it was not followed further.",
+            Self::OpenPoint => "Raised by the assistant.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GapBy {
+    /// Found by comparing the derivation with the records.
+    Checker,
+    /// The assistant's own judgment, to be confirmed by the researcher.
+    Assistant,
+}
+
+impl GapBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Checker => "checker",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+/// What a derivation lacks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    pub code: GapCode,
+    pub subject: String,
+    pub by: GapBy,
+}
+
+/// A file of the paper the derivation was checked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub version_id: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// What the assistant said about the step that made `file`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepNote {
+    pub file: String,
+    #[serde(default)]
+    pub does: String,
+    #[serde(default)]
+    pub reads: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Derivation {
+    pub schema: u32,
+    pub level: Level,
+    pub checked_at: i64,
+    #[serde(default)]
+    pub targets: Vec<Target>,
+    /// From the paper's file backwards.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub premises: Vec<Premise>,
+    #[serde(default)]
+    pub gaps: Vec<Gap>,
+    /// The assistant's notes as given, so the next check starts from them.
+    #[serde(default)]
+    pub said: Vec<StepNote>,
+}
+
+/// A derivation with the item it belongs to, as the paper's page reads it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ItemDerivation {
+    pub item_id: String,
+    /// The item's files are no longer the ones this was checked for.
+    pub stale: bool,
+    #[serde(flatten)]
+    pub derivation: Derivation,
+}
+
+/// Starting data the assistant declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginNote {
+    pub path: String,
+    pub what: String,
+    /// Take the content it has now, replacing what was kept before.
+    pub repin: bool,
+}
+
+/// What the assistant states in one check. A part left out stays as it was
+/// stated before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    pub steps: Option<Vec<StepNote>>,
+    pub origins: Option<Vec<OriginNote>>,
+    pub open: Option<Vec<String>>,
+}
+
+fn tidy(path: &str) -> String {
+    let mut path = path.trim().replace('\\', "/");
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.to_owned();
+    }
+    path
+}
+
+fn list<'a>(args: &'a Value, key: &str, limit: usize) -> Result<Option<&'a Vec<Value>>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(values)) => {
+            ensure!(
+                values.len() <= limit,
+                "`{key}` takes at most {limit} entries"
+            );
+            Ok(Some(values))
+        }
+        Some(_) => bail!("`{key}` must be a list"),
+    }
+}
+
+fn text(value: &Value, key: &str) -> Result<String> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            ensure!(
+                text.chars().count() <= TEXT_LIMIT,
+                "`{key}` is at most {TEXT_LIMIT} characters"
+            );
+            Ok(text.to_owned())
+        }
+        Some(_) => bail!("`{key}` must be text"),
+    }
+}
+
+fn path(value: &Value, key: &str) -> Result<String> {
+    let path = tidy(
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .with_context(|| format!("Each entry needs `{key}`: a file of the project"))?,
+    );
+    ensure!(!path.is_empty(), "`{key}` cannot be empty");
+    ensure!(
+        path.chars().count() <= PATH_LIMIT,
+        "`{key}` is at most {PATH_LIMIT} characters"
+    );
+    Ok(path)
+}
+
+impl Notes {
+    /// Reads `steps`, `origins` and `open` of a `derive` call.
+    pub fn from_args(args: &Value) -> Result<Self> {
+        let steps = match list(args, "steps", STEP_NOTES)? {
+            Some(values) => {
+                let mut steps: Vec<StepNote> = Vec::new();
+                for value in values {
+                    let file = path(value, "file")?;
+                    ensure!(
+                        !steps
+                            .iter()
+                            .any(|known| same_workspace_path(&known.file, &file)),
+                        "`steps` names “{file}” twice"
+                    );
+                    let mut reads: Vec<String> = Vec::new();
+                    for read in list(value, "reads", READS)?.into_iter().flatten() {
+                        let read = tidy(read.as_str().context("`reads` lists file paths")?);
+                        if !read.is_empty()
+                            && !same_workspace_path(&read, &file)
+                            && !reads.iter().any(|known| same_workspace_path(known, &read))
+                        {
+                            reads.push(read);
+                        }
+                    }
+                    steps.push(StepNote {
+                        file,
+                        does: text(value, "does")?,
+                        reads,
+                    });
+                }
+                Some(steps)
+            }
+            None => None,
+        };
+        let origins = match list(args, "origins", ORIGINS)? {
+            Some(values) => {
+                let mut origins: Vec<OriginNote> = Vec::new();
+                for value in values {
+                    let path = path(value, "path")?;
+                    ensure!(
+                        !origins
+                            .iter()
+                            .any(|known| same_workspace_path(&known.path, &path)),
+                        "`origins` names “{path}” twice"
+                    );
+                    let what = text(value, "what")?;
+                    ensure!(
+                        !what.is_empty() || is_code(&path),
+                        "Say in `what` where “{path}” came from"
+                    );
+                    origins.push(OriginNote {
+                        path,
+                        what,
+                        repin: value.get("repin").and_then(Value::as_bool).unwrap_or(false),
+                    });
+                }
+                Some(origins)
+            }
+            None => None,
+        };
+        let open = match list(args, "open", OPEN_POINTS)? {
+            Some(values) => {
+                let mut open: Vec<String> = Vec::new();
+                for value in values {
+                    let point = value.as_str().context("`open` lists sentences")?.trim();
+                    ensure!(
+                        point.chars().count() <= TEXT_LIMIT,
+                        "An open point is at most {TEXT_LIMIT} characters"
+                    );
+                    if !point.is_empty() && !open.iter().any(|known| known == point) {
+                        open.push(point.to_owned());
+                    }
+                }
+                Some(open)
+            }
+            None => None,
+        };
+        Ok(Self {
+            steps,
+            origins,
+            open,
+        })
+    }
+}
+
+/// Whether `text` names the file at `path`, by its path or by its name.
+fn mentions(text: &str, path: &str) -> bool {
+    fn names(text: &str, needle: &str) -> bool {
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+        !needle.is_empty()
+            && text.match_indices(needle).any(|(at, _)| {
+                let before = text[..at].chars().next_back();
+                let mut after = text[at + needle.len()..].chars();
+                let next = after.next();
+                !before.is_some_and(word)
+                    && !next.is_some_and(word)
+                    && !(next == Some('.') && after.next().is_some_and(char::is_alphanumeric))
+            })
+    }
+    let text = text.replace('\\', "/");
+    let name = path.rsplit('/').next().unwrap_or(path);
+    names(&text, path) || (name.contains('.') && names(&text, name))
+}
+
+/// The path a result goes by: in the project folder, or its file name.
+fn file_path(found: &ArtifactVersionContext) -> String {
+    found
+        .logical_key
+        .as_deref()
+        .and_then(workspace_path_of)
+        .map(tidy)
+        .unwrap_or_else(|| found.filename.clone())
+}
+
+/// The checksum of a project file as it is now.
+async fn pin(root: &Path, path: &str) -> Option<String> {
+    let file = wisp_tools::safety::resolve_under_root(root, path).ok()?;
+    tokio::task::spawn_blocking(move || {
+        hash_file(&file, PIN_LIMIT)
+            .ok()
+            .flatten()
+            .map(|(sha256, _)| sha256)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The scripts among `reads`, as they are now.
+async fn scripts(root: &Path, reads: &[String]) -> Vec<String> {
+    let files: Vec<_> = reads
+        .iter()
+        .filter(|path| is_code(path))
+        .filter_map(|path| wisp_tools::safety::resolve_under_root(root, path).ok())
+        .collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    tokio::task::spawn_blocking(move || {
+        files
+            .iter()
+            .filter(|file| {
+                std::fs::metadata(file)
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= SCRIPT_LIMIT)
+            })
+            .filter_map(|file| std::fs::read(file).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Starting data as declared for this check.
+struct Declared {
+    path: String,
+    what: String,
+    /// The checksum and date it was given before, kept unless it is pinned
+    /// again.
+    pin: Option<(Option<String>, i64)>,
+    used: bool,
+}
+
+enum Next {
+    /// An exact registered content.
+    Version(Box<ArtifactVersionContext>),
+    /// A file as it was when something read it at `before`.
+    Path {
+        path: String,
+        before: i64,
+        reader: Option<String>,
+    },
+}
+
+struct Trace<'a> {
+    store: &'a Store,
+    project: &'a str,
+    root: &'a Path,
+    now: i64,
+    said: &'a [StepNote],
+    /// What an earlier check started from.
+    earlier: &'a [Premise],
+    declared: Vec<Declared>,
+    steps: Vec<Step>,
+    premises: Vec<Premise>,
+    gaps: Vec<Gap>,
+    seen: Vec<String>,
+    executions: Vec<String>,
+    runs: Vec<String>,
+    queue: VecDeque<Next>,
+}
+
+impl<'a> Trace<'a> {
+    fn gap(&mut self, code: GapCode, subject: &str) {
+        if !self
+            .gaps
+            .iter()
+            .any(|gap| gap.code == code && gap.subject == subject)
+        {
+            self.gaps.push(Gap {
+                code,
+                subject: subject.to_owned(),
+                by: GapBy::Checker,
+            });
+        }
+    }
+
+    fn note(&self, path: &str) -> Option<&'a StepNote> {
+        self.said
+            .iter()
+            .find(|note| same_workspace_path(&note.file, path))
+    }
+
+    /// False for a file the trace already went through.
+    fn visit(&mut self, path: &str) -> bool {
+        if self.seen.iter().any(|seen| same_workspace_path(seen, path)) {
+            return false;
+        }
+        self.seen.push(path.to_owned());
+        true
+    }
+
+    async fn follow(&mut self) -> Result<()> {
+        while let Some(next) = self.queue.pop_front() {
+            if self.steps.len() >= STEP_LIMIT {
+                let subject = match &next {
+                    Next::Version(found) => file_path(found),
+                    Next::Path { path, .. } => path.clone(),
+                };
+                if !self
+                    .seen
+                    .iter()
+                    .any(|seen| same_workspace_path(seen, &subject))
+                {
+                    self.gap(GapCode::TraceCut, &subject);
+                    break;
+                }
+                continue;
+            }
+            match next {
+                Next::Version(found) => self.version(&found, false).await?,
+                Next::Path {
+                    path,
+                    before,
+                    reader,
+                } => self.path(&path, before, reader).await?,
+            }
+        }
+        Ok(())
+    }
+
+    async fn version(&mut self, found: &ArtifactVersionContext, target: bool) -> Result<()> {
+        let path = file_path(found);
+        if !self.visit(&path) {
+            return Ok(());
+        }
+        let version = &found.version;
+        if let Some(run_id) = version.producing_run_id.as_deref() {
+            let exact = version.capture_timing == ArtifactCaptureTiming::AtCreation;
+            let environment = version.env_snapshot_hash.is_some();
+            if self.run_step(&path, run_id, exact, environment).await? {
+                return Ok(());
+            }
+        } else if let Some(made) = recorded_execution(self.store, found).await? {
+            let proof = if made.content_matched {
+                Proof::Verified
+            } else {
+                Proof::Recorded
+            };
+            return self
+                .execution_step(&path, made.log, made.conversation, made.created_at, proof)
+                .await;
+        } else if let Some(checksum) = version.checksum.as_deref() {
+            let writer = self
+                .store
+                .last_writer(
+                    self.project,
+                    &path,
+                    version.created_at.saturating_add(RECORDING_DELAY_SECS),
+                    &[],
+                )
+                .await?;
+            if writer
+                .and_then(|writer| writer.left)
+                .is_some_and(|left| left != checksum)
+            {
+                self.gap(GapCode::ChangedAfterCode, &path);
+            }
+        }
+        self.unrecorded(&path, target, version.created_at, version.checksum.clone())
+            .await
+    }
+
+    async fn path(&mut self, path: &str, before: i64, reader: Option<String>) -> Result<()> {
+        if !self.visit(path) {
+            return Ok(());
+        }
+        let skip: Vec<String> = reader.into_iter().collect();
+        let writer = self
+            .store
+            .last_writer(self.project, path, before, &skip)
+            .await?;
+        let by_run = self
+            .store
+            .get_latest_artifact_version_context(&logical_artifact_id(
+                self.project,
+                &format!("path:{path}"),
+            ))
+            .await?
+            .filter(|found| {
+                found.project_id == self.project
+                    && found.version.producing_run_id.is_some()
+                    && found.version.created_at <= before.saturating_add(RECORDING_DELAY_SECS)
+            });
+        // Whichever wrote the file last made what was read.
+        let by_run = by_run.filter(|found| {
+            writer
+                .as_ref()
+                .is_none_or(|writer| found.version.created_at > writer.created_at)
+        });
+        if let Some(found) = by_run {
+            let version = &found.version;
+            let run_id = version.producing_run_id.clone().unwrap_or_default();
+            let exact = version.capture_timing == ArtifactCaptureTiming::AtCreation;
+            let environment = version.env_snapshot_hash.is_some();
+            if self.run_step(path, &run_id, exact, environment).await? {
+                return Ok(());
+            }
+        } else if let Some(writer) = writer {
+            let proof = if writer.left.is_some() {
+                Proof::Verified
+            } else {
+                Proof::Recorded
+            };
+            return self
+                .execution_step(
+                    path,
+                    writer.log,
+                    writer.conversation,
+                    writer.created_at,
+                    proof,
+                )
+                .await;
+        }
+        self.unrecorded(path, false, before, None).await
+    }
+
+    /// The files a step is said to read beyond the recorded ones, each
+    /// checked against the code that ran.
+    async fn said_reads(
+        &mut self,
+        path: &str,
+        reads: &mut Vec<String>,
+        mut code: Vec<String>,
+    ) -> Vec<String> {
+        let mut extra: Vec<String> = Vec::new();
+        for read in self
+            .note(path)
+            .map(|note| note.reads.as_slice())
+            .unwrap_or_default()
+        {
+            if !reads.iter().any(|known| same_workspace_path(known, read)) {
+                extra.push(read.clone());
+            }
+        }
+        if extra.is_empty() {
+            return extra;
+        }
+        code.extend(scripts(self.root, reads).await);
+        for read in &extra {
+            if !code.iter().any(|text| mentions(text, read)) {
+                self.gap(GapCode::ReadUnconfirmed, read);
+            }
+            reads.push(read.clone());
+        }
+        extra
+    }
+
+    async fn execution_step(
+        &mut self,
+        path: &str,
+        log: ExecLog,
+        conversation: Option<String>,
+        at: i64,
+        proof: Proof,
+    ) -> Result<()> {
+        if proof == Proof::Recorded {
+            self.gap(GapCode::ContentNotKept, path);
+        }
+        // One execution may have made several of the files.
+        if !self.executions.contains(&log.id) {
+            self.executions.push(log.id.clone());
+            if log.source.trim().is_empty() {
+                self.gap(GapCode::CodeMissing, path);
+            }
+            if log.env_hash.is_none() {
+                self.gap(GapCode::EnvironmentMissing, path);
+            }
+        }
+        let mut reads: Vec<String> = log.files_read.iter().map(|read| tidy(read)).collect();
+        self.said_reads(path, &mut reads, vec![log.source.clone()])
+            .await;
+        let ran: Vec<&str> = reads
+            .iter()
+            .filter(|read| is_code(read))
+            .map(String::as_str)
+            .collect();
+        if !ran.is_empty() && ran.len() == reads.len() {
+            let subject = ran.join(", ");
+            self.gap(GapCode::ScriptInputsUnknown, &subject);
+        }
+        for read in &reads {
+            self.queue.push_back(Next::Path {
+                path: read.clone(),
+                before: at,
+                reader: Some(log.id.clone()),
+            });
+        }
+        let cell = format!("{} #{}", log.language, log.cell_index);
+        self.steps.push(Step {
+            produces: path.to_owned(),
+            proof,
+            execution_id: Some(log.id),
+            run_id: None,
+            made_by: Some(
+                match conversation.filter(|title| !title.trim().is_empty()) {
+                    Some(title) => format!("{title} · {cell}"),
+                    None => cell,
+                },
+            ),
+            does: self
+                .note(path)
+                .map(|note| note.does.clone())
+                .unwrap_or_default(),
+            reads,
+        });
+        Ok(())
+    }
+
+    /// False when the run is no longer on record.
+    async fn run_step(
+        &mut self,
+        path: &str,
+        run_id: &str,
+        exact: bool,
+        environment: bool,
+    ) -> Result<bool> {
+        let Some(run) = self.store.get_run(run_id).await? else {
+            return Ok(false);
+        };
+        let code = self.store.list_run_code_snapshots(run_id).await?;
+        let inputs = self.store.list_run_inputs(run_id).await?;
+        let at = run.started_at.unwrap_or(run.created_at);
+        if !exact {
+            self.gap(GapCode::ContentNotKept, path);
+        }
+        if !self.runs.contains(&run.id) {
+            self.runs.push(run.id.clone());
+            if code
+                .iter()
+                .all(|snapshot| snapshot.source_text.trim().is_empty())
+            {
+                self.gap(GapCode::CodeMissing, path);
+            }
+            if !environment && !environment_captured(&run.env_snapshot_json) {
+                self.gap(GapCode::EnvironmentMissing, path);
+            }
+        }
+        let mut reads: Vec<String> = Vec::new();
+        for input in &inputs {
+            if let Some(version) = input.artifact_version_id.as_deref() {
+                if let Some(found) = self.store.get_artifact_version_context(version).await? {
+                    reads.push(file_path(&found));
+                    self.queue.push_back(Next::Version(Box::new(found)));
+                    continue;
+                }
+            }
+            if let Some(resource) = input.external_resource_id.as_deref() {
+                if let Some(found) = self.store.get_external_resource(resource).await? {
+                    reads.push(found.uri.clone());
+                    self.external(found);
+                    continue;
+                }
+            }
+            let read = tidy(workspace_path_of(&input.source_ref).unwrap_or(&input.source_ref));
+            if !read.is_empty() {
+                reads.push(read.clone());
+                self.queue.push_back(Next::Path {
+                    path: read,
+                    before: at,
+                    reader: None,
+                });
+            }
+        }
+        let code: Vec<String> = code
+            .into_iter()
+            .map(|snapshot| snapshot.source_text)
+            .chain(run.command.clone())
+            .collect();
+        for read in self.said_reads(path, &mut reads, code).await {
+            self.queue.push_back(Next::Path {
+                path: read,
+                before: at,
+                reader: None,
+            });
+        }
+        self.steps.push(Step {
+            produces: path.to_owned(),
+            proof: if exact {
+                Proof::Verified
+            } else {
+                Proof::Recorded
+            },
+            execution_id: None,
+            run_id: Some(run.id),
+            made_by: Some(run.title),
+            does: self
+                .note(path)
+                .map(|note| note.does.clone())
+                .unwrap_or_default(),
+            reads,
+        });
+        Ok(true)
+    }
+
+    fn external(&mut self, resource: ExternalResource) {
+        if !self.visit(&resource.uri) {
+            return;
+        }
+        self.premises.push(Premise {
+            what: match &resource.version {
+                Some(version) => format!("{} {version}", resource.kind),
+                None => resource.kind.clone(),
+            },
+            path: resource.uri,
+            kind: PremiseKind::External,
+            sha256: resource.checksum,
+            declared_at: resource.created_at,
+        });
+    }
+
+    /// A file nothing on record made: a stated step, a starting point, or a
+    /// gap. `known` is its content where the record holds it.
+    async fn unrecorded(
+        &mut self,
+        path: &str,
+        target: bool,
+        before: i64,
+        known: Option<String>,
+    ) -> Result<()> {
+        if let Some(note) = self.note(path) {
+            self.gap(GapCode::StepAsserted, path);
+            for read in &note.reads {
+                self.queue.push_back(Next::Path {
+                    path: read.clone(),
+                    before,
+                    reader: None,
+                });
+            }
+            self.steps.push(Step {
+                produces: path.to_owned(),
+                proof: Proof::Asserted,
+                execution_id: None,
+                run_id: None,
+                made_by: None,
+                does: note.does.clone(),
+                reads: note.reads.clone(),
+            });
+            return Ok(());
+        }
+        let kind = if is_code(path) {
+            PremiseKind::Code
+        } else {
+            PremiseKind::Data
+        };
+        if let Some(at) = self
+            .declared
+            .iter()
+            .position(|declared| same_workspace_path(&declared.path, path))
+        {
+            self.declared[at].used = true;
+            let what = self.declared[at].what.clone();
+            let earlier = self.declared[at].pin.clone();
+            self.premise(path, kind, what, earlier, known).await;
+            return Ok(());
+        }
+        if !target && kind == PremiseKind::Code {
+            // A script the project holds needs no declaration.
+            let earlier = self
+                .earlier
+                .iter()
+                .find(|premise| {
+                    premise.kind == PremiseKind::Code && same_workspace_path(&premise.path, path)
+                })
+                .map(|premise| {
+                    (
+                        premise.what.clone(),
+                        premise.sha256.clone(),
+                        premise.declared_at,
+                    )
+                });
+            let (what, earlier) = match earlier {
+                Some((what, sha256, at)) => (what, Some((sha256, at))),
+                None => (String::new(), None),
+            };
+            self.premise(path, kind, what, earlier, known).await;
+            return Ok(());
+        }
+        self.gap(
+            if target {
+                GapCode::StepMissing
+            } else {
+                GapCode::InputUnexplained
+            },
+            path,
+        );
+        Ok(())
+    }
+
+    async fn premise(
+        &mut self,
+        path: &str,
+        kind: PremiseKind,
+        what: String,
+        earlier: Option<(Option<String>, i64)>,
+        known: Option<String>,
+    ) {
+        // The record already holds the exact content that was read.
+        let recorded = known.is_some();
+        let current = match known {
+            Some(sha256) => Some(sha256),
+            None => pin(self.root, path).await,
+        };
+        let (sha256, declared_at) = match earlier {
+            Some((Some(kept), at)) if !recorded => {
+                match &current {
+                    Some(current) if *current != kept => self.gap(GapCode::PremiseChanged, path),
+                    None => self.gap(GapCode::PremiseMissing, path),
+                    _ => {}
+                }
+                (Some(kept), at)
+            }
+            Some((_, at)) => (current, at),
+            None => (current, self.now),
+        };
+        self.premises.push(Premise {
+            path: path.to_owned(),
+            kind,
+            what,
+            sha256,
+            declared_at,
+        });
+    }
+}
+
+fn grade(targets: &[Target], steps: &[Step], premises: &[Premise], gaps: &[Gap]) -> Level {
+    if targets.is_empty() {
+        return Level::None;
+    }
+    let verified = targets.iter().all(|target| {
+        steps.iter().any(|step| {
+            step.proof == Proof::Verified && same_workspace_path(&step.produces, &target.path)
+        })
+    });
+    if verified {
+        return if gaps.iter().all(|gap| gap.by != GapBy::Checker) {
+            Level::Closed
+        } else {
+            Level::LastStep
+        };
+    }
+    let declared = targets.iter().any(|target| {
+        premises
+            .iter()
+            .any(|premise| same_workspace_path(&premise.path, &target.path))
+    });
+    if steps.is_empty() && !declared {
+        Level::None
+    } else {
+        Level::Stated
+    }
+}
+
+fn is_target(binding: &EvidenceBinding, item_id: &str) -> bool {
+    binding.item_id.as_deref() == Some(item_id)
+        && binding.source_kind == EvidenceSourceKind::ArtifactVersion
+        && binding.selection_state == EvidenceSelectionState::Selected
+}
+
+/// The derivation kept with a figure or table, if it has one.
+pub fn read(item: &PublicationItem) -> Option<Derivation> {
+    let metadata: Value = serde_json::from_str(&item.metadata_json).ok()?;
+    serde_json::from_value(metadata.get(METADATA_KEY)?.clone()).ok()
+}
+
+/// Whether the item's files are no longer the ones `derivation` was checked
+/// for, so that it has to be checked again.
+pub fn is_stale(derivation: &Derivation, item_id: &str, bindings: &[EvidenceBinding]) -> bool {
+    let mut now: Vec<&str> = bindings
+        .iter()
+        .filter(|binding| is_target(binding, item_id))
+        .filter_map(|binding| binding.artifact_version_id.as_deref())
+        .collect();
+    let mut then: Vec<&str> = derivation
+        .targets
+        .iter()
+        .map(|target| target.version_id.as_str())
+        .collect();
+    now.sort_unstable();
+    then.sort_unstable();
+    now != then
+}
+
+/// The derivations of a version's figures and tables.
+pub fn of_items(items: &[PublicationItem], bindings: &[EvidenceBinding]) -> Vec<ItemDerivation> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let derivation = read(item)?;
+            Some(ItemDerivation {
+                stale: is_stale(&derivation, &item.id, bindings),
+                item_id: item.id.clone(),
+                derivation,
+            })
+        })
+        .collect()
+}
+
+/// A derivation in a few words, for a list of the paper's items.
+pub fn summary(item: &PublicationItem, bindings: &[EvidenceBinding]) -> Option<String> {
+    let derivation = read(item)?;
+    let gaps = derivation
+        .gaps
+        .iter()
+        .filter(|gap| gap.by == GapBy::Checker)
+        .count();
+    let mut text = format!("{}, {gaps} gaps", derivation.level.as_str());
+    if is_stale(&derivation, &item.id, bindings) {
+        text.push_str(", checked for other files than it has now");
+    }
+    Some(text)
+}
+
+/// A checked derivation, with what the check has to tell beyond it.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub derivation: Derivation,
+    /// Declared starting data that no step reads.
+    pub unused_origins: Vec<String>,
+}
+
+impl Outcome {
+    /// What the assistant is told.
+    pub fn report(&self) -> Value {
+        let derivation = &self.derivation;
+        let found: Vec<&Gap> = derivation
+            .gaps
+            .iter()
+            .filter(|gap| gap.by == GapBy::Checker)
+            .collect();
+        let next = if found.is_empty() {
+            "Nothing is missing on record. Tell the user the level and the starting points it \
+             rests on."
+        } else {
+            "Tell the user the level and each gap in plain words. Close a gap only by what is \
+             true: read the scripts and state `reads`, declare data that entered the project \
+             from outside in `origins` saying from where, or make the file again in a \
+             conversation so its code is recorded. Never declare a file the project's own code \
+             made as starting data, and never state a step you did not find in the code."
+        };
+        json!({
+            "level": derivation.level.as_str(),
+            "level_means": derivation.level.meaning(),
+            "steps": derivation.steps.iter().map(|step| json!({
+                "file": step.produces,
+                "backed": step.proof.as_str(),
+                "made_by": step.made_by,
+                "does": step.does,
+                "reads": step.reads,
+            })).collect::<Vec<_>>(),
+            "starting_points": derivation.premises.iter().map(|premise| json!({
+                "path": premise.path,
+                "kind": premise.kind.as_str(),
+                "what": premise.what,
+                "content_kept": premise.sha256.is_some(),
+            })).collect::<Vec<_>>(),
+            "gaps": found.iter().map(|gap| json!({
+                "code": gap.code.as_str(),
+                "about": gap.subject,
+                "means": gap.code.meaning(),
+            })).collect::<Vec<_>>(),
+            "open_points": derivation.gaps.iter()
+                .filter(|gap| gap.by == GapBy::Assistant)
+                .map(|gap| gap.subject.clone())
+                .collect::<Vec<_>>(),
+            "origins_no_step_reads": self.unused_origins,
+            "next": next,
+        })
+    }
+}
+
+/// Checks how `item` was derived against the project's records. Nothing is
+/// written.
+pub async fn check(
+    store: &Store,
+    project: &str,
+    root: &Path,
+    item: &PublicationItem,
+    bindings: &[EvidenceBinding],
+    notes: Notes,
+    now: i64,
+) -> Result<Outcome> {
+    let earlier = read(item);
+    let (said, premises, open) = match earlier {
+        Some(earlier) => (
+            earlier.said,
+            earlier.premises,
+            earlier
+                .gaps
+                .into_iter()
+                .filter(|gap| gap.by == GapBy::Assistant)
+                .map(|gap| gap.subject)
+                .collect(),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let said = notes.steps.unwrap_or(said);
+    let open: Vec<String> = notes.open.unwrap_or(open);
+    let kept = |path: &str| {
+        premises
+            .iter()
+            .find(|premise| {
+                premise.kind != PremiseKind::External && same_workspace_path(&premise.path, path)
+            })
+            .map(|premise| (premise.sha256.clone(), premise.declared_at))
+    };
+    let declared: Vec<Declared> = match notes.origins {
+        Some(origins) => origins
+            .into_iter()
+            .map(|origin| Declared {
+                pin: if origin.repin {
+                    None
+                } else {
+                    kept(&origin.path)
+                },
+                path: origin.path,
+                what: origin.what,
+                used: false,
+            })
+            .collect(),
+        None => premises
+            .iter()
+            .filter(|premise| premise.kind == PremiseKind::Data)
+            .map(|premise| Declared {
+                path: premise.path.clone(),
+                what: premise.what.clone(),
+                pin: Some((premise.sha256.clone(), premise.declared_at)),
+                used: false,
+            })
+            .collect(),
+    };
+
+    let mut trace = Trace {
+        store,
+        project,
+        root,
+        now,
+        said: &said,
+        earlier: &premises,
+        declared,
+        steps: Vec::new(),
+        premises: Vec::new(),
+        gaps: Vec::new(),
+        seen: Vec::new(),
+        executions: Vec::new(),
+        runs: Vec::new(),
+        queue: VecDeque::new(),
+    };
+    let mut targets = Vec::new();
+    for binding in bindings
+        .iter()
+        .filter(|binding| is_target(binding, &item.id))
+    {
+        let Some(version_id) = binding.artifact_version_id.as_deref() else {
+            continue;
+        };
+        let Some(found) = store.get_artifact_version_context(version_id).await? else {
+            continue;
+        };
+        targets.push(Target {
+            version_id: found.version.id.clone(),
+            path: file_path(&found),
+            sha256: found.version.checksum.clone(),
+        });
+        trace.version(&found, true).await?;
+    }
+    if targets.is_empty() {
+        trace.gap(GapCode::NoFile, &item.title);
+    }
+    trace.follow().await?;
+
+    let Trace {
+        declared,
+        steps,
+        premises: found,
+        mut gaps,
+        ..
+    } = trace;
+    let level = grade(&targets, &steps, &found, &gaps);
+    gaps.extend(open.into_iter().map(|subject| Gap {
+        code: GapCode::OpenPoint,
+        subject,
+        by: GapBy::Assistant,
+    }));
+    Ok(Outcome {
+        unused_origins: declared
+            .into_iter()
+            .filter(|declared| !declared.used)
+            .map(|declared| declared.path)
+            .collect(),
+        derivation: Derivation {
+            schema: SCHEMA,
+            level,
+            checked_at: now,
+            targets,
+            steps,
+            premises: found,
+            gaps,
+            said,
+        },
+    })
+}
+
+/// Checks how a figure or table of a draft was derived and keeps the result
+/// with it.
+pub async fn derive(
+    store: &Store,
+    project: &str,
+    root: &Path,
+    item: &PublicationItem,
+    notes: Notes,
+) -> Result<Outcome> {
+    let bindings = store.list_evidence_bindings(&item.revision_id).await?;
+    let now = chrono::Utc::now().timestamp();
+    let outcome = check(store, project, root, item, &bindings, notes, now).await?;
+    let mut metadata = serde_json::from_str::<Value>(&item.metadata_json)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    metadata[METADATA_KEY] = serde_json::to_value(&outcome.derivation)?;
+    store
+        .save_publication_item(&PublicationItem {
+            metadata_json: metadata.to_string(),
+            ..item.clone()
+        })
+        .await?;
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution_outputs;
+    use crate::paper_results::tests::Project;
+    use crate::paper_results::Place;
+
+    /// What a conversation does when its code writes files, with its
+    /// environment recorded.
+    async fn execute(
+        project: &Project,
+        id: &str,
+        source: &str,
+        read: &[&str],
+        files: &[(&str, &[u8])],
+    ) {
+        for (path, content) in files {
+            project.write(path, content);
+        }
+        let written: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+        project
+            .store
+            .insert_execution_log(&ExecLog {
+                id: id.into(),
+                frame_id: "f".into(),
+                cell_index: project.store.next_cell_index("f").await.unwrap(),
+                tool: "python".into(),
+                language: "python".into(),
+                source: source.into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: written.clone(),
+                files_read: read.iter().map(|path| (*path).to_owned()).collect(),
+                env_hash: Some("environment".into()),
+            })
+            .await
+            .unwrap();
+        let read: Vec<String> = read.iter().map(|path| (*path).to_owned()).collect();
+        let kept = execution_outputs::measure(&project.root, &written, &read);
+        execution_outputs::keep(&project.store, id, &kept).await;
+    }
+
+    async fn item(project: &Project, id: &str) -> PublicationItem {
+        project
+            .store
+            .list_publication_items("draft")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == id)
+            .unwrap()
+    }
+
+    async fn derived(project: &Project, id: &str, args: Value) -> Outcome {
+        let item = item(project, id).await;
+        derive(
+            &project.store,
+            "p",
+            &project.root,
+            &item,
+            Notes::from_args(&args).unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn found(outcome: &Outcome) -> Vec<(GapCode, &str)> {
+        outcome
+            .derivation
+            .gaps
+            .iter()
+            .map(|gap| (gap.code, gap.subject.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_file_is_named_by_its_path_or_its_name_and_by_nothing_longer() {
+        assert!(mentions(
+            "pd.read_csv('data/counts.csv')",
+            "data/counts.csv"
+        ));
+        assert!(mentions("open(r'data\\counts.csv')", "data/counts.csv"));
+        assert!(mentions("join(folder, \"counts.csv\")", "data/counts.csv"));
+        assert!(!mentions("read('data/counts.csv.gz')", "data/counts.csv"));
+        assert!(!mentions("read('mydata/allcounts.csv')", "data/counts.csv"));
+        assert!(!mentions("counts = 3", "data/counts"));
+        assert!(!mentions("anything", ""));
+    }
+
+    #[test]
+    fn the_level_follows_from_the_steps_and_gaps_alone() {
+        let target = vec![Target {
+            version_id: "v".into(),
+            path: "figures/a.png".into(),
+            sha256: None,
+        }];
+        let step = |proof| Step {
+            produces: "figures/a.png".into(),
+            proof,
+            execution_id: None,
+            run_id: None,
+            made_by: None,
+            does: String::new(),
+            reads: Vec::new(),
+        };
+        let gap = |by| Gap {
+            code: GapCode::OpenPoint,
+            subject: "x".into(),
+            by,
+        };
+        assert_eq!(grade(&[], &[step(Proof::Verified)], &[], &[]), Level::None);
+        assert_eq!(grade(&target, &[], &[], &[]), Level::None);
+        assert_eq!(
+            grade(&target, &[step(Proof::Asserted)], &[], &[]),
+            Level::Stated
+        );
+        assert_eq!(
+            grade(&target, &[step(Proof::Recorded)], &[], &[]),
+            Level::Stated
+        );
+        assert_eq!(
+            grade(
+                &target,
+                &[step(Proof::Verified)],
+                &[],
+                &[gap(GapBy::Checker)]
+            ),
+            Level::LastStep
+        );
+        // What the assistant is unsure of does not lower what is on record.
+        assert_eq!(
+            grade(
+                &target,
+                &[step(Proof::Verified)],
+                &[],
+                &[gap(GapBy::Assistant)]
+            ),
+            Level::Closed
+        );
+    }
+
+    #[test]
+    fn notes_are_read_from_a_call_and_refused_when_malformed() {
+        let notes = Notes::from_args(&json!({
+            "steps": [{ "file": "./results\\de.csv", "does": " DESeq2 ", "reads": ["data/counts.csv", "data/counts.csv", "results/de.csv"] }],
+            "origins": [{ "path": "data/counts.csv", "what": "GEO GSE1", "repin": true }],
+            "open": ["Threshold is not in the code", " "],
+        }))
+        .unwrap();
+        assert_eq!(
+            notes.steps.unwrap(),
+            [StepNote {
+                file: "results/de.csv".into(),
+                does: "DESeq2".into(),
+                reads: vec!["data/counts.csv".into()],
+            }]
+        );
+        let origins = notes.origins.unwrap();
+        assert!(origins[0].repin && origins[0].what == "GEO GSE1");
+        assert_eq!(notes.open.unwrap(), ["Threshold is not in the code"]);
+        // A part left out stays as it was stated before.
+        assert_eq!(Notes::from_args(&json!({})).unwrap(), Notes::default());
+        for refused in [
+            json!({ "steps": "plot" }),
+            json!({ "steps": [{ "does": "plot" }] }),
+            json!({ "steps": [{ "file": "a.png" }, { "file": "a.png" }] }),
+            json!({ "origins": [{ "path": "data/counts.csv" }] }),
+            json!({ "open": [3] }),
+        ] {
+            assert!(Notes::from_args(&refused).is_err(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chain_closes_once_its_starting_data_is_declared() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        execute(
+            &project,
+            "fit",
+            "fit('data/counts.csv')",
+            &["data/counts.csv"],
+            &[("results/de.csv", b"gene,lfc\nA,2\n")],
+        )
+        .await;
+        execute(
+            &project,
+            "plot",
+            "plot('results/de.csv')",
+            &["results/de.csv"],
+            &[("figures/volcano.png", b"png")],
+        )
+        .await;
+        let figure = project
+            .place(&["figures/volcano.png"], Place::default())
+            .await;
+
+        let first = derived(&project, &figure, json!({})).await;
+        assert_eq!(first.derivation.level, Level::LastStep);
+        assert_eq!(
+            found(&first),
+            [(GapCode::InputUnexplained, "data/counts.csv")]
+        );
+        let steps: Vec<(&str, Proof)> = first
+            .derivation
+            .steps
+            .iter()
+            .map(|step| (step.produces.as_str(), step.proof))
+            .collect();
+        // From the paper's file backwards.
+        assert_eq!(
+            steps,
+            [
+                ("figures/volcano.png", Proof::Verified),
+                ("results/de.csv", Proof::Verified),
+            ]
+        );
+        assert_eq!(first.derivation.steps[1].reads, ["data/counts.csv"]);
+
+        let closed = derived(
+            &project,
+            &figure,
+            json!({
+                "steps": [{ "file": "results/de.csv", "does": "Differential expression" }],
+                "origins": [
+                    { "path": "data/counts.csv", "what": "Counts from the sequencing core" },
+                    { "path": "data/unused.csv", "what": "Not read by anything" },
+                ],
+                "open": ["The 0.05 threshold is only in the figure title"],
+            }),
+        )
+        .await;
+        assert_eq!(closed.derivation.level, Level::Closed);
+        assert_eq!(closed.unused_origins, ["data/unused.csv"]);
+        assert_eq!(
+            found(&closed),
+            [(
+                GapCode::OpenPoint,
+                "The 0.05 threshold is only in the figure title"
+            )]
+        );
+        assert_eq!(closed.derivation.steps[1].does, "Differential expression");
+        let premise = &closed.derivation.premises[0];
+        assert_eq!(
+            (premise.path.as_str(), premise.kind),
+            ("data/counts.csv", PremiseKind::Data)
+        );
+        assert!(premise.sha256.is_some());
+
+        // It is kept with the figure, and what was said stays for the next check.
+        let kept = read(&item(&project, &figure).await).unwrap();
+        assert_eq!(kept, closed.derivation);
+        let bindings = project.store.list_evidence_bindings("draft").await.unwrap();
+        assert!(!is_stale(&kept, &figure, &bindings));
+        assert_eq!(
+            summary(&item(&project, &figure).await, &bindings).as_deref(),
+            Some("closed, 0 gaps")
+        );
+
+        // The starting data changed under the derivation.
+        project.write("data/counts.csv", b"gene,n\nA,9\n");
+        let drifted = derived(&project, &figure, json!({})).await;
+        assert_eq!(drifted.derivation.level, Level::LastStep);
+        assert!(found(&drifted).contains(&(GapCode::PremiseChanged, "data/counts.csv")));
+        assert_eq!(drifted.derivation.steps[1].does, "Differential expression");
+        assert_eq!(drifted.derivation.premises[0].sha256, premise.sha256);
+
+        let accepted = derived(
+            &project,
+            &figure,
+            json!({ "origins": [
+                { "path": "data/counts.csv", "what": "Counts, corrected", "repin": true },
+            ]}),
+        )
+        .await;
+        assert_eq!(accepted.derivation.level, Level::Closed);
+        assert_ne!(accepted.derivation.premises[0].sha256, premise.sha256);
+    }
+
+    #[tokio::test]
+    async fn a_file_nothing_made_is_a_gap_until_a_step_is_stated_and_then_only_stated() {
+        let project = Project::new().await;
+        project.write("figures/scheme.png", b"drawn");
+        let figure = project
+            .place(&["figures/scheme.png"], Place::default())
+            .await;
+
+        let none = derived(&project, &figure, json!({})).await;
+        assert_eq!(none.derivation.level, Level::None);
+        assert_eq!(found(&none), [(GapCode::StepMissing, "figures/scheme.png")]);
+
+        let stated = derived(
+            &project,
+            &figure,
+            json!({ "steps": [{
+                "file": "figures/scheme.png",
+                "does": "Drawn by hand from the layout",
+                "reads": ["data/layout.csv"],
+            }]}),
+        )
+        .await;
+        assert_eq!(stated.derivation.level, Level::Stated);
+        assert_eq!(
+            found(&stated),
+            [
+                (GapCode::StepAsserted, "figures/scheme.png"),
+                (GapCode::InputUnexplained, "data/layout.csv"),
+            ]
+        );
+        assert_eq!(stated.derivation.steps[0].proof, Proof::Asserted);
+        let report = stated.report();
+        assert_eq!(report["level"], "stated");
+        assert_eq!(report["gaps"][0]["code"], "step_asserted");
+        assert_eq!(report["steps"][0]["backed"], "asserted");
+    }
+
+    #[tokio::test]
+    async fn a_file_edited_after_its_code_ran_is_told_apart_from_one_never_recorded() {
+        let project = Project::new().await;
+        execute(
+            &project,
+            "plot",
+            "plot()",
+            &[],
+            &[("figures/a.png", b"as drawn")],
+        )
+        .await;
+        // Retouched by hand afterwards.
+        project.write("figures/a.png", b"retouched");
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(outcome.derivation.level, Level::None);
+        assert_eq!(
+            found(&outcome),
+            [
+                (GapCode::ChangedAfterCode, "figures/a.png"),
+                (GapCode::StepMissing, "figures/a.png"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn what_a_script_read_has_to_be_stated_and_is_checked_against_the_script() {
+        let project = Project::new().await;
+        project.write(
+            "scripts/plot.py",
+            b"df = read('data/counts.csv')\ndf.plot()\n",
+        );
+        project.write("data/counts.csv", b"gene,n\n");
+        // Its environment was not recorded either.
+        project
+            .execute(
+                "run",
+                "python scripts/plot.py",
+                &["scripts/plot.py"],
+                &[("figures/a.png", b"png")],
+            )
+            .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        let unknown = derived(&project, &figure, json!({})).await;
+        assert_eq!(unknown.derivation.level, Level::LastStep);
+        assert_eq!(
+            found(&unknown),
+            [
+                (GapCode::EnvironmentMissing, "figures/a.png"),
+                (GapCode::ScriptInputsUnknown, "scripts/plot.py"),
+            ]
+        );
+        // A script of the project is a starting point nobody has to declare.
+        assert_eq!(
+            unknown
+                .derivation
+                .premises
+                .iter()
+                .map(|premise| (premise.path.as_str(), premise.kind))
+                .collect::<Vec<_>>(),
+            [("scripts/plot.py", PremiseKind::Code)]
+        );
+
+        let stated = derived(
+            &project,
+            &figure,
+            json!({
+                "steps": [{
+                    "file": "figures/a.png",
+                    "does": "Plots the counts",
+                    "reads": ["data/counts.csv", "data/other.csv"],
+                }],
+                "origins": [{ "path": "data/counts.csv", "what": "From the core facility" }],
+            }),
+        )
+        .await;
+        // The script names one of the two files it is said to read.
+        assert_eq!(
+            found(&stated),
+            [
+                (GapCode::EnvironmentMissing, "figures/a.png"),
+                (GapCode::ReadUnconfirmed, "data/other.csv"),
+                (GapCode::InputUnexplained, "data/other.csv"),
+            ]
+        );
+        assert_eq!(
+            stated.derivation.steps[0].reads,
+            ["scripts/plot.py", "data/counts.csv", "data/other.csv"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_derivation_is_stale_once_the_figure_was_made_again() {
+        let project = Project::new().await;
+        execute(&project, "one", "plot()", &[], &[("figures/a.png", b"one")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(outcome.derivation.level, Level::Closed);
+
+        execute(&project, "two", "plot()", &[], &[("figures/a.png", b"two")]).await;
+        project
+            .place(
+                &["figures/a.png"],
+                Place {
+                    item_id: Some(figure.clone()),
+                    ..Place::default()
+                },
+            )
+            .await;
+        let bindings = project.store.list_evidence_bindings("draft").await.unwrap();
+        let listed = of_items(&[item(&project, &figure).await], &bindings);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].stale);
+        assert_eq!(listed[0].item_id, figure);
+
+        // An item nobody derived has nothing to show.
+        project.write("figures/b.png", b"b");
+        let other = project.place(&["figures/b.png"], Place::default()).await;
+        assert!(of_items(&[item(&project, &other).await], &bindings).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_item_without_a_file_has_nothing_to_derive() {
+        let project = Project::new().await;
+        let empty = crate::paper_results::add_item(&project.store, "draft", "a.png", None, None)
+            .await
+            .unwrap();
+        let outcome = derived(&project, &empty, json!({})).await;
+        assert_eq!(outcome.derivation.level, Level::None);
+        assert_eq!(found(&outcome)[0].0, GapCode::NoFile);
+    }
+}

@@ -12,6 +12,7 @@ use wisp_dto::{
     PaperExportInfo, PaperExportIssue, PaperResultInfo, PaperResultsInfo,
     PublicationEvidenceFileInfo,
 };
+use wisp_runs::paper_derivation::{self, ItemDerivation};
 use wisp_runs::paper_results;
 use wisp_store::publication_lineage::{lineage_summary, PublicationLineageSummary};
 use wisp_store::{
@@ -38,6 +39,8 @@ pub(crate) struct PublicationWorkspace {
     pub drift: Vec<PublicationEvidenceDrift>,
     pub lineage: Vec<PublicationLineageSummary>,
     pub evidence_files: Vec<PublicationEvidenceFileInfo>,
+    /// How each figure and table was derived, where that was checked.
+    pub derivations: Vec<ItemDerivation>,
     pub capsule_builds: Vec<CapsuleBuild>,
     pub effective_capability_level: Option<String>,
     pub reproduction_runs: Vec<ReproductionRun>,
@@ -212,6 +215,24 @@ async fn writable_publication_mainline_project(
     Ok((project, activity))
 }
 
+/// What an item keeps beside its title and text, such as its derivation, so
+/// that saving the outline does not drop it.
+pub(crate) async fn kept_item_metadata(
+    store: &Store,
+    revision_id: &str,
+    item_id: Option<&str>,
+) -> anyhow::Result<String> {
+    let Some(item_id) = item_id.filter(|id| !id.is_empty()) else {
+        return Ok("{}".into());
+    };
+    Ok(store
+        .list_publication_items(revision_id)
+        .await?
+        .into_iter()
+        .find(|item| item.id == item_id)
+        .map_or_else(|| "{}".into(), |item| item.metadata_json))
+}
+
 async fn project_folder(store: &Store, project_id: &str) -> anyhow::Result<PathBuf> {
     let (_, folder) = store
         .get_project(project_id)
@@ -288,6 +309,7 @@ pub(crate) async fn publication_workspace(
             drift: Vec::new(),
             lineage: Vec::new(),
             evidence_files: Vec::new(),
+            derivations: Vec::new(),
             capsule_builds: Vec::new(),
             effective_capability_level: None,
             reproduction_runs: Vec::new(),
@@ -326,6 +348,7 @@ pub(crate) async fn publication_workspace(
     } else {
         Vec::new()
     };
+    let derivations = paper_derivation::of_items(&items, &bindings);
     let capsule_builds = store.list_capsule_builds(&revision.id).await?;
     let reproduction_runs = store.list_reproduction_runs(&revision.id).await?;
     let mut reproduction_results = Vec::new();
@@ -357,6 +380,7 @@ pub(crate) async fn publication_workspace(
         drift,
         lineage,
         evidence_files,
+        derivations,
         capsule_builds,
         effective_capability_level,
         reproduction_runs,
@@ -535,6 +559,9 @@ pub(super) async fn save_publication_item(
     {
         return Err("Publication revision does not belong to the active project".into());
     }
+    let metadata_json = kept_item_metadata(&state.store, &input.revision_id, input.id.as_deref())
+        .await
+        .map_err(|error| error.to_string())?;
     state
         .store
         .save_publication_item(&PublicationItem {
@@ -548,7 +575,7 @@ pub(super) async fn save_publication_item(
             title: input.title,
             content: input.content,
             ordinal: input.ordinal,
-            metadata_json: "{}".into(),
+            metadata_json,
             created_at: 0,
             updated_at: 0,
         })

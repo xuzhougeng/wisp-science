@@ -73,6 +73,25 @@ pub struct ProducingExecution {
     pub content_matched: bool,
 }
 
+/// An execution that wrote a path.
+struct Writer {
+    id: String,
+    created_at: i64,
+    /// The content it left there, when that was kept.
+    left: Option<String>,
+}
+
+/// The last execution that wrote a file before some moment.
+#[derive(Debug, Clone)]
+pub struct LastWriter {
+    pub log: ExecLog,
+    /// The conversation it ran in, as it is titled now.
+    pub conversation: Option<String>,
+    pub created_at: i64,
+    /// The SHA-256 of what it left in the file, when that was kept.
+    pub left: Option<String>,
+}
+
 /// One file the project's conversations wrote, at the last execution that
 /// wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,54 +243,7 @@ impl Store {
             return Box::pin(store.producing_execution(project_id, path, checksum, registered_at))
                 .await;
         }
-        // See `find_provenance_by_path` for the substring prefilter.
-        let needle = serde_json::to_string(path).unwrap_or_default();
-        let escaped = needle
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let rows = sqlx::query(
-            "SELECT e.id,e.files_written,e.created_at,o.path AS output_path,o.sha256 \
-             FROM execution_log e JOIN frames f ON f.id=e.frame_id \
-             LEFT JOIN execution_outputs o ON o.execution_id=e.id \
-             WHERE f.project_id=? AND f.exploration_id IS NULL \
-               AND e.files_written LIKE '%' || ? || '%' ESCAPE '\\' \
-             ORDER BY e.created_at DESC,e.cell_index DESC,e.id",
-        )
-        .bind(project_id)
-        .bind(&escaped)
-        .fetch_all(&self.pool)
-        .await?;
-        struct Candidate {
-            id: String,
-            created_at: i64,
-            /// The content it left at `path`, when that was kept.
-            left: Option<String>,
-        }
-        let mut candidates: Vec<Candidate> = Vec::new();
-        for row in &rows {
-            let id: String = row.try_get("id")?;
-            let left = match row.try_get::<Option<String>, _>("output_path")? {
-                Some(output) if same_workspace_path(&output, path) => {
-                    row.try_get::<Option<String>, _>("sha256")?
-                }
-                _ => None,
-            };
-            // One row per kept output of an execution, together.
-            if let Some(known) = candidates.last_mut().filter(|known| known.id == id) {
-                known.left = known.left.take().or(left);
-                continue;
-            }
-            let written: String = row.try_get("files_written")?;
-            let written: Vec<String> = serde_json::from_str(&written).unwrap_or_default();
-            if written.iter().any(|file| same_workspace_path(file, path)) {
-                candidates.push(Candidate {
-                    id,
-                    created_at: row.try_get("created_at")?,
-                    left,
-                });
-            }
-        }
+        let candidates = self.writers_of(project_id, path).await?;
         let exact = checksum.and_then(|checksum| {
             candidates
                 .iter()
@@ -298,6 +270,87 @@ impl Store {
             conversation: self.session_title(&log.frame_id).await?,
             created_at: found.created_at,
             content_matched,
+            log,
+        }))
+    }
+
+    /// Every execution in the project's own conversations that wrote `path`,
+    /// newest first.
+    async fn writers_of(&self, project_id: &str, path: &str) -> Result<Vec<Writer>> {
+        // See `find_provenance_by_path` for the substring prefilter.
+        let needle = serde_json::to_string(path).unwrap_or_default();
+        let escaped = needle
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let rows = sqlx::query(
+            "SELECT e.id,e.files_written,e.created_at,o.path AS output_path,o.sha256 \
+             FROM execution_log e JOIN frames f ON f.id=e.frame_id \
+             LEFT JOIN execution_outputs o ON o.execution_id=e.id \
+             WHERE f.project_id=? AND f.exploration_id IS NULL \
+               AND e.files_written LIKE '%' || ? || '%' ESCAPE '\\' \
+             ORDER BY e.created_at DESC,e.cell_index DESC,e.id",
+        )
+        .bind(project_id)
+        .bind(&escaped)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut writers: Vec<Writer> = Vec::new();
+        for row in &rows {
+            let id: String = row.try_get("id")?;
+            let left = match row.try_get::<Option<String>, _>("output_path")? {
+                Some(output) if same_workspace_path(&output, path) => {
+                    row.try_get::<Option<String>, _>("sha256")?
+                }
+                _ => None,
+            };
+            // One row per kept output of an execution, together.
+            if let Some(known) = writers.last_mut().filter(|known| known.id == id) {
+                known.left = known.left.take().or(left);
+                continue;
+            }
+            let written: String = row.try_get("files_written")?;
+            let written: Vec<String> = serde_json::from_str(&written).unwrap_or_default();
+            if written.iter().any(|file| same_workspace_path(file, path)) {
+                writers.push(Writer {
+                    id,
+                    created_at: row.try_get("created_at")?,
+                    left,
+                });
+            }
+        }
+        Ok(writers)
+    }
+
+    /// The last execution in one of the project's own conversations that
+    /// wrote `path` no later than `before`, whatever it left there. `skip`
+    /// names executions that are not meant, such as the one asking.
+    pub async fn last_writer(
+        &self,
+        project_id: &str,
+        path: &str,
+        before: i64,
+        skip: &[String],
+    ) -> Result<Option<LastWriter>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.last_writer(project_id, path, before, skip)).await;
+        }
+        let writers = self.writers_of(project_id, path).await?;
+        let Some(found) = writers
+            .into_iter()
+            .find(|writer| writer.created_at <= before && !skip.contains(&writer.id))
+        else {
+            return Ok(None);
+        };
+        let row = sqlx::query("SELECT * FROM execution_log WHERE id=?")
+            .bind(&found.id)
+            .fetch_one(&self.pool)
+            .await?;
+        let log = exec_log_from_row(&row)?;
+        Ok(Some(LastWriter {
+            conversation: self.session_title(&log.frame_id).await?,
+            created_at: found.created_at,
+            left: found.left,
             log,
         }))
     }
@@ -736,6 +789,49 @@ mod output_tests {
         assert!(!found.content_matched);
         assert!(store
             .producing_execution("p", path, Some("one"), 500)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn the_last_writer_before_a_moment_is_named_with_what_it_left() {
+        let store = store().await;
+        let path = "results/de.csv";
+        let kept = "1".repeat(64);
+        record(
+            &store,
+            cell("first", "f", 1, &[path]),
+            100,
+            &[(path, &kept)],
+        )
+        .await;
+        record(&store, cell("second", "f", 2, &[path]), 200, &[]).await;
+
+        let writer = |before, skip: &[&str]| {
+            let store = store.clone();
+            let skip: Vec<String> = skip.iter().map(|id| (*id).to_owned()).collect();
+            async move {
+                store
+                    .last_writer("p", path, before, &skip)
+                    .await
+                    .unwrap()
+                    .map(|found| (found.log.id, found.left))
+            }
+        };
+        assert_eq!(
+            writer(150, &[]).await,
+            Some(("first".into(), Some(kept.clone())))
+        );
+        // The later one kept nothing of what it left.
+        assert_eq!(writer(300, &[]).await, Some(("second".into(), None)));
+        assert_eq!(
+            writer(300, &["second"]).await,
+            Some(("first".into(), Some(kept)))
+        );
+        assert_eq!(writer(50, &[]).await, None);
+        assert!(store
+            .last_writer("p", "results/other.csv", 300, &[])
             .await
             .unwrap()
             .is_none());

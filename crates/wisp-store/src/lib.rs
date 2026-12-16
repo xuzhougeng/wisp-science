@@ -107,7 +107,7 @@ pub use project_transfer::{
 pub use projects::{is_assistant_project_id, ASSISTANT_PROJECT_ID};
 pub use provenance::{
     canonical_json, canonical_json_sha256, same_workspace_path, workspace_path_of, ExecutionFile,
-    ProducingExecution, WrittenFile,
+    LastWriter, ProducingExecution, WrittenFile,
 };
 pub use remote_staging::RemoteStagingEntry;
 pub use run_code_retention::RUN_CODE_SNAPSHOT_RUNS_KEPT;

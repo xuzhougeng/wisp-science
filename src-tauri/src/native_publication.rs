@@ -121,6 +121,10 @@ async fn mutate(
             content,
             ordinal,
         } => {
+            let metadata_json =
+                crate::publication_commands::kept_item_metadata(store, &revision_id, id.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())?;
             store
                 .save_publication_item(&wisp_store::PublicationItem {
                     id: id
@@ -132,7 +136,7 @@ async fn mutate(
                     title,
                     content,
                     ordinal,
-                    metadata_json: "{}".into(),
+                    metadata_json,
                     created_at: 0,
                     updated_at: 0,
                 })

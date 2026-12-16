@@ -1779,3 +1779,105 @@ fn skill_rows_carry_scope_copies_and_install_receipts() {
     let decoded: wisp_dto::SkillInstallReceipt = roundtrip(&receipt);
     assert_eq!(decoded, receipt);
 }
+
+#[tokio::test]
+async fn publication_workspace_carries_checked_derivations_to_the_ui() {
+    let root =
+        std::env::temp_dir().join(format!("wisp_derivation_contract_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(root.join("figures")).unwrap();
+    std::fs::write(root.join("figures/a.png"), b"png").unwrap();
+    let store = wisp_store::Store::open(std::path::Path::new(":memory:"))
+        .await
+        .unwrap();
+    store
+        .create_project("project", "Project", &root.to_string_lossy())
+        .await
+        .unwrap();
+    store
+        .create_frame("frame", "project", "OPERON", "model")
+        .await
+        .unwrap();
+    store
+        .create_publication("paper", "project", "Paper", "")
+        .await
+        .unwrap();
+    store
+        .create_publication_revision("draft", "paper", None, "v1")
+        .await
+        .unwrap();
+    let item_id = wisp_runs::paper_results::place_result(
+        &store,
+        &root,
+        "draft",
+        &["figures/a.png".to_owned()],
+        None,
+        &wisp_runs::paper_results::Place::default(),
+    )
+    .await
+    .unwrap();
+    let item = store
+        .list_publication_items("draft")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == item_id)
+        .unwrap();
+    wisp_runs::paper_derivation::derive(
+        &store,
+        "project",
+        &root,
+        &item,
+        wisp_runs::paper_derivation::Notes::from_args(&json!({
+            "steps": [{ "file": "figures/a.png", "does": "Drawn by hand" }],
+            "open": ["The colours were adjusted afterwards"],
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let workspace =
+        crate::publication_commands::publication_workspace(&store, "project", None, Some("draft"))
+            .await
+            .unwrap();
+    let ui: wisp_dto::PublicationWorkspaceInfo =
+        serde_json::from_value(serde_json::to_value(&workspace).unwrap()).unwrap();
+    assert_eq!(ui.derivations.len(), 1);
+    let derivation = &ui.derivations[0];
+    assert_eq!(derivation.item_id, item_id);
+    assert_eq!(derivation.level, "stated");
+    assert!(!derivation.stale);
+    assert!(derivation.checked_at > 0);
+    assert_eq!(derivation.steps[0].produces, "figures/a.png");
+    assert_eq!(derivation.steps[0].proof, "asserted");
+    assert_eq!(derivation.steps[0].does, "Drawn by hand");
+    let gaps: Vec<(&str, &str, &str)> = derivation
+        .gaps
+        .iter()
+        .map(|gap| (gap.code.as_str(), gap.subject.as_str(), gap.by.as_str()))
+        .collect();
+    assert_eq!(
+        gaps,
+        [
+            ("step_asserted", "figures/a.png", "checker"),
+            (
+                "open_point",
+                "The colours were adjusted afterwards",
+                "assistant"
+            ),
+        ]
+    );
+
+    // Saving the outline again keeps what is known about the figure.
+    let kept = crate::publication_commands::kept_item_metadata(&store, "draft", Some(&item_id))
+        .await
+        .unwrap();
+    assert!(kept.contains("\"derivation\""), "{kept}");
+    assert_eq!(
+        crate::publication_commands::kept_item_metadata(&store, "draft", None)
+            .await
+            .unwrap(),
+        "{}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

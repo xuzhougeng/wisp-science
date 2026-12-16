@@ -15,6 +15,7 @@ use wisp_store::{
 };
 use wisp_tools::{Tool, ToolEnv, ToolResult};
 
+use crate::paper_derivation::{self, Notes};
 use crate::paper_results::{
     bound_path, evidence_files, move_item, offered_results, register_file, remove_item,
     rename_item, same_result, EvidenceFile, FileState,
@@ -79,6 +80,7 @@ impl PaperEvidenceTool {
                         "id": item.id,
                         "kind": item.kind.as_str(),
                         "title": item.title,
+                        "derivation": paper_derivation::summary(item, &bindings),
                         "evidence": bindings
                             .iter()
                             .filter(|binding| binding.item_id.as_deref() == Some(&item.id))
@@ -450,6 +452,31 @@ impl PaperEvidenceTool {
         Ok((revision.id, found))
     }
 
+    /// Checks how a figure or table was derived against the project's
+    /// records and keeps the result with it.
+    async fn derive(&self, args: &Value, root: &Path) -> Result<Value> {
+        let notes = Notes::from_args(args)?;
+        let (_, item) = self.existing_item(args).await?;
+        ensure!(
+            matches!(
+                item.kind,
+                PublicationItemKind::Figure
+                    | PublicationItemKind::Table
+                    | PublicationItemKind::Supplement
+            ),
+            "Only a figure, a table or a supplementary item has a derivation"
+        );
+        let outcome =
+            paper_derivation::derive(&self.store, self.project(), root, &item, notes).await?;
+        let mut report = outcome.report();
+        report["item"] = json!({
+            "id": item.id,
+            "kind": item.kind.as_str(),
+            "title": item.title,
+        });
+        Ok(report)
+    }
+
     async fn rename(&self, args: &Value) -> Result<Value> {
         let wanted = title(text_arg(args, "title").context("Pass `title`: the new title")?)?;
         let (revision, item) = self.existing_item(args).await?;
@@ -602,13 +629,18 @@ pub async fn page_context(
                 })
                 .collect();
             lines.push(format!(
-                "- {} [{}]: {}",
+                "- {} [{}]: {}{}",
                 item.title,
                 item.kind.as_str(),
                 if sources.is_empty() {
                     "no file yet".to_owned()
                 } else {
                     sources.join(", ")
+                },
+                match paper_derivation::summary(item, &bindings) {
+                    Some(derivation) => format!("; derivation {derivation}"),
+                    None if sources.is_empty() => String::new(),
+                    None => "; derivation not checked".to_owned(),
                 }
             ));
         }
@@ -630,6 +662,13 @@ pub async fn page_context(
          such as `.cache/` before you can see it. Never judge a picture by its file name, and \
          say which ones you could not see. Base what you say on what is visible: what it shows, \
          whether labels, units, legends and sizes can be read, and what repeats another figure."
+            .into(),
+    );
+    lines.push(
+        "When asked how a figure or table came about, what it rests on or what is missing, call \
+         `paper_evidence` with action `derive` for it. The level and the gaps it returns are \
+         computed from the project's records; report them as they are and never state a level \
+         of your own."
             .into(),
     );
     lines.push(if editable {
@@ -774,11 +813,22 @@ impl Tool for PaperEvidenceTool {
              never ask the user to look a file up on the paper's page. `rename` gives the figure \
              or table `item` a new `title`; `move` takes it one place `up` or `down` among its \
              kind and renumbers; `remove` with `item` instead of `binding_id` takes the whole \
-             figure or table out of the paper, which never deletes a project file.",
+             figure or table out of the paper, which never deletes a project file. `derive` \
+             checks how the figure or table `item` came about: it follows the project's records \
+             back from the paper's file (the code that wrote it, the files that code read, the \
+             code that wrote those) and returns the steps, a level and every gap. The level is \
+             computed from the records, never by you. Call it first with `item` alone, then \
+             read the code and scripts involved and call it again with what you found: `steps` \
+             says what each step does and, for a step that ran a script, which files the \
+             script reads; `origins` declares the data that entered the project from outside \
+             and where it came from; `open` lists what you could not confirm, such as a \
+             threshold, a sample size or a test named in the figure but absent from the code. \
+             A part you leave out stays as you stated it before. Tell the user the level and \
+             the gaps as returned.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "candidates", "set", "rename", "move", "remove"] },
+                    "action": { "type": "string", "enum": ["list", "candidates", "set", "rename", "move", "remove", "derive"] },
                     "path": {
                         "type": "string",
                         "description": "A file in the project folder, relative to it or absolute."
@@ -820,6 +870,41 @@ impl Tool for PaperEvidenceTool {
                         "type": "string",
                         "enum": ["up", "down"],
                         "description": "For `move`."
+                    },
+                    "steps": {
+                        "type": "array",
+                        "description": "For `derive`: what you found each step to do, one entry per file a step made.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": { "type": "string", "description": "The project file the step made." },
+                                "does": { "type": "string", "description": "What the step does, in one or two sentences: method, filters, parameters." },
+                                "reads": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "Project files the step reads that its record does not list, e.g. the inputs of a script it ran. Each is checked against the code."
+                                }
+                            },
+                            "required": ["file"]
+                        }
+                    },
+                    "origins": {
+                        "type": "array",
+                        "description": "For `derive`: the starting data, replacing what was declared before. Only files that entered the project from outside (measured, downloaded, given by the user), never a file the project's code made.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "what": { "type": "string", "description": "Where it came from: instrument, accession, URL, who provided it." },
+                                "repin": { "type": "boolean", "description": "Take the content the file has now, after the user confirmed a changed file is the one meant." }
+                            },
+                            "required": ["path", "what"]
+                        }
+                    },
+                    "open": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For `derive`: what you could not confirm from the code, one sentence each. Shown to the user as yours, apart from the gaps found on record."
                     }
                 },
                 "required": ["action"]
@@ -851,8 +936,10 @@ impl Tool for PaperEvidenceTool {
             Some("rename") => self.rename(args).await,
             Some("move") => self.reorder(args).await,
             Some("remove") => self.remove(args).await,
+            Some("derive") => self.derive(args, env.project_root()).await,
             _ => Err(anyhow!(
-                "paper_evidence requires action: list, candidates, set, rename, move or remove"
+                "paper_evidence requires action: list, candidates, set, rename, move, remove or \
+                 derive"
             )),
         };
         match result {
@@ -1341,6 +1428,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_derivation_is_graded_from_the_records_and_kept_with_its_figure() {
+        let fixture = fixture().await;
+        std::fs::write(fixture.root.join("figures/fig1.png"), b"png-bytes").unwrap();
+        for (path, item, kind) in [
+            ("figures/fig1.png", "Figure 1", "figure"),
+            ("figures/fig1.png", "Methods", "methods"),
+        ] {
+            let (ok, set) = call(
+                &fixture,
+                json!({ "action": "set", "path": path, "paper": "Paper", "item": item, "item_kind": kind }),
+            )
+            .await;
+            assert!(ok, "{set}");
+        }
+
+        // Nothing on record made the file, whatever the assistant thinks.
+        let (ok, first) = call(&fixture, json!({ "action": "derive", "item": "Figure 1" })).await;
+        assert!(ok, "{first}");
+        assert_eq!(first["level"], "none");
+        assert_eq!(first["gaps"][0]["code"], "step_missing");
+        assert_eq!(first["gaps"][0]["about"], "figures/fig1.png");
+        assert_eq!(first["item"]["title"], "Figure 1");
+
+        let (ok, stated) = call(
+            &fixture,
+            json!({
+                "action": "derive",
+                "item": "figure 1",
+                "steps": [{ "file": "figures/fig1.png", "does": "Exported from the microscope software" }],
+                "open": ["The scale bar length is not recorded"],
+            }),
+        )
+        .await;
+        assert!(ok, "{stated}");
+        // Saying how it was made does not make it verified.
+        assert_eq!(stated["level"], "stated");
+        assert_eq!(stated["steps"][0]["backed"], "asserted");
+        assert_eq!(stated["gaps"][0]["code"], "step_asserted");
+        assert_eq!(
+            stated["open_points"],
+            json!(["The scale bar length is not recorded"])
+        );
+
+        let (_, listed) = call(&fixture, json!({ "action": "list" })).await;
+        let items = listed["papers"][0]["items"].as_array().unwrap();
+        assert_eq!(items[0]["derivation"], "stated, 1 gaps");
+        assert_eq!(items[1]["derivation"], Value::Null);
+        // Renaming the figure keeps what is known about it.
+        let (ok, _) = call(
+            &fixture,
+            json!({ "action": "rename", "item": "Figure 1", "title": "Figure 1. Cells" }),
+        )
+        .await;
+        assert!(ok);
+        let draft = only_draft(&fixture).await;
+        let kept = fixture
+            .store
+            .list_publication_items(&draft.id)
+            .await
+            .unwrap();
+        assert!(paper_derivation::read(&kept[0]).is_some());
+
+        for refused in [
+            json!({ "action": "derive" }),
+            json!({ "action": "derive", "item": "Figure 9" }),
+            json!({ "action": "derive", "item": "Methods" }),
+            json!({ "action": "derive", "item": "Figure 1. Cells", "steps": "exported" }),
+            json!({ "action": "derive", "item": "Figure 1. Cells", "origins": [{ "path": "data/raw.czi" }] }),
+        ] {
+            let (ok, answer) = call(&fixture, refused.clone()).await;
+            assert!(!ok, "{refused}: {answer}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_page_is_described_as_the_user_sees_it() {
         let fixture = fixture().await;
         let told = |revision: Option<String>| {
@@ -1363,10 +1525,18 @@ mod tests {
         let shown = told(Some(revision.clone())).await;
         assert!(shown.contains("“Paper”"), "{shown}");
         assert!(
-            shown.contains("- Figure 1 [figure]: figures/one.png\n"),
+            shown.contains("- Figure 1 [figure]: figures/one.png; derivation not checked\n"),
             "{shown}"
         );
         assert!(shown.contains("view_image"));
+        assert!(shown.contains("action `derive`"), "{shown}");
+        call(&fixture, json!({ "action": "derive", "item": "Figure 1" })).await;
+        assert!(
+            told(Some(revision.clone()))
+                .await
+                .contains("- Figure 1 [figure]: figures/one.png; derivation none, 1 gaps\n"),
+            "{shown}"
+        );
 
         std::fs::write(fixture.root.join("figures/one.png"), b"ONE").unwrap();
         assert!(told(Some(revision.clone()))

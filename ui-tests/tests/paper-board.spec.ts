@@ -98,6 +98,63 @@ test("a figure whose input changed says it may need redoing", async ({ page }) =
   await expect(page.getByTestId("paper-refresh")).toHaveCount(0);
 });
 
+test("a card shows how far its figure is derived and what is missing", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  const derivation = figure.getByTestId("paper-derivation");
+  // Nobody asked how it came about yet.
+  await expect(derivation).toHaveAttribute("data-level", "unchecked");
+  await expect(derivation).toHaveText("Derivation not checked");
+  // A figure without a file has nothing to derive.
+  await expect(card(page, "Figure 2B").getByTestId("paper-derivation")).toHaveCount(0);
+
+  const checked = {
+    level: "last_step", stale: false, checked_at: 1,
+    steps: [
+      { produces: "figures/survival.png", proof: "verified", made_by: "Survival by treatment group · python #4",
+        does: "Kaplan-Meier curves by arm", reads: ["scripts/plot.py", "results/fit.csv"] },
+      { produces: "results/fit.csv", proof: "asserted", made_by: null, does: "", reads: ["data/counts.csv"] },
+    ],
+    premises: [{ path: "scripts/plot.py", kind: "code", what: "" }],
+    gaps: [
+      { code: "input_unexplained", subject: "data/counts.csv", by: "checker" },
+      { code: "open_point", subject: "The 0.05 threshold is not in the code", by: "assistant" },
+      { code: "environment_missing", subject: "figures/survival.png", by: "checker" },
+    ],
+  };
+  const refresh = page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" });
+  await page.evaluate((checked) => (window as any).__derivePaperItem("Figure 2", checked), checked);
+  await refresh.click();
+  await expect(derivation).toHaveAttribute("data-level", "last_step");
+  await expect(derivation.locator("summary")).toContainText("Last step verified");
+  // What the assistant is unsure of is not counted as missing on record.
+  await expect(figure.getByTestId("paper-derivation-count")).toHaveText("2 missing");
+  await expect(figure.getByTestId("paper-derivation-missing")).toBeHidden();
+
+  await derivation.locator("summary").click();
+  await expect(figure.getByTestId("paper-derivation-missing").locator("li")).toHaveText([
+    "data/counts.csv: read by a step, origin unknown",
+    "figures/survival.png: the environment was not recorded",
+  ]);
+  await expect(figure.getByTestId("paper-derivation-open").locator("li")).toHaveText(["The 0.05 threshold is not in the code"]);
+  const steps = figure.getByTestId("paper-derivation-steps").locator("li");
+  await expect(steps).toHaveCount(2);
+  await expect(steps.first()).toContainText("verified · Survival by treatment group · python #4");
+  await expect(steps.first()).toContainText("reads scripts/plot.py, results/fit.csv");
+  await expect(steps.last()).toContainText("stated only");
+  await expect(figure.getByTestId("paper-derivation-premises")).toContainText("scripts/plot.py");
+  await expect(figure.getByTestId("paper-derivation-stale")).toHaveCount(0);
+
+  // Once the figure was made again, the check is for other files.
+  await page.evaluate((checked) => (window as any).__derivePaperItem("Figure 2", { ...checked, level: "closed", stale: true, gaps: [] }), checked);
+  await refresh.click();
+  await expect(derivation).toHaveAttribute("data-stale", "true");
+  await expect(figure.getByTestId("paper-derivation-count")).toHaveText("Nothing missing");
+  await derivation.locator("summary").click();
+  await expect(figure.getByTestId("paper-derivation-stale")).toBeVisible();
+});
+
 test("Escape right after opening closes renaming or removal alone", async ({ page }) => {
   await open(page);
   const figure = card(page, "Figure 2B");

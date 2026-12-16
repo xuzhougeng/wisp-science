@@ -93,7 +93,7 @@ project keeps one for its paper; **New conversation** starts over.
   window the conversation is below the paper. Whether it is open is remembered.
 
 External ACP agents do not have `paper_evidence`: they can look and recommend,
-but not change the paper.
+but not change the paper or check a derivation.
 
 ### How a file is traced to a conversation
 
@@ -134,6 +134,70 @@ to date:
   that table is made again.
 - Files over 64 MiB that conversation code read, files outside the project, and
   conversation figures made before this was recorded are not compared.
+
+### How a figure was derived, and what is missing
+
+Ask the assistant how a figure or table came about ("how was Figure 2 made, and
+what is missing?"). It calls `paper_evidence` with the `derive` action, and the
+card then shows a derivation level with the number of gaps; click it for the
+steps, the starting points and each gap.
+
+The rule is borrowed from proof assistants such as Lean, without using one: the
+assistant that states a derivation does not grade it. It says what each step
+does and where the starting data came from. Wisp follows the project's records
+back from the paper's file (the code that wrote it, the files that code read,
+the code that wrote those) and decides from them alone whether a step holds. A
+step nothing backs is listed as a gap, the way an unfinished proof lists what is
+left to show.
+
+| Level | Meaning |
+| --- | --- |
+| Not derived | Nothing on record made the file and no step was stated |
+| Stated, not verified | Steps are stated or matched by path and time, but the step that made the paper's file is not verified by its content |
+| Last step verified | The code that made exactly this content is on record; the chain behind it has gaps |
+| Chain closed | Every step back to the declared starting points holds on record |
+
+A step is **verified** when the record names the code and holds the checksum of
+what it left, **by path and time** when what it left was not kept, and **stated
+only** when the assistant describes it and nothing on record made the file.
+
+A chain ends at its starting points, which the derivation rests on without
+explaining them: data the assistant declares as having entered the project from
+outside (with where it came from), the scripts a step ran, and external
+resources a run registered. A declared file's checksum is kept, up to 64 MiB, so
+a later check notices that it changed.
+
+Gaps found on record:
+
+| Gap | Meaning |
+| --- | --- |
+| Nothing on record made it | The paper's file has no recorded code and no stated step |
+| Changed after the recorded code wrote it | Code wrote this path but left other content: the file was edited afterwards |
+| The step is only stated | The assistant describes the step; no record backs it |
+| Its content was not kept | The record was matched by path and time alone |
+| Read by a step, origin unknown | An input no code made and nobody declared as starting data |
+| What this script read is not on record | The step ran a script; Wisp records the script, not the files it opened |
+| Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
+| The code was not kept / the environment was not recorded | The step's record is incomplete |
+| Changed since it was declared / no longer in the project | A starting file differs from, or is missing since, its declaration |
+
+What the assistant itself could not confirm, such as a threshold or sample size
+that appears in the figure but not in the code, is listed separately as **To
+confirm** and never changes the level.
+
+A derivation belongs to the item and is checked for the files it has. When the
+figure is made again and updated in the paper, the card says the check was for
+earlier files until the assistant checks again. A new version of the paper
+starts with its figures' derivations, and a finalized version keeps them in its
+manifest.
+
+Limits: a conversation's record lists the files its code names, by path, and
+keeps checksums only of the figures and tables it wrote. An intermediate file of
+another type (for example `.rds` or `.h5ad`) is therefore matched by path and
+time, and a chain through it cannot close. Starting points are pinned when they
+are declared, not when the code read them. A chain is followed for at most 40
+steps. Rerunning the chain in a clean workspace is not part of the level; see
+Precise evidence and clean verification below.
 
 ### Exporting for submission
 
@@ -353,6 +417,10 @@ reproducibility.
    Open **AI assistant**, attach two results with their speech-bubble buttons and
    ask which is clearer. Ask it to add one, and confirm the card appears without
    a refresh. Close the page and confirm the earlier conversation is back.
+   Ask the assistant how one figure was made and what is missing. Confirm the
+   card shows a level and a count, and that clicking it lists the steps, the
+   starting points and the gaps. Draw the figure again, update it, and confirm
+   the card says the check was for earlier files.
 3. Confirm the draft's Evidence section shows the hint. From a registered Artifact tile choose **Use in publication** and
    press Escape immediately; only the binding form should close and the
    project page should remain on Evidence. Choose it again and bind it.
