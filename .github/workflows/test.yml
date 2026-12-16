@@ -170,6 +170,10 @@ jobs:
     strategy:
       matrix:
         toolchain: [stable, 1.90.0]
+    # Test against the committed model catalog. The live one changes upstream at
+    # any time, and the tests check exact limits of some models.
+    env:
+      WISP_CATALOG_OFFLINE: '1'
     steps:
       - uses: actions/checkout@v4
 
