@@ -15,12 +15,17 @@ use wisp_store::{
 };
 use wisp_tools::{Tool, ToolEnv, ToolResult};
 
-use crate::paper_results::{bound_path, offered_results, register_file, same_result};
+use crate::paper_results::{
+    bound_path, evidence_files, move_item, offered_results, register_file, remove_item,
+    rename_item, same_result, EvidenceFile, FileState,
+};
 
 /// Label of the version a paper started from the conversation begins with.
 const FIRST_VERSION: &str = "Initial submission";
 const TITLE_LIMIT: usize = 200;
 const PURPOSE_LIMIT: usize = 4_000;
+/// Figures and tables named one by one in what a turn is told about the page.
+const PAGE_ITEMS: usize = 60;
 
 pub struct PaperEvidenceTool {
     store: Store,
@@ -55,7 +60,7 @@ impl PaperEvidenceTool {
 
     /// Every paper of the project at its newest version, with what each
     /// item rests on.
-    async fn list(&self) -> Result<Value> {
+    async fn list(&self, root: &Path) -> Result<Value> {
         let mut papers = Vec::new();
         for paper in self.store.list_publications(self.project()).await? {
             let Some(revision) = newest_revision(&self.store, &paper.id).await? else {
@@ -63,6 +68,7 @@ impl PaperEvidenceTool {
                 continue;
             };
             let bindings = self.store.list_evidence_bindings(&revision.id).await?;
+            let files = evidence_files(&self.store, root, &bindings).await?;
             let items: Vec<Value> = self
                 .store
                 .list_publication_items(&revision.id)
@@ -76,7 +82,7 @@ impl PaperEvidenceTool {
                         "evidence": bindings
                             .iter()
                             .filter(|binding| binding.item_id.as_deref() == Some(&item.id))
-                            .map(evidence_row)
+                            .map(|binding| evidence_row(binding, &files))
                             .collect::<Vec<_>>(),
                     })
                 })
@@ -84,7 +90,7 @@ impl PaperEvidenceTool {
             let unassigned: Vec<Value> = bindings
                 .iter()
                 .filter(|binding| binding.item_id.is_none())
-                .map(evidence_row)
+                .map(|binding| evidence_row(binding, &files))
                 .collect();
             papers.push(json!({
                 "id": paper.id,
@@ -414,10 +420,75 @@ impl PaperEvidenceTool {
         Ok(json!({ "results": results, "older_results_left_out": offered.more }))
     }
 
+    /// The figure or table of the paper's draft that `item` names, with its
+    /// revision. Unlike `set`, nothing is added for an unknown title.
+    async fn existing_item(&self, args: &Value) -> Result<(String, PublicationItem)> {
+        self.require_mainline()?;
+        let wanted =
+            text_arg(args, "item").context("Pass `item`: the figure or table to change")?;
+        let PaperChoice::Existing(paper) = self.find_paper(text_arg(args, "paper")).await? else {
+            bail!("This project has no paper with that title");
+        };
+        let revision = ensure_draft(&self.store, &paper)
+            .await?
+            .context("The paper has no figures or tables yet")?;
+        let items = self.store.list_publication_items(&revision.id).await?;
+        let found = match items.iter().find(|item| item.id == wanted) {
+            Some(found) => found.clone(),
+            None => {
+                let same: Vec<&PublicationItem> = items
+                    .iter()
+                    .filter(|item| same_title(&item.title, wanted))
+                    .collect();
+                match same.as_slice() {
+                    [found] => (*found).clone(),
+                    [] => bail!("The paper has no “{wanted}”. Call `list` to see what it has."),
+                    _ => bail!("Several items are titled “{wanted}”. Pass `item` with its id."),
+                }
+            }
+        };
+        Ok((revision.id, found))
+    }
+
+    async fn rename(&self, args: &Value) -> Result<Value> {
+        let wanted = title(text_arg(args, "title").context("Pass `title`: the new title")?)?;
+        let (revision, item) = self.existing_item(args).await?;
+        rename_item(&self.store, &item.id, &revision, &wanted).await?;
+        self.order(&revision).await
+    }
+
+    async fn reorder(&self, args: &Value) -> Result<Value> {
+        let up = match text_arg(args, "direction") {
+            Some("up") => true,
+            Some("down") => false,
+            _ => bail!("Pass `direction`: up or down"),
+        };
+        let (revision, item) = self.existing_item(args).await?;
+        move_item(&self.store, &item.id, &revision, up).await?;
+        self.order(&revision).await
+    }
+
+    /// The titles after a change: moving or removing one renumbers others.
+    async fn order(&self, revision: &str) -> Result<Value> {
+        let items: Vec<Value> = self
+            .store
+            .list_publication_items(revision)
+            .await?
+            .iter()
+            .map(|item| json!({ "id": item.id, "kind": item.kind.as_str(), "title": item.title }))
+            .collect();
+        Ok(json!({ "items": items }))
+    }
+
     async fn remove(&self, args: &Value) -> Result<Value> {
         self.require_mainline()?;
+        if text_arg(args, "binding_id").is_none() && text_arg(args, "item").is_some() {
+            let (revision, item) = self.existing_item(args).await?;
+            remove_item(&self.store, &item.id, &revision).await?;
+            return self.order(&revision).await;
+        }
         let id = text_arg(args, "binding_id")
-            .context("Pass `binding_id` (from `list`) of the evidence to remove")?;
+            .context("Pass `binding_id` (from `list`) of one file, or `item` for a whole figure")?;
         let binding = self
             .store
             .get_evidence_binding(id)
@@ -440,6 +511,127 @@ impl PaperEvidenceTool {
         self.store.delete_evidence_binding(id).await?;
         Ok(json!({ "removed": id }))
     }
+}
+
+/// What a turn is told when the paper's figures and tables are on screen
+/// beside the conversation, so "this figure" and "pick the best ones" need no
+/// explanation. `revision` is the version shown; `None` before there is one.
+pub async fn page_context(
+    store: &Store,
+    project: &str,
+    root: &Path,
+    revision: Option<&str>,
+) -> Result<String> {
+    let shown = match revision {
+        Some(id) => match store.get_publication_revision(id).await? {
+            Some(revision) => store
+                .get_publication(&revision.publication_id)
+                .await?
+                .filter(|paper| paper.project_id == project)
+                .map(|paper| (paper, revision)),
+            None => None,
+        },
+        None => None,
+    };
+    let mut lines = vec![
+        "The user is on the project's publication page, where the paper's figures and tables are \
+         put together, and is talking to you beside it. “This figure”, “the pictures here” and \
+         similar mean what that page shows."
+            .to_owned(),
+    ];
+    let mut editable = true;
+    if let Some((paper, revision)) = shown {
+        editable = revision.state == PublicationRevisionState::Draft;
+        lines.push(format!(
+            "Paper: “{}” (id {}), version “{}”{}.",
+            paper.title,
+            paper.id,
+            revision.label,
+            if editable { "" } else { ", finalized" }
+        ));
+        let bindings = store.list_evidence_bindings(&revision.id).await?;
+        let files = evidence_files(store, root, &bindings).await?;
+        let items: Vec<PublicationItem> = store
+            .list_publication_items(&revision.id)
+            .await?
+            .into_iter()
+            .filter(|item| {
+                matches!(
+                    item.kind,
+                    PublicationItemKind::Figure
+                        | PublicationItemKind::Table
+                        | PublicationItemKind::Supplement
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            lines.push("It has no figures or tables yet.".into());
+        } else {
+            lines.push("Its figures and tables, in order:".into());
+        }
+        for item in items.iter().take(PAGE_ITEMS) {
+            let sources: Vec<String> = bindings
+                .iter()
+                .filter(|binding| {
+                    binding.item_id.as_deref() == Some(&item.id)
+                        && binding.selection_state == EvidenceSelectionState::Selected
+                })
+                .map(|binding| {
+                    let name = bound_path(binding)
+                        .or_else(|| snapshot_text(binding, "filename"))
+                        .or_else(|| snapshot_text(binding, "title"))
+                        .unwrap_or_else(|| binding.source_kind.as_str().to_owned());
+                    match files.iter().find(|file| file.binding_id == binding.id) {
+                        Some(file) if file.state != FileState::Current => {
+                            format!("{name} ({} since)", file.state.as_str())
+                        }
+                        _ => name,
+                    }
+                })
+                .collect();
+            lines.push(format!(
+                "- {} [{}]: {}",
+                item.title,
+                item.kind.as_str(),
+                if sources.is_empty() {
+                    "no file yet".to_owned()
+                } else {
+                    sources.join(", ")
+                }
+            ));
+        }
+        if items.len() > PAGE_ITEMS {
+            lines.push(format!("- and {} more", items.len() - PAGE_ITEMS));
+        }
+    } else {
+        lines.push("The project has no paper yet.".into());
+    }
+    lines.push(
+        "The page also offers the project's results that the paper does not use yet; \
+         `paper_evidence` with action `candidates` returns them."
+            .into(),
+    );
+    lines.push(
+        "When asked to judge, compare or choose, look first: open each image with `view_image` \
+         and read each table with `read`. When a figure has several formats, look at its PNG or \
+         JPEG; one kept only as PDF, SVG or TIFF has to be rendered to PNG in a hidden folder \
+         such as `.cache/` before you can see it. Never judge a picture by its file name, and \
+         say which ones you could not see. Base what you say on what is visible: what it shows, \
+         whether labels, units, legends and sizes can be read, and what repeats another figure."
+            .into(),
+    );
+    lines.push(if editable {
+        "Recommend with a short reason each, and name files as the page does. Change the paper \
+         with `paper_evidence` only for what the user asked for or agreed to; the page updates \
+         by itself. Take something out of the paper only when the user says so. Files of the \
+         project are never to be deleted for this."
+            .into()
+    } else {
+        "This version is finalized and cannot be changed; a new version has to be started on the \
+         page first."
+            .into()
+    });
+    Ok(lines.join("\n"))
 }
 
 enum PaperChoice {
@@ -526,12 +718,16 @@ fn snapshot_text(binding: &EvidenceBinding, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn evidence_row(binding: &EvidenceBinding) -> Value {
+/// `state` compares the paper's copy with the project's file: `current`,
+/// `changed` when the file was made again since, or `missing`.
+fn evidence_row(binding: &EvidenceBinding, files: &[EvidenceFile]) -> Value {
+    let file = files.iter().find(|file| file.binding_id == binding.id);
     json!({
         "binding_id": binding.id,
         "kind": binding.source_kind.as_str(),
         "name": snapshot_text(binding, "filename").or_else(|| snapshot_text(binding, "title")),
         "path": bound_path(binding),
+        "state": file.map(|file| file.state.as_str()),
         "purpose": binding.purpose,
         "selection": binding.selection_state.as_str(),
     })
@@ -559,11 +755,14 @@ impl Tool for PaperEvidenceTool {
              figures together, propose which result is which figure, and `set` the ones the \
              user agrees to, one `set` per path when a figure has several formats. `remove` unbinds \
              one by `binding_id`. Call `list` first when unsure which paper or item is meant; \
-             never ask the user to look a file up on the paper's page.",
+             never ask the user to look a file up on the paper's page. `rename` gives the figure \
+             or table `item` a new `title`; `move` takes it one place `up` or `down` among its \
+             kind and renumbers; `remove` with `item` instead of `binding_id` takes the whole \
+             figure or table out of the paper, which never deletes a project file.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "candidates", "set", "remove"] },
+                    "action": { "type": "string", "enum": ["list", "candidates", "set", "rename", "move", "remove"] },
                     "path": {
                         "type": "string",
                         "description": "A file in the project folder, relative to it or absolute."
@@ -582,7 +781,7 @@ impl Tool for PaperEvidenceTool {
                     },
                     "item": {
                         "type": "string",
-                        "description": "Title or id of the figure, table or section the evidence is for, e.g. \"Figure 1\". Added when the draft does not have it."
+                        "description": "Title or id of the figure, table or section the evidence is for, e.g. \"Figure 1\". `set` adds it when the draft does not have it."
                     },
                     "item_kind": {
                         "type": "string",
@@ -596,6 +795,15 @@ impl Tool for PaperEvidenceTool {
                     "binding_id": {
                         "type": "string",
                         "description": "For `remove`: the evidence's binding_id from `list`."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "For `rename`: the new title, with its number, e.g. \"Figure 2. Survival by group\"."
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["up", "down"],
+                        "description": "For `move`."
                     }
                 },
                 "required": ["action"]
@@ -611,18 +819,24 @@ impl Tool for PaperEvidenceTool {
         match (source, text_arg(args, "item")) {
             (Some(source), Some(item)) => format!("{action} {source} → {item}"),
             (Some(source), None) => format!("{action} {source}"),
+            (None, Some(item)) => match text_arg(args, "title").or(text_arg(args, "direction")) {
+                Some(change) => format!("{action} {item} → {change}"),
+                None => format!("{action} {item}"),
+            },
             _ => action.to_owned(),
         }
     }
 
     async fn run(&self, args: &Value, env: &dyn ToolEnv) -> ToolResult {
         let result = match text_arg(args, "action") {
-            Some("list") => self.list().await,
+            Some("list") => self.list(env.project_root()).await,
             Some("candidates") => self.candidates(args, env.project_root()).await,
             Some("set") => self.set(args, env.project_root()).await,
+            Some("rename") => self.rename(args).await,
+            Some("move") => self.reorder(args).await,
             Some("remove") => self.remove(args).await,
             _ => Err(anyhow!(
-                "paper_evidence requires action: list, candidates, set or remove"
+                "paper_evidence requires action: list, candidates, set, rename, move or remove"
             )),
         };
         match result {
@@ -1042,5 +1256,113 @@ mod tests {
         let left = left["results"].as_array().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0]["paths"], json!(["figures/two.png"]));
+    }
+
+    #[tokio::test]
+    async fn figures_are_renamed_moved_and_taken_out_by_title() {
+        let fixture = fixture().await;
+        for (name, item) in [("one", "Figure 1"), ("two", "Figure 2")] {
+            let path = format!("figures/{name}.png");
+            std::fs::write(fixture.root.join(&path), name.as_bytes()).unwrap();
+            let (ok, set) = call(
+                &fixture,
+                json!({ "action": "set", "path": path, "paper": "Paper", "item": item }),
+            )
+            .await;
+            assert!(ok, "{set}");
+        }
+        let titles = |value: &Value| -> Vec<String> {
+            value["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["title"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (ok, renamed) = call(
+            &fixture,
+            json!({ "action": "rename", "item": "figure 2", "title": "Figure 2. Survival" }),
+        )
+        .await;
+        assert!(ok, "{renamed}");
+        let (ok, moved) = call(
+            &fixture,
+            json!({ "action": "move", "item": "Figure 2. Survival", "direction": "up" }),
+        )
+        .await;
+        assert!(ok, "{moved}");
+        assert_eq!(titles(&moved), ["Figure 1. Survival", "Figure 2"]);
+
+        // The project's file was made again since.
+        std::fs::write(fixture.root.join("figures/two.png"), b"TWO").unwrap();
+        let (_, listed) = call(&fixture, json!({ "action": "list" })).await;
+        let items = &listed["papers"][0]["items"];
+        assert_eq!(items[0]["evidence"][0]["state"], "changed");
+        assert_eq!(items[1]["evidence"][0]["state"], "current");
+
+        for refused in [
+            json!({ "action": "rename", "item": "Figure 9", "title": "Figure 1" }),
+            json!({ "action": "move", "item": "Figure 2" }),
+            json!({ "action": "remove", "item": "Figure 9" }),
+            json!({ "action": "remove", "item": "Figure 2", "paper": "Another" }),
+        ] {
+            let (ok, answer) = call(&fixture, refused.clone()).await;
+            assert!(!ok, "{refused}: {answer}");
+        }
+        assert_eq!(
+            fixture.store.list_publications("p1").await.unwrap().len(),
+            1
+        );
+
+        let (ok, left) = call(
+            &fixture,
+            json!({ "action": "remove", "item": "Figure 1. Survival" }),
+        )
+        .await;
+        assert!(ok, "{left}");
+        assert_eq!(titles(&left), ["Figure 1"]);
+        assert!(fixture.root.join("figures/two.png").is_file());
+    }
+
+    #[tokio::test]
+    async fn the_page_is_described_as_the_user_sees_it() {
+        let fixture = fixture().await;
+        let told = |revision: Option<String>| {
+            let (store, root) = (fixture.store.clone(), fixture.root.clone());
+            async move {
+                page_context(&store, "p1", &root, revision.as_deref())
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(told(None).await.contains("no paper yet"));
+
+        std::fs::write(fixture.root.join("figures/one.png"), b"one").unwrap();
+        call(
+            &fixture,
+            json!({ "action": "set", "path": "figures/one.png", "paper": "Paper", "item": "Figure 1" }),
+        )
+        .await;
+        let revision = only_draft(&fixture).await.id;
+        let shown = told(Some(revision.clone())).await;
+        assert!(shown.contains("“Paper”"), "{shown}");
+        assert!(
+            shown.contains("- Figure 1 [figure]: figures/one.png\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("view_image"));
+
+        std::fs::write(fixture.root.join("figures/one.png"), b"ONE").unwrap();
+        assert!(told(Some(revision.clone()))
+            .await
+            .contains("figures/one.png (changed since)"));
+
+        // Another project's paper is never described.
+        fixture.store.create_project("p2", "p2", "").await.unwrap();
+        let other = page_context(&fixture.store, "p2", &fixture.root, Some(&revision))
+            .await
+            .unwrap();
+        assert!(!other.contains("Figure 1 ["), "{other}");
+        assert!(other.contains("no paper yet"));
     }
 }

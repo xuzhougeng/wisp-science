@@ -2080,6 +2080,68 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::Zh, "publication.board.sources") => Some("查看来源"),
         (Locale::En, "publication.board.more_files") => Some("+{n} more"),
         (Locale::Zh, "publication.board.more_files") => Some("另有 {n} 个文件"),
+        (Locale::En, "publication.chat.title") => Some("AI assistant"),
+        (Locale::Zh, "publication.chat.title") => Some("AI 助手"),
+        (Locale::En, "publication.chat.hint") => {
+            Some("Talk about these figures and tables, and let the assistant pick and place them")
+        }
+        (Locale::Zh, "publication.chat.hint") => {
+            Some("对着这些图表提问，让 AI 帮你看图、挑选和整理")
+        }
+        (Locale::En, "publication.chat.opening") => Some("Opening…"),
+        (Locale::Zh, "publication.chat.opening") => Some("正在打开…"),
+        (Locale::En, "publication.chat.failed") => Some("The assistant could not be opened: {msg}"),
+        (Locale::Zh, "publication.chat.failed") => Some("打不开 AI 助手：{msg}"),
+        (Locale::En, "publication.chat.new") => Some("New conversation"),
+        (Locale::Zh, "publication.chat.new") => Some("换一个新对话"),
+        (Locale::En, "publication.chat.expand") => Some("Continue in the full window"),
+        (Locale::Zh, "publication.chat.expand") => Some("在主窗口继续这个对话"),
+        (Locale::En, "publication.chat.close") => Some("Close the assistant"),
+        (Locale::Zh, "publication.chat.close") => Some("收起 AI 助手"),
+        (Locale::En, "publication.chat.ask_about") => Some("Ask the assistant about {name}"),
+        (Locale::Zh, "publication.chat.ask_about") => Some("问 AI：{name}"),
+        (Locale::En, "publication.chat.start") => Some("Ask about what is on this page"),
+        (Locale::Zh, "publication.chat.start") => Some("对着左边的图表直接问"),
+        (Locale::En, "publication.chat.start_hint") => Some(
+            "The assistant opens the pictures and tables itself. It changes the paper only when \
+             you agree.",
+        ),
+        (Locale::Zh, "publication.chat.start_hint") => {
+            Some("AI 会自己打开图片和表格来看。改动论文之前，会先等你同意。")
+        }
+        (Locale::En, "publication.chat.ask.pick") => Some("Pick the figures for the paper"),
+        (Locale::Zh, "publication.chat.ask.pick") => Some("帮我挑出适合放进论文的图表"),
+        (Locale::En, "publication.chat.ask.pick.text") => Some(
+            "Look at the results that are not in the paper yet, and recommend which ones belong \
+             in it as main figures, tables or supplementary material, with a reason for each. \
+             Where several show the same thing, compare them and choose the best. Do not change \
+             the paper yet.",
+        ),
+        (Locale::Zh, "publication.chat.ask.pick.text") => Some(
+            "看一遍还没归入论文的结果，告诉我哪些适合做主图、表格或附图附表，每个说明理由。\
+             内容重复的放在一起比较，选出最好的一张。先不要改动论文。",
+        ),
+        (Locale::En, "publication.chat.ask.review") => Some("Check the figures in the paper"),
+        (Locale::Zh, "publication.chat.ask.review") => Some("检查论文里现有的图表"),
+        (Locale::En, "publication.chat.ask.review.text") => Some(
+            "Look at every figure and table in the paper. Say what each one shows, and what \
+             should be fixed before submission: unreadable labels, missing units or legends, \
+             inconsistent colours or fonts, or figures that repeat each other.",
+        ),
+        (Locale::Zh, "publication.chat.ask.review.text") => Some(
+            "把论文里现有的图和表都看一遍，说说每张讲了什么，投稿前哪些地方要改：\
+             字看不清、缺单位或图例、配色字体不统一、内容重复等。",
+        ),
+        (Locale::En, "publication.chat.ask.titles") => Some("Suggest order and titles"),
+        (Locale::Zh, "publication.chat.ask.titles") => Some("建议图的顺序和标题"),
+        (Locale::En, "publication.chat.ask.titles.text") => Some(
+            "Look at the figures and tables in the paper and suggest an order that tells the \
+             story well, with a title for each. Wait for my answer before changing anything.",
+        ),
+        (Locale::Zh, "publication.chat.ask.titles.text") => Some(
+            "看看论文里的图和表，建议一个讲得通的先后顺序，并给每张起一个标题。\
+             等我确认后再改。",
+        ),
         (Locale::En, "publication.board.rename") => Some("Rename"),
         (Locale::Zh, "publication.board.rename") => Some("改名"),
         (Locale::En, "publication.board.rename_save") => Some("Save"),

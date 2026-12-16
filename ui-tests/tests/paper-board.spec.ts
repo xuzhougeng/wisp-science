@@ -1,12 +1,13 @@
 import { test, expect, type Page } from "@playwright/test";
 import { tauriMock } from "./mock-tauri";
+import { openSidebarEntry } from "./sidebar-nav";
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(tauriMock); });
 
 async function open(page: Page, query = "mockPublication=draft") {
   await page.goto(`/?${query}&mockLocale=en`);
   await page.locator(".proj-card-main").first().click();
-  await page.locator(".sidebar").getByRole("button", { name: "Publication", exact: true }).click();
+  await openSidebarEntry(page, "Publication");
   await expect(page.getByTestId("paper-board")).toBeVisible();
 }
 
@@ -177,5 +178,130 @@ test("the board fits narrow and wide panes", async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.locator(".publication-page").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await expect(page.getByRole("button", { name: "Add umap.png to the paper" })).toBeVisible();
+  }
+});
+
+const chatToggle = (page: Page) => page.getByTestId("paper-chat-toggle");
+const composer = (page: Page) => page.locator(".composer-inner textarea").first();
+
+test("the assistant opens beside the paper in a conversation of its own", async ({ page }) => {
+  await open(page);
+  await expect(composer(page)).toBeHidden();
+  await chatToggle(page).click();
+  await expect(page.getByTestId("paper-chat-head")).toBeVisible();
+  await expect(page.getByTestId("paper-board")).toBeVisible();
+  await expect.poll(() => calls(page, "paper_conversation")).toEqual([{ fresh: false }]);
+
+  // A first question is offered, not sent.
+  await page.getByTestId("paper-chat-start").getByRole("button", { name: "Pick the figures for the paper" }).click();
+  await expect(composer(page)).toHaveValue(/not in the paper yet/);
+  expect(await calls(page, "send_message")).toEqual([]);
+
+  await composer(page).fill("Which one is clearest?");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => calls(page, "send_message")).toMatchObject([{
+    sessionId: "paper-chat-1",
+    references: [{ kind: "publication", revision_id: "publication-revision-1" }],
+  }]);
+  await expect(page.getByTestId("publication-workspace")).toBeVisible();
+  await expect(page.getByTestId("paper-chat-start")).toHaveCount(0);
+});
+
+test("what the assistant puts into the paper shows on the board at once", async ({ page }) => {
+  await open(page);
+  await chatToggle(page).click();
+  await expect(page.getByTestId("paper-chat-start")).toBeVisible();
+  await composer(page).fill("PAPERPLACE");
+  await page.keyboard.press("Enter");
+  // While the turn still runs.
+  await expect(card(page, "Figure 2")).toContainText("survival.png");
+  await expect(row(page, "survival.png")).toHaveCount(0);
+
+  // A title being typed is not taken away when the turn ends.
+  await card(page, "Figure 2").getByRole("button", { name: "Rename" }).click();
+  await page.locator(".paper-card-rename input").fill("Figure 2. Surv");
+  await page.evaluate(() => (window as any).__finishPaperTurn());
+  await expect(page.locator(".thread")).toContainText("Added the survival curve.");
+  await expect(page.locator(".paper-card-rename input")).toHaveValue("Figure 2. Surv");
+});
+
+test("a result is attached to the question from its own button", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Ask the assistant about umap.png" }).click();
+  const chips = page.locator(".composer-reference-chips");
+  await expect(chips).toContainText("umap.png");
+  await expect(composer(page)).toBeFocused();
+  await page.getByRole("button", { name: "Ask the assistant about survival.png" }).click();
+  await expect(chips).toContainText("survival.png");
+  await composer(page).fill("Compare these two");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page, "send_message"))[0]?.message)
+    .toMatch(/Compare these two[\s\S]*figures\/umap\.png[\s\S]*figures\/survival\.png/);
+  expect(await calls(page, "paper_conversation")).toHaveLength(1);
+});
+
+test("the assistant can start over, be put away, and stays open next time", async ({ page }) => {
+  await open(page);
+  await chatToggle(page).click();
+  await expect(page.getByTestId("paper-chat-start")).toBeVisible();
+  const head = page.getByTestId("paper-chat-head");
+  await head.getByRole("button", { name: "New conversation" }).click();
+  await expect.poll(() => calls(page, "paper_conversation")).toEqual([{ fresh: false }, { fresh: true }]);
+  await expect.poll(async () => (await calls(page, "load_session")).at(-1)?.id).toBe("paper-chat-2");
+  await expect(page.getByTestId("publication-workspace")).toBeVisible();
+
+  await head.getByRole("button", { name: "Close the assistant" }).click();
+  await expect(head).toHaveCount(0);
+  await expect(composer(page)).toBeHidden();
+  await expect(page.getByTestId("paper-board")).toBeVisible();
+
+  await chatToggle(page).click();
+  await expect(head).toBeVisible();
+  await page.getByTestId("publication-close").click();
+  await expect(head).toHaveCount(0);
+  await openSidebarEntry(page, "Publication");
+  await expect(head).toBeVisible();
+
+  // The conversation goes on in the full window.
+  await head.getByRole("button", { name: "Continue in the full window" }).click();
+  await expect(page.getByTestId("publication-workspace")).toHaveCount(0);
+  await expect(composer(page)).toBeVisible();
+});
+
+test("closing the page goes back to the conversation it was opened from", async ({ page }) => {
+  await page.goto("/?mockPublication=draft&mockLocale=en");
+  await page.locator(".proj-card-main").first().click();
+  await composer(page).fill("Before the paper");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".thread")).toContainText("Before the paper");
+  const before = (await calls(page, "send_message"))[0].sessionId;
+  await openSidebarEntry(page, "Publication");
+  await chatToggle(page).click();
+  await expect(page.getByTestId("paper-chat-start")).toBeVisible();
+  await page.getByTestId("publication-close").click();
+  await expect.poll(async () => (await calls(page, "load_session")).at(-1)?.id).toBe(before);
+  await expect(page.getByTestId("publication-workspace")).toHaveCount(0);
+});
+
+test("an assistant that cannot be opened leaves the paper usable", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { (window as any).__paperConversationError = "database is locked"; });
+  await chatToggle(page).click();
+  await expect(page.getByTestId("paper-chat-head")).toHaveCount(0);
+  await expect(page.getByTestId("paper-board")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add umap.png to the paper" })).toBeEnabled();
+});
+
+test("the paper and the assistant both fit narrow and wide windows", async ({ page }) => {
+  await open(page);
+  await chatToggle(page).click();
+  await expect(page.getByTestId("paper-chat-start")).toBeVisible();
+  for (const width of [2560, 1440, 1100, 900, 640]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const pane of [".publication-page", ".workspace-main > .center"]) {
+      expect(await page.locator(pane).evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    }
+    await expect(composer(page)).toBeInViewport();
+    await expect(chatToggle(page)).toBeInViewport();
   }
 });

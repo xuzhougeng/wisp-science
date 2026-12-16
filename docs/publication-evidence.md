@@ -62,6 +62,32 @@ An assistant can do the same in a conversation: ask it to put the paper's
 figures together, and `paper_evidence` with the `candidates` action shows it the
 same list.
 
+### Talking about the figures with the AI assistant
+
+**AI assistant** (**AI 助手**) at the top of the page opens a conversation beside
+it, so you can ask about what you are looking at: which of several figures is
+clearest, what should be fixed before submission, which results belong in the
+supplement. It is an ordinary conversation of the project with its usual model,
+approvals and history, and is listed with the others once it has a message. The
+project keeps one for its paper; **New conversation** starts over.
+
+- With every message the assistant is told which version the page shows and its
+  figures and tables, so “this figure” needs no path. It opens images and tables
+  itself. Judging pictures needs a model that can see images, or a vision model
+  in Settings; a figure kept only as PDF, SVG or TIFF has to be rendered first.
+- The speech-bubble button on a card or a listed result attaches that file to
+  the next message. Attach several to compare them.
+- It is told to recommend first and to change the paper only for what you asked
+  for or agreed to. It can add, replace, rename, reorder and take out figures
+  and tables with `paper_evidence`; the page updates by itself. It never needs to
+  delete a project file for this. A finalized version cannot be changed.
+- **Continue in the full window** leaves the page with the same conversation.
+  Closing the page returns to the conversation it was opened from. In a narrow
+  window the conversation is below the paper. Whether it is open is remembered.
+
+External ACP agents do not have `paper_evidence`: they can look and recommend,
+but not change the paper.
+
 ### How a file is traced to a conversation
 
 When conversation code writes a figure or table, Wisp keeps the SHA-256 of each
@@ -291,6 +317,9 @@ reproducibility.
    update. Rename it, press Escape immediately, and confirm only the rename
    closes. Choose **Export for submission** and compare the folder with
    `Sources.csv`.
+   Open **AI assistant**, attach two results with their speech-bubble buttons and
+   ask which is clearer. Ask it to add one, and confirm the card appears without
+   a refresh. Close the page and confirm the earlier conversation is back.
 3. Confirm the draft's Evidence section shows the hint. From a registered Artifact tile choose **Use in publication** and
    press Escape immediately; only the binding form should close and the
    project page should remain on Evidence. Choose it again and bind it.

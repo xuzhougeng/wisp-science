@@ -583,37 +583,32 @@ mod output_tests {
     async fn the_content_names_the_execution_even_after_the_file_was_made_again() {
         let store = store().await;
         let path = "figures/a.png";
-        record(
-            &store,
-            cell("first", "f", 1, &[path]),
-            100,
-            &[(path, "one")],
-        )
-        .await;
+        let (one, two, edited) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+        record(&store, cell("first", "f", 1, &[path]), 100, &[(path, &one)]).await;
         record(
             &store,
             cell("second", "f", 2, &[path]),
             200,
-            &[(path, "two")],
+            &[(path, &two)],
         )
         .await;
 
-        let made = |checksum: &'static str, at| {
-            let store = store.clone();
+        let made = |checksum: &str, at| {
+            let (store, checksum) = (store.clone(), checksum.to_owned());
             async move {
                 store
-                    .producing_execution("p", path, Some(checksum), at)
+                    .producing_execution("p", path, Some(&checksum), at)
                     .await
                     .unwrap()
                     .map(|found| (found.log.id, found.content_matched))
             }
         };
-        assert_eq!(made("one", 300).await, Some(("first".into(), true)));
-        assert_eq!(made("two", 300).await, Some(("second".into(), true)));
+        assert_eq!(made(&one, 300).await, Some(("first".into(), true)));
+        assert_eq!(made(&two, 300).await, Some(("second".into(), true)));
         // Both are known to have left something else, so neither is named.
-        assert_eq!(made("edited by hand", 300).await, None);
+        assert_eq!(made(&edited, 300).await, None);
         assert!(store
-            .producing_execution("p", "figures/b.png", Some("one"), 300)
+            .producing_execution("p", "figures/b.png", Some(&one), 300)
             .await
             .unwrap()
             .is_none());

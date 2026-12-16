@@ -1089,6 +1089,23 @@ pub(crate) async fn reference_context(
                     workflow_blocks.push(crate::workflows::reference(store, id).await?);
                 }
             }
+            Reference::Publication { revision_id } => {
+                if seen.insert("publication".into()) {
+                    let project = store
+                        .frame_project_id(frame)
+                        .await?
+                        .context("This conversation's project was not found.")?;
+                    conversations.push(
+                        wisp_runs::paper_evidence::page_context(
+                            store,
+                            &project,
+                            root,
+                            revision_id.as_deref(),
+                        )
+                        .await?,
+                    );
+                }
+            }
             Reference::Project { .. } => {
                 anyhow::bail!("This kind of reference is not available in this build yet")
             }

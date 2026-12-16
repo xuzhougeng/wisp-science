@@ -22,6 +22,7 @@ mod memos;
 mod network_settings;
 mod notebook;
 mod overlays;
+mod paper_chat;
 mod perf_view;
 mod pet;
 mod project_chat_search;
@@ -2562,6 +2563,27 @@ fn App() -> impl IntoView {
     });
     let show_publication_workspace = create_rw_signal(false);
     let publication_binding_source = create_rw_signal::<Option<PublicationEvidenceSource>>(None);
+    // The ordinary conversation, docked beside the publication page.
+    let paper_chat = paper_chat::PaperChat::new();
+    provide_context(paper_chat);
+    let paper_chat_docked = create_memo(move |_| {
+        show_publication_workspace.get()
+            && paper_chat.open.get()
+            && !demo_mode.get()
+            && !assistant_mode.get()
+    });
+    // Until the paper's own conversation is the active one, nothing typed
+    // may reach the conversation the page was opened from.
+    let paper_chat_ready = create_memo(move |_| {
+        paper_chat_docked.get()
+            && paper_chat.session.with(|session| session.is_some())
+            && paper_chat.session.get() == active_session.get()
+    });
+    // The conversation to return to when the page closes.
+    let paper_chat_return = store_value(None::<String>);
+    // Set while the page itself switches conversations, which otherwise
+    // leaves the page.
+    let publication_stays = store_value(false);
     create_effect(move |previous: Option<Option<String>>| {
         let project = project_info.get().map(|project| project.id);
         if previous
@@ -2570,6 +2592,9 @@ fn App() -> impl IntoView {
         {
             show_publication_workspace.set(false);
             publication_binding_source.set(None);
+            paper_chat.session.set(None);
+            paper_chat.about.set(None);
+            paper_chat_return.set_value(None);
         }
         project
     });
@@ -4194,6 +4219,9 @@ fn App() -> impl IntoView {
             } => {
                 set_pet_activity(&frame_id, if ok { "running" } else { "failed" });
                 flush_now();
+                if ok && name == "paper_evidence" {
+                    paper_chat.changes.update(|changes| *changes += 1);
+                }
                 route_items(active_cb, items_cb, transcripts_cb, &frame_id, |v| {
                     // A submitted plan renders as the plan card, the same shape
                     // the ACP path streams and the reload path rebuilds. A
@@ -4505,6 +4533,8 @@ fn App() -> impl IntoView {
                     }
                 });
                 notify_desktop(&frame_id, "done", "");
+                // A turn may have drawn new results, or drawn a figure again.
+                paper_chat.changes.update(|changes| *changes += 1);
                 let outline = conversation_outlines_cb
                     .with_untracked(|outlines| outlines.get(&frame_id).cloned())
                     .unwrap_or_default();
@@ -5480,10 +5510,16 @@ fn App() -> impl IntoView {
                 )
             },
         );
-        let reference_args = refs
+        let mut reference_args = refs
             .iter()
             .filter_map(ComposerReferenceChip::arg)
             .collect::<Vec<_>>();
+        // Beside the paper, "this figure" means what its page shows.
+        if paper_chat_ready.get_untracked() {
+            reference_args.push(ComposerReferenceArg::Publication {
+                revision_id: paper_chat.revision.get_untracked(),
+            });
+        }
         // An @-referenced server turns itself on for the session backend-side;
         // re-read the enabled set afterwards so the sidebar toggles agree.
         let touches_contexts = reference_args.iter().any(|reference| {
@@ -7641,8 +7677,10 @@ fn App() -> impl IntoView {
         let switching = active_session.get_untracked().as_deref() != Some(id.as_str());
         let epoch = batch(|| {
             transcript_page_error.set(None);
-            show_publication_workspace.set(false);
-            publication_binding_source.set(None);
+            if !publication_stays.get_value() {
+                show_publication_workspace.set(false);
+                publication_binding_source.set(None);
+            }
             show_research_graph.set(false);
             attachments.set(vec![]);
             sel_artifact.set(0);
@@ -12860,6 +12898,82 @@ fn App() -> impl IntoView {
             composer_references.update(|items| items.push(reference));
         }
     });
+    let attach_paper_chat = Callback::new(move |fresh: bool| {
+        let project = project_info.get_untracked().map(|project| project.id);
+        spawn_local(async move {
+            let args = to_value(&serde_json::json!({ "fresh": fresh })).unwrap();
+            let found = invoke_string_id("paper_conversation", args).await;
+            // The page may have been left for another project meanwhile.
+            if !paper_chat_docked.get_untracked()
+                || project_info.get_untracked().map(|project| project.id) != project
+            {
+                return;
+            }
+            let id = match found {
+                Ok(id) => id,
+                Err(error) => {
+                    paper_chat.about.set(None);
+                    paper_chat.open.set(false);
+                    show_toast(&tf(
+                        locale.get_untracked(),
+                        "publication.chat.failed",
+                        &[("msg", &localize_backend(locale.get_untracked(), &error))],
+                    ));
+                    return;
+                }
+            };
+            let active = active_session.get_untracked();
+            if active != paper_chat.session.get_untracked() && active.as_deref() != Some(&id) {
+                paper_chat_return.set_value(active.clone());
+            }
+            // Only the conversation fits beside the page.
+            center_file.set(None);
+            if active.as_deref() != Some(&id) {
+                publication_stays.set_value(true);
+                load_session.call(id.clone());
+                publication_stays.set_value(false);
+            }
+            show_right.set(false);
+            paper_chat.session.set(Some(id));
+        });
+    });
+    create_effect(move |was_docked: Option<bool>| {
+        let docked = paper_chat_docked.get();
+        if docked && was_docked != Some(true) {
+            attach_paper_chat.call(false);
+        }
+        docked
+    });
+    create_effect(move |_| {
+        if !paper_chat_ready.get() {
+            return;
+        }
+        if let Some(result) = paper_chat.about.get() {
+            paper_chat.about.set(None);
+            palette_attach.call(result);
+            focus_element_soon("composer-input");
+        }
+    });
+    // A file opened in the center takes the conversation's place, so it is
+    // shown where there is room for it.
+    create_effect(move |_| {
+        if center_file.get().is_some() && paper_chat_docked.get_untracked() {
+            show_publication_workspace.set(false);
+            publication_binding_source.set(None);
+        }
+    });
+    let close_publication = Callback::new(move |_: ()| {
+        publication_binding_source.set(None);
+        show_publication_workspace.set(false);
+        let back = paper_chat_return.get_value();
+        paper_chat_return.set_value(None);
+        // Back to the conversation the page was opened from.
+        if let Some(back) = back {
+            if active_session.get_untracked() == paper_chat.session.get_untracked() {
+                load_session.call(back);
+            }
+        }
+    });
     #[derive(Default, serde::Deserialize)]
     struct SessionArchiveImportSummary {
         frame_id: String,
@@ -13799,15 +13913,14 @@ fn App() -> impl IntoView {
         {move || timer_open.get().then(|| active_session.get().map(|id| view! {
             <session_timer::SessionTimerPanel locale=locale session_id=id timer=session_timer active_session=active_session refresh=timer_refresh on_close=Callback::new(move |_| timer_open.set(false))/>
         }))}
-        <div class="workspace-area" class:publication-active=move || show_publication_workspace.get()>
+        <div class="workspace-area" class:publication-active=move || show_publication_workspace.get()
+            class:paper-chat-docked=move || paper_chat_docked.get()
+            class:paper-chat-ready=move || paper_chat_ready.get()>
         {move || show_publication_workspace.get().then(|| view! {
             <PublicationWorkspacePage
                 locale=locale.read_only()
                 binding_source=publication_binding_source
-                on_close=Callback::new(move |_| {
-                    publication_binding_source.set(None);
-                    show_publication_workspace.set(false);
-                })
+                on_close=close_publication
             />
         })}
 
@@ -13852,6 +13965,16 @@ fn App() -> impl IntoView {
             style=move || center_chat_w.get()
                 .map(|width| format!("--center-chat-width:{width}px"))
                 .unwrap_or_default()>
+            {move || paper_chat_docked.get().then(|| view! {
+                <paper_chat::PaperChatHead locale=locale ready=paper_chat_ready
+                    on_new=Callback::new(move |_| attach_paper_chat.call(true))
+                    on_expand=Callback::new(move |_| {
+                        paper_chat_return.set_value(None);
+                        publication_binding_source.set(None);
+                        show_publication_workspace.set(false);
+                    })
+                    on_close=Callback::new(move |_| paper_chat.set_open(false))/>
+            })}
             <div class="topbar">
                 {move || (!assistant_mode.get() && !show_sidebar.get()).then(|| view! {
                     <button class="icon-btn" title=move || t(locale.get(), "sidebar.show") on:click=move |_| show_sidebar.set(true)>{compose_icon("chevron")}</button>
@@ -14953,7 +15076,12 @@ fn App() -> impl IntoView {
                             }>{t(locale.get(), "transcript.retry")}</button>
                         </div>
                     })}
-                    {move || (!model_view.get() && thread_source().with(|l| l.is_empty()) && !(transcript_loading.get().is_some() && transcript_loading.get() == active_session.get()) && transcript_page_error.get().is_none_or(|(id, _)| active_session.get().as_deref() != Some(id.as_str()))).then(|| view! {
+                    {move || (!model_view.get() && thread_source().with(|l| l.is_empty()) && !(transcript_loading.get().is_some() && transcript_loading.get() == active_session.get()) && transcript_page_error.get().is_none_or(|(id, _)| active_session.get().as_deref() != Some(id.as_str()))).then(|| if paper_chat_docked.get() { view! {
+                        <paper_chat::PaperChatStart locale=locale on_pick=Callback::new(move |text: String| {
+                            input.set(text);
+                            focus_element_soon("composer-input");
+                        })/>
+                    }.into_view() } else { view! {
                         <div class="empty">
                             <span class="empty-logo brand-wordmark" role="img" aria-label="Wisp Science"></span>
                             <h1>{move || if assistant_mode.get() { t(locale.get(), "assistant.title").to_string() } else { empty_title(locale.get(), empty_title_idx.get()) }}</h1>
@@ -14972,7 +15100,7 @@ fn App() -> impl IntoView {
                                 </div>
                             })}
                         </div>
-                    })}
+                    }.into_view() })}
                     // Keyed rows (#65): the key is a content fingerprint, so a
                     // streaming delta rebuilds only the message it touched, not
                     // the whole thread (which froze long conversations).

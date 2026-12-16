@@ -5,13 +5,16 @@
 //! has to be registered first, one click puts a result into the paper, and a
 //! figure that was made again since says so.
 
-use crate::app_support::{compose_icon, fill_thumbnail, format_relative_time};
+use crate::app_support::{
+    compose_icon, fill_thumbnail, format_relative_time, ComposerReferenceChip,
+};
 use crate::bindings::invoke_checked;
 use crate::dto::{
     PaperExportInfo, PaperResultInfo, PaperResultsInfo, PublicationEvidenceBinding,
     PublicationItemInfo, PublicationLineageInfo, PublicationWorkspaceInfo,
 };
 use crate::i18n::{t, tf, Locale};
+use crate::paper_chat::PaperChat;
 use crate::publication::{error_text, invoke_workspace, manuscript_rows};
 use crate::text::{event_target_value, format_bytes, unique_dom_id};
 use leptos::*;
@@ -227,6 +230,20 @@ fn Thumbnail(path: Option<String>, name: String, table: bool) -> impl IntoView {
             </span>
         </span>
     }
+}
+
+/// Attaches a result to the conversation beside the page.
+fn ask_button(locale: Locale, name: &str, result: ComposerReferenceChip) -> View {
+    let chat = expect_context::<PaperChat>();
+    let label = tf(locale, "publication.chat.ask_about", &[("name", name)]);
+    view! {
+        <button type="button" class="icon-btn" data-testid="paper-ask"
+            title=label.clone() aria-label=label
+            on:click=move |_| chat.ask_about(result.clone())>
+            {compose_icon("chat")}
+        </button>
+    }
+    .into_view()
 }
 
 /// What a figure or table still needs before the paper can go out.
@@ -524,6 +541,17 @@ fn paper_card(
     let thumbnail = file
         .as_ref()
         .map(|(binding, _)| format!("artifact-version:{}", binding.source_id));
+    // A file only a run has kept is named in what the assistant is told.
+    let ask = file
+        .as_ref()
+        .and_then(|(_, lineage)| lineage.as_ref()?.path.clone())
+        .map(|path| {
+            ask_button(
+                locale,
+                &item.title,
+                ComposerReferenceChip::FilePath { path },
+            )
+        });
     let renaming = move || state.renaming.get().as_deref() == Some(id.get_value().as_str());
     let removing = move || state.removing.get().as_deref() == Some(id.get_value().as_str());
     let rename = move || {
@@ -642,6 +670,7 @@ fn paper_card(
                             </button>
                         }.into_view()
                     }}
+                    {ask}
                 </div>
             })}
         </article>
@@ -743,6 +772,15 @@ fn pool_row(
     );
     let target_label = tf(locale, "publication.pool.target", &[("name", &result.name)]);
     let name = result.name.clone();
+    let ask = match (result.paths.first(), &result.artifact_id) {
+        (Some(path), _) => Some(ComposerReferenceChip::FilePath { path: path.clone() }),
+        (None, Some(id)) => Some(ComposerReferenceChip::Artifact {
+            id: id.clone(),
+            name: name.clone(),
+        }),
+        (None, None) => None,
+    }
+    .map(|chip| ask_button(locale, &name, chip));
     let hover = result
         .paths
         .first()
@@ -790,6 +828,7 @@ fn pool_row(
                 disabled=move || state.busy.get() on:click=place>
                 {compose_icon("plus")}{t(locale, "publication.pool.place")}
             </button>
+            {ask}
         </li>
     }
     .into_view()

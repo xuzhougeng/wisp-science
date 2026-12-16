@@ -1913,6 +1913,12 @@ pub enum ComposerReferenceArg {
         context_id: String,
         language: String,
     },
+    /// The paper's figures and tables are on screen beside the conversation:
+    /// this version of the paper, or none when there is no paper yet.
+    Publication {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision_id: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
