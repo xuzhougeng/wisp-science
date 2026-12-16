@@ -908,3 +908,399 @@ pub async fn rename_item(
         })
         .await
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::execution_outputs;
+    use wisp_store::{ExecLog, PublicationRevision, RunRecord};
+
+    /// A project folder with a conversation and a draft paper.
+    pub(crate) struct Project {
+        pub store: Store,
+        pub root: PathBuf,
+        pub draft: PublicationRevision,
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).ok();
+        }
+    }
+
+    impl Project {
+        pub async fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("wisp_paper_results_{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).unwrap();
+            let store = Store::open(Path::new(":memory:")).await.unwrap();
+            store
+                .create_project("p", "P", &root.to_string_lossy())
+                .await
+                .unwrap();
+            store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+            store
+                .create_publication("paper", "p", "T cells: a study", "")
+                .await
+                .unwrap();
+            let draft = store
+                .create_publication_revision("draft", "paper", None, "Submission")
+                .await
+                .unwrap();
+            Self { store, root, draft }
+        }
+
+        pub fn write(&self, path: &str, content: &[u8]) {
+            let file = self.root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+        }
+
+        /// What a conversation does when its code writes files.
+        pub async fn execute(
+            &self,
+            id: &str,
+            source: &str,
+            read: &[&str],
+            files: &[(&str, &[u8])],
+        ) {
+            for (path, content) in files {
+                self.write(path, content);
+            }
+            let written: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+            self.store
+                .insert_execution_log(&ExecLog {
+                    id: id.into(),
+                    frame_id: "f".into(),
+                    cell_index: self.store.next_cell_index("f").await.unwrap(),
+                    tool: "python".into(),
+                    language: "python".into(),
+                    source: source.into(),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_status: "ok".into(),
+                    wall_s: None,
+                    files_written: written.clone(),
+                    files_read: read.iter().map(|path| (*path).to_owned()).collect(),
+                    env_hash: None,
+                })
+                .await
+                .unwrap();
+            let outputs = execution_outputs::measure(&self.root, &written);
+            execution_outputs::keep(&self.store, id, &outputs).await;
+        }
+
+        pub async fn place(&self, paths: &[&str], place: Place) -> String {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            place_result(&self.store, &self.root, "draft", &paths, None, &place)
+                .await
+                .unwrap()
+        }
+
+        pub async fn titles(&self) -> Vec<String> {
+            let mut items = self.store.list_publication_items("draft").await.unwrap();
+            items.sort_by_key(|item| item.ordinal);
+            items.into_iter().map(|item| item.title).collect()
+        }
+
+        async fn offered(&self) -> Vec<OfferedResult> {
+            offered_results(&self.store, "p", &self.root, Some("draft"))
+                .await
+                .unwrap()
+                .results
+        }
+
+        async fn states(&self) -> Vec<(String, FileState)> {
+            let bindings = self.store.list_evidence_bindings("draft").await.unwrap();
+            let mut states: Vec<_> = evidence_files(&self.store, &self.root, &bindings)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|file| (file.path, file.state))
+                .collect();
+            states.sort_by(|a, b| a.0.cmp(&b.0));
+            states
+        }
+    }
+
+    #[test]
+    fn only_whole_numbers_after_a_known_label_count() {
+        assert_eq!(numbered("Figure 3"), Some(("Figure ", 3, "")));
+        assert_eq!(numbered("Table S2. Genes"), Some(("Table S", 2, ". Genes")));
+        assert_eq!(numbered("图 1：生存曲线"), Some(("图 ", 1, "：生存曲线")));
+        assert_eq!(numbered("附表2"), Some(("附表", 2, "")));
+        // A panel belongs to a figure, and a title need not have a number.
+        assert_eq!(numbered("Figure 2B"), None);
+        assert_eq!(numbered("Figure legends"), None);
+        assert_eq!(numbered("Survival"), None);
+    }
+
+    #[tokio::test]
+    async fn what_conversations_made_is_offered_until_the_paper_uses_it() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"a,b");
+        project
+            .execute(
+                "cell",
+                "plot()",
+                &["data/counts.csv"],
+                &[
+                    ("figures/a.pdf", b"pdf"),
+                    ("figures/a.png", b"png"),
+                    ("results/a.csv", b"1,2"),
+                    ("notes.md", b"text"),
+                    (".cache/b.png", b"scratch"),
+                    ("figures/gone.png", b"gone"),
+                ],
+            )
+            .await;
+        std::fs::remove_file(project.root.join("figures/gone.png")).unwrap();
+
+        let mut offered = project.offered().await;
+        offered.sort_by(|a, b| a.name.cmp(&b.name));
+        let listed: Vec<(&str, ResultKind, Vec<&str>)> = offered
+            .iter()
+            .map(|result| {
+                (
+                    result.name.as_str(),
+                    result.kind,
+                    result.paths.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        // The data it started from, notes and caches are not results, and
+        // one figure in two formats is one figure, shown by its image.
+        assert_eq!(
+            listed,
+            [
+                ("a.csv", ResultKind::Table, vec!["results/a.csv"]),
+                (
+                    "a.png",
+                    ResultKind::Figure,
+                    vec!["figures/a.png", "figures/a.pdf"]
+                ),
+            ]
+        );
+        assert_eq!(offered[1].session_id.as_deref(), Some("f"));
+
+        project
+            .place(&["figures/a.png", "figures/a.pdf"], Place::default())
+            .await;
+        project.place(&["results/a.csv"], Place::default()).await;
+        assert_eq!(project.titles().await, ["Figure 1", "Table 1"]);
+        assert!(project.offered().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_result_only_a_run_has_kept_is_offered_by_its_artifact() {
+        let project = Project::new().await;
+        project
+            .store
+            .create_run(&RunRecord::new("run", "p", "local", "Fit", "command"))
+            .await
+            .unwrap();
+        project
+            .store
+            .save_artifact_version(&ArtifactVersionDraft {
+                version_id: None,
+                artifact_id: "harvested".into(),
+                project_id: "p".into(),
+                root_frame_id: "f".into(),
+                filename: "fit.png".into(),
+                content_type: "image/png".into(),
+                storage_path: "snapshots/fit.png".into(),
+                logical_key: Some("run-output:fit".into()),
+                size_bytes: Some(8),
+                checksum: Some("a".repeat(64)),
+                producing_run_id: Some("run".into()),
+                env_snapshot_hash: None,
+                materialization: wisp_store::ArtifactMaterialization::Snapshot,
+                capture_timing: ArtifactCaptureTiming::AtCreation,
+            })
+            .await
+            .unwrap();
+        let offered = project.offered().await;
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].artifact_id.as_deref(), Some("harvested"));
+        assert_eq!(offered[0].run_title.as_deref(), Some("Fit"));
+        assert!(offered[0].paths.is_empty());
+        place_result(
+            &project.store,
+            &project.root,
+            "draft",
+            &[],
+            Some("harvested"),
+            &Place::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(project.titles().await, ["Figure 1"]);
+        assert!(project.offered().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_figure_made_again_is_noticed_and_replaced_in_place() {
+        let project = Project::new().await;
+        project
+            .execute("one", "plot(1)", &[], &[("figures/a.png", b"first")])
+            .await;
+        let item = project.place(&["figures/a.png"], Place::default()).await;
+        assert_eq!(
+            project.states().await,
+            [("figures/a.png".into(), FileState::Current)]
+        );
+
+        // The same size, so only the content tells.
+        project
+            .execute("two", "plot(2)", &[], &[("figures/a.png", b"again")])
+            .await;
+        assert_eq!(
+            project.states().await,
+            [("figures/a.png".into(), FileState::Changed)]
+        );
+        let bindings = project.store.list_evidence_bindings("draft").await.unwrap();
+        refresh_evidence(&project.store, &project.root, &bindings[0])
+            .await
+            .unwrap();
+        let bindings = project.store.list_evidence_bindings("draft").await.unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].item_id.as_deref(), Some(item.as_str()));
+        assert_eq!(
+            project.states().await,
+            [("figures/a.png".into(), FileState::Current)]
+        );
+        // The new content is traced to the code that made it, not the first.
+        let summary =
+            wisp_store::publication_lineage::lineage_summary(&project.store, &bindings[0])
+                .await
+                .unwrap();
+        assert_eq!(summary.producing_execution_id.as_deref(), Some("two"));
+
+        std::fs::remove_file(project.root.join("figures/a.png")).unwrap();
+        assert_eq!(
+            project.states().await,
+            [("figures/a.png".into(), FileState::Missing)]
+        );
+    }
+
+    #[tokio::test]
+    async fn one_file_registered_under_two_keys_is_one_result() {
+        let project = Project::new().await;
+        project.write("figures/a.png", b"png");
+        let captured = capture_file(
+            &project.root,
+            &project.root.join("figures/a.png"),
+            SnapshotPolicy::Always,
+        )
+        .unwrap();
+        // A reply that links a file registers it as `source:…`.
+        let linked = project
+            .store
+            .save_artifact_version(&ArtifactVersionDraft {
+                version_id: None,
+                artifact_id: "linked".into(),
+                project_id: "p".into(),
+                root_frame_id: "f".into(),
+                filename: "a.png".into(),
+                content_type: "image/png".into(),
+                storage_path: captured.storage_path,
+                logical_key: Some("source:figures/a.png".into()),
+                size_bytes: Some(3),
+                checksum: Some(captured.checksum),
+                producing_run_id: None,
+                env_snapshot_hash: None,
+                materialization: captured.materialization,
+                capture_timing: ArtifactCaptureTiming::AtCreation,
+            })
+            .await
+            .unwrap();
+        let file = register_file(
+            &project.store,
+            &StateScope::mainline("p"),
+            None,
+            &project.root,
+            "figures/a.png",
+        )
+        .await
+        .unwrap();
+        assert!(!file.registered);
+        assert_eq!(file.version_id, linked);
+
+        project.place(&["figures/a.png"], Place::default()).await;
+        assert!(project.offered().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_leaves_no_empty_figure() {
+        let project = Project::new().await;
+        project.write("figures/a.png", b"png");
+        let paths = ["figures/a.png".to_owned(), "figures/gone.pdf".to_owned()];
+        assert!(place_result(
+            &project.store,
+            &project.root,
+            "draft",
+            &paths,
+            None,
+            &Place::default()
+        )
+        .await
+        .is_err());
+        assert!(project.titles().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn numbers_follow_the_order_when_figures_move_or_leave() {
+        let project = Project::new().await;
+        let mut ids = Vec::new();
+        for name in ["a", "b", "c"] {
+            let path = format!("figures/{name}.png");
+            project.write(&path, name.as_bytes());
+            ids.push(project.place(&[&path], Place::default()).await);
+        }
+        rename_item(&project.store, &ids[2], "draft", " Figure 3. Survival ")
+            .await
+            .unwrap();
+        assert!(rename_item(&project.store, &ids[2], "draft", "  ")
+            .await
+            .is_err());
+
+        move_item(&project.store, &ids[2], "draft", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            project.titles().await,
+            ["Figure 1", "Figure 2. Survival", "Figure 3"]
+        );
+        // At the end there is nowhere to go.
+        move_item(&project.store, &ids[0], "draft", true)
+            .await
+            .unwrap();
+        remove_item(&project.store, &ids[0], "draft").await.unwrap();
+        assert_eq!(project.titles().await, ["Figure 1. Survival", "Figure 2"]);
+        assert_eq!(
+            project
+                .store
+                .list_evidence_bindings("draft")
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(project.root.join("figures/a.png").is_file());
+
+        project.write("tables/s.csv", b"1");
+        project
+            .place(
+                &["tables/s.csv"],
+                Place {
+                    kind: Some(PublicationItemKind::Supplement),
+                    ..Place::default()
+                },
+            )
+            .await;
+        assert_eq!(
+            project.titles().await,
+            ["Figure 1. Survival", "Figure 2", "Table S1"]
+        );
+    }
+}

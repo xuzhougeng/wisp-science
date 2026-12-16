@@ -224,20 +224,16 @@ impl Store {
                 (found, false)
             }
         };
-        let row = sqlx::query(
-            "SELECT e.*,f.title AS conversation FROM execution_log e \
-             JOIN frames f ON f.id=e.frame_id WHERE e.id=?",
-        )
-        .bind(&found.id)
-        .fetch_one(&self.pool)
-        .await?;
+        let row = sqlx::query("SELECT * FROM execution_log WHERE id=?")
+            .bind(&found.id)
+            .fetch_one(&self.pool)
+            .await?;
+        let log = exec_log_from_row(&row)?;
         Ok(Some(ProducingExecution {
-            conversation: row
-                .try_get::<Option<String>, _>("conversation")?
-                .filter(|title| !title.trim().is_empty()),
+            conversation: self.session_title(&log.frame_id).await?,
             created_at: found.created_at,
             content_matched,
-            log: exec_log_from_row(&row)?,
+            log,
         }))
     }
 
@@ -261,7 +257,7 @@ impl Store {
             return Box::pin(store.files_written_in_project(project_id)).await;
         }
         let rows = sqlx::query(
-            "SELECT e.frame_id,e.files_written,e.created_at,f.title AS conversation \
+            "SELECT e.frame_id,e.files_written,e.created_at \
              FROM execution_log e JOIN frames f ON f.id=e.frame_id \
              WHERE f.project_id=? AND f.exploration_id IS NULL AND e.files_written<>'[]' \
              ORDER BY e.created_at DESC,e.cell_index DESC,e.id",
@@ -270,18 +266,25 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         let mut seen = std::collections::HashSet::new();
+        // Asked once per conversation: an unnamed one is called by its first
+        // message.
+        let mut titles: std::collections::HashMap<String, Option<String>> =
+            std::collections::HashMap::new();
         let mut files = Vec::new();
         for row in rows {
+            let frame_id: String = row.try_get("frame_id")?;
+            if !titles.contains_key(&frame_id) {
+                let title = self.session_title(&frame_id).await?;
+                titles.insert(frame_id.clone(), title);
+            }
             let written: String = row.try_get("files_written")?;
             let written: Vec<String> = serde_json::from_str(&written).unwrap_or_default();
             for path in written {
                 if seen.insert(path.clone()) {
                     files.push(WrittenFile {
                         path,
-                        frame_id: row.try_get("frame_id")?,
-                        conversation: row
-                            .try_get::<Option<String>, _>("conversation")?
-                            .filter(|title| !title.trim().is_empty()),
+                        frame_id: frame_id.clone(),
+                        conversation: titles.get(&frame_id).cloned().flatten(),
                         written_at: row.try_get("created_at")?,
                     });
                 }
@@ -505,5 +508,166 @@ impl Store {
             }
         }
         Ok(set)
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    fn cell(id: &str, frame: &str, index: i64, written: &[&str]) -> ExecLog {
+        ExecLog {
+            id: id.into(),
+            frame_id: frame.into(),
+            cell_index: index,
+            tool: "python".into(),
+            language: "python".into(),
+            source: format!("# {id}"),
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_status: "ok".into(),
+            wall_s: None,
+            files_written: written.iter().map(|path| (*path).to_owned()).collect(),
+            files_read: vec!["data/counts.csv".into()],
+            env_hash: None,
+        }
+    }
+
+    /// Records a cell as if it ran at `at`, with the content it left.
+    async fn record(store: &Store, log: ExecLog, at: i64, left: &[(&str, &str)]) {
+        store.insert_execution_log(&log).await.unwrap();
+        sqlx::query("UPDATE execution_log SET created_at=? WHERE id=?")
+            .bind(at)
+            .bind(&log.id)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let outputs: Vec<ExecutionOutput> = left
+            .iter()
+            .map(|(path, sha256)| ExecutionOutput {
+                path: (*path).into(),
+                sha256: (*sha256).into(),
+                size_bytes: 1,
+            })
+            .collect();
+        store
+            .record_execution_outputs(&log.id, &outputs)
+            .await
+            .unwrap();
+    }
+
+    async fn store() -> Store {
+        let store = Store::open(std::path::Path::new(":memory:")).await.unwrap();
+        store.create_project("p", "P", "").await.unwrap();
+        store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+        store
+    }
+
+    #[test]
+    fn logical_keys_of_one_file_name_one_path() {
+        assert_eq!(
+            workspace_path_of("path:figures/a.png"),
+            Some("figures/a.png")
+        );
+        assert_eq!(
+            workspace_path_of("source:figures/a.png"),
+            Some("figures/a.png")
+        );
+        assert_eq!(workspace_path_of("source:/elsewhere/a.png"), None);
+        assert_eq!(workspace_path_of("source:C:/elsewhere/a.png"), None);
+        assert_eq!(workspace_path_of("figure:main"), None);
+        assert_eq!(workspace_path_of("path:"), None);
+    }
+
+    #[tokio::test]
+    async fn the_content_names_the_execution_even_after_the_file_was_made_again() {
+        let store = store().await;
+        let path = "figures/a.png";
+        record(
+            &store,
+            cell("first", "f", 1, &[path]),
+            100,
+            &[(path, "one")],
+        )
+        .await;
+        record(
+            &store,
+            cell("second", "f", 2, &[path]),
+            200,
+            &[(path, "two")],
+        )
+        .await;
+
+        let made = |checksum: &'static str, at| {
+            let store = store.clone();
+            async move {
+                store
+                    .producing_execution("p", path, Some(checksum), at)
+                    .await
+                    .unwrap()
+                    .map(|found| (found.log.id, found.content_matched))
+            }
+        };
+        assert_eq!(made("one", 300).await, Some(("first".into(), true)));
+        assert_eq!(made("two", 300).await, Some(("second".into(), true)));
+        // Both are known to have left something else, so neither is named.
+        assert_eq!(made("edited by hand", 300).await, None);
+        assert!(store
+            .producing_execution("p", "figures/b.png", Some("one"), 300)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn without_kept_content_the_last_execution_before_the_file_is_only_likely() {
+        let store = store().await;
+        let path = "figures/a.png";
+        record(&store, cell("old", "f", 1, &[path]), 1_000, &[]).await;
+        record(&store, cell("later", "f", 2, &[path]), 9_000, &[]).await;
+        let found = store
+            .producing_execution("p", path, Some("one"), 1_010)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.log.id, "old");
+        assert!(!found.content_matched);
+        assert!(store
+            .producing_execution("p", path, Some("one"), 500)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn written_files_are_listed_once_under_the_conversation_that_wrote_them_last() {
+        let store = store().await;
+        store.create_frame("g", "p", "OPERON", "m").await.unwrap();
+        store
+            .append_message("g", 1, &wisp_llm::Message::user("Draw the survival curve"))
+            .await
+            .unwrap();
+        record(&store, cell("one", "f", 1, &["a.png", "b.csv"]), 100, &[]).await;
+        record(&store, cell("two", "g", 1, &["a.png"]), 200, &[]).await;
+        let files = store.files_written_in_project("p").await.unwrap();
+        let listed: Vec<(&str, &str, i64)> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.frame_id.as_str(), file.written_at))
+            .collect();
+        assert_eq!(listed, [("a.png", "g", 200), ("b.csv", "f", 100)]);
+        // A conversation nobody named is called by its first message.
+        assert_eq!(
+            files[0].conversation.as_deref(),
+            Some("Draw the survival curve")
+        );
+        let found = store
+            .producing_execution("p", "a.png", None, 300)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found.conversation.as_deref(),
+            Some("Draw the survival curve")
+        );
     }
 }

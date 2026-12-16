@@ -1001,4 +1001,46 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+
+    #[tokio::test]
+    async fn candidates_are_the_results_no_item_uses_yet() {
+        let fixture = fixture().await;
+        for name in ["figures/one.png", "figures/two.png"] {
+            std::fs::write(fixture.root.join(name), name.as_bytes()).unwrap();
+        }
+        fixture
+            .store
+            .insert_execution_log(&wisp_store::ExecLog {
+                id: "cell".into(),
+                frame_id: "f1".into(),
+                cell_index: 1,
+                tool: "python".into(),
+                language: "python".into(),
+                source: "plot()".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: vec!["figures/one.png".into(), "figures/two.png".into()],
+                files_read: Vec::new(),
+                env_hash: None,
+            })
+            .await
+            .unwrap();
+        // Useful before there is any paper.
+        let (ok, all) = call(&fixture, json!({ "action": "candidates" })).await;
+        assert!(ok, "{all}");
+        assert_eq!(all["results"].as_array().unwrap().len(), 2);
+
+        call(
+            &fixture,
+            json!({ "action": "set", "path": "figures/one.png", "paper": "Paper", "item": "Figure 1" }),
+        )
+        .await;
+        let (ok, left) = call(&fixture, json!({ "action": "candidates" })).await;
+        assert!(ok, "{left}");
+        let left = left["results"].as_array().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["paths"], json!(["figures/two.png"]));
+    }
 }

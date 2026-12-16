@@ -738,3 +738,199 @@ fn write_files(folder: &Path, copies: &[Copy], texts: &[(String, String)]) -> Re
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paper_results::{tests::Project, Place};
+
+    fn scan(text: &str, _public: bool) -> Vec<String> {
+        if text.contains("SECRET") {
+            vec!["credential".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn export(project: &Project, parent: &Path) -> Result<PaperExport> {
+        export_paper(
+            &project.store,
+            &project.root,
+            "draft",
+            parent,
+            ExportLanguage::English,
+            scan,
+        )
+        .await
+    }
+
+    fn files(folder: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(next) = folders.pop() {
+            for entry in std::fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let relative = path.strip_prefix(folder).unwrap();
+                    found.push(
+                        relative
+                            .components()
+                            .map(|part| part.as_os_str().to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    );
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn names_are_ones_every_file_system_takes() {
+        assert_eq!(file_name("T cells: a/b study?", 60), "T cells a b study");
+        assert_eq!(file_name("ends with a dot.", 60), "ends with a dot");
+        assert_eq!(file_name("con", 60), "_con");
+        assert_eq!(file_name("COM1.txt", 60), "_COM1.txt");
+        assert_eq!(file_name("???", 60), "untitled");
+        assert_eq!(file_name("图 1：生存曲线", 3), "图 1");
+        assert_eq!(item_label("Figure 1. Survival by group"), "Figure 1");
+        assert_eq!(item_label("Figure 2B"), "Figure 2B");
+        let mut names = Names::default();
+        assert_eq!(names.take("Code", "A", "py"), "Code/A.py");
+        assert_eq!(names.take("Code", "a", "py"), "Code/a (2).py");
+    }
+
+    #[test]
+    fn a_cell_neither_breaks_the_list_nor_runs_as_a_formula() {
+        assert_eq!(
+            csv_line(&["a,b".into(), "say \"x\"".into(), "=1+1".into()]),
+            "\"a,b\",\"say \"\"x\"\"\",'=1+1\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft_becomes_a_folder_named_like_the_paper() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"a,b\n1,2\n");
+        project
+            .execute(
+                "cell",
+                "plot()",
+                &["data/counts.csv", "data/raw.bam"],
+                &[("figures/a.png", b"png"), ("figures/a.pdf", b"pdf")],
+            )
+            .await;
+        project.write("results/table.csv", b"1,2\n");
+        let figure = project
+            .place(&["figures/a.png", "figures/a.pdf"], Place::default())
+            .await;
+        project
+            .place(
+                &["results/table.csv"],
+                Place {
+                    item_id: Some(figure),
+                    ..Place::default()
+                },
+            )
+            .await;
+        project
+            .place(&["results/table.csv"], Place::default())
+            .await;
+        // The paper uses what was put into it, whatever the project has now.
+        project.write("figures/a.png", b"drawn again");
+
+        let parent = tempfile_folder();
+        let exported = export(&project, &parent).await.unwrap();
+        assert_eq!(
+            exported.folder.file_name().unwrap().to_string_lossy(),
+            "T cells a study - Submission"
+        );
+        assert_eq!(
+            files(&exported.folder),
+            [
+                "Code/Figure 1 - python 0.py",
+                "Figures/Figure 1.pdf",
+                "Figures/Figure 1.png",
+                "README.txt",
+                "Source data/Figure 1 - counts.csv",
+                "Source data/Figure 1 - table.csv",
+                "Sources.csv",
+                "Tables/Table 1.csv",
+            ]
+        );
+        assert_eq!(exported.items, 2);
+        assert_eq!(exported.files, 8);
+        assert_eq!(
+            std::fs::read(exported.folder.join("Figures/Figure 1.png")).unwrap(),
+            b"png"
+        );
+        let list = std::fs::read_to_string(exported.folder.join("Sources.csv")).unwrap();
+        assert!(list.contains("figures/a.png"));
+        assert!(list.contains("Code/Figure 1 - python 0.py"));
+        // Data that is not copied is still named.
+        assert!(list.contains("data/raw.bam"));
+        // No code is on record for the table, in both places it is used.
+        assert!(exported.issues.iter().all(|issue| {
+            issue.kind == ExportIssueKind::SourceUnknown
+                && issue.file.as_deref() == Some("table.csv")
+        }));
+        assert_eq!(exported.issues.len(), 2);
+
+        // A second export never touches the first.
+        let again = export(&project, &parent).await.unwrap();
+        assert_ne!(again.folder, exported.folder);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_needs_a_look_is_reported() {
+        let project = Project::new().await;
+        project
+            .execute(
+                "cell",
+                "token = 'SECRET'",
+                &["data/gone.csv"],
+                &[("figures/a.png", b"png")],
+            )
+            .await;
+        project.place(&["figures/a.png"], Place::default()).await;
+        crate::paper_results::add_item(&project.store, "draft", "b.png", None, None)
+            .await
+            .unwrap();
+        let parent = tempfile_folder();
+        let exported = export(&project, &parent).await.unwrap();
+        let issues: Vec<(&str, ExportIssueKind)> = exported
+            .issues
+            .iter()
+            .map(|issue| (issue.item.as_str(), issue.kind))
+            .collect();
+        assert_eq!(
+            issues,
+            [
+                ("Figure 1", ExportIssueKind::PossibleSecret),
+                ("Figure 1", ExportIssueKind::InputLeftOut),
+                ("Figure 2", ExportIssueKind::Empty),
+            ]
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_paper_with_nothing_to_export_leaves_no_folder() {
+        let project = Project::new().await;
+        let parent = tempfile_folder();
+        assert!(export(&project, &parent).await.is_err());
+        assert!(files(&parent).is_empty());
+        assert!(std::fs::read_dir(&parent).unwrap().next().is_none());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn tempfile_folder() -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("wisp_export_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+}

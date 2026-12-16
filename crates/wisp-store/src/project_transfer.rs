@@ -3072,4 +3072,69 @@ mod tests {
             let _ = std::fs::remove_file(path);
         }
     }
+
+    #[tokio::test]
+    async fn checksums_of_what_code_wrote_travel_with_the_project_and_count_as_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let source = Store::open(&root.path().join("source.sqlite"))
+            .await
+            .unwrap();
+        source.create_project("p", "Study", "study").await.unwrap();
+        source.create_frame("f", "p", "agent", "m").await.unwrap();
+        source
+            .insert_execution_log(&crate::ExecLog {
+                id: "cell".into(),
+                frame_id: "f".into(),
+                cell_index: 1,
+                tool: "python".into(),
+                language: "python".into(),
+                source: "plot()".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: vec!["a.png".into()],
+                files_read: Vec::new(),
+                env_hash: None,
+            })
+            .await
+            .unwrap();
+        let before = root.path().join("before.sqlite");
+        source.export_project_database("p", &before).await.unwrap();
+        source
+            .record_execution_outputs(
+                "cell",
+                &[crate::ExecutionOutput {
+                    path: "a.png".into(),
+                    sha256: "a".repeat(64),
+                    size_bytes: 8,
+                }],
+            )
+            .await
+            .unwrap();
+        let after = root.path().join("after.sqlite");
+        source.export_project_database("p", &after).await.unwrap();
+        assert_ne!(
+            Store::portable_project_database_hash(&before)
+                .await
+                .unwrap(),
+            Store::portable_project_database_hash(&after).await.unwrap()
+        );
+
+        let target = Store::open(&root.path().join("target.sqlite"))
+            .await
+            .unwrap();
+        target
+            .import_project_database(&after, "p", Path::new("imported"))
+            .await
+            .unwrap();
+        let found = target
+            .producing_execution("p", "a.png", Some(&"a".repeat(64)), i64::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(found.content_matched);
+        source.pool.close().await;
+        target.pool.close().await;
+    }
 }

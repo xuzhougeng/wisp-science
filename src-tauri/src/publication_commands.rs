@@ -1099,4 +1099,65 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[tokio::test]
+    async fn a_project_file_can_start_a_figure_of_its_own() {
+        let (root, store) = fixture("new_item").await;
+        let revision = draft_revision(&store).await;
+        std::fs::write(root.join("plot.png"), b"png").unwrap();
+        let input = |source_kind, source_id: &str| BindPublicationEvidenceInput {
+            revision_id: revision.id.clone(),
+            new_item: true,
+            item_id: None,
+            source_kind,
+            source_id: source_id.into(),
+            purpose: String::new(),
+            supported_claim_item_id: None,
+            selection_state: EvidenceSelectionState::Selected,
+            visibility: EvidenceVisibility::Private,
+        };
+        let binding = bind_evidence(
+            &store,
+            "project",
+            &input(WorkspaceSourceKind::File, "plot.png"),
+        )
+        .await
+        .unwrap();
+        let workspace = publication_workspace(&store, "project", None, Some(&revision.id))
+            .await
+            .unwrap();
+        assert_eq!(workspace.items.len(), 1);
+        assert_eq!(workspace.items[0].title, "Figure 1");
+        assert_eq!(
+            binding.item_id.as_deref(),
+            Some(workspace.items[0].id.as_str())
+        );
+
+        // What the page reads is what the host sends.
+        let sent = serde_json::to_value(&workspace).unwrap();
+        let read: wisp_dto::PublicationWorkspaceInfo = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.evidence_files.len(), 1);
+        assert_eq!(read.evidence_files[0].path, "plot.png");
+        assert_eq!(read.evidence_files[0].state, "current");
+        assert_eq!(read.lineage[0].path.as_deref(), Some("plot.png"));
+        assert_eq!(read.lineage[0].producing_execution_id, None);
+
+        // A conversation's message is no figure, and leaves none behind.
+        assert!(bind_evidence(
+            &store,
+            "project",
+            &input(WorkspaceSourceKind::ExecutionLog, "cell"),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            store
+                .list_publication_items(&revision.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

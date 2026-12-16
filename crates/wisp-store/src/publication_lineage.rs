@@ -362,4 +362,96 @@ mod tests {
         assert_eq!(summary.producing_run_id.as_deref(), Some("run"));
         let _ = std::fs::remove_file(&path);
     }
+
+    #[tokio::test]
+    async fn a_result_without_a_run_is_traced_to_the_conversation_that_made_it() {
+        let store = Store::open(std::path::Path::new(":memory:")).await.unwrap();
+        store.create_project("p", "p", "").await.unwrap();
+        store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+        store
+            .insert_execution_log(&crate::ExecLog {
+                id: "cell".into(),
+                frame_id: "f".into(),
+                cell_index: 4,
+                tool: "python".into(),
+                language: "python".into(),
+                source: "plot()".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: vec!["figures/a.png".into()],
+                files_read: vec!["data/counts.csv".into()],
+                env_hash: None,
+            })
+            .await
+            .unwrap();
+        store
+            .create_publication("paper", "p", "Paper", "")
+            .await
+            .unwrap();
+        store
+            .create_publication_revision("draft", "paper", None, "v1")
+            .await
+            .unwrap();
+        let version = store
+            .save_artifact_version(&ArtifactVersionDraft {
+                version_id: None,
+                artifact_id: crate::logical_artifact_id("p", "path:figures/a.png"),
+                project_id: "p".into(),
+                root_frame_id: "f".into(),
+                filename: "a.png".into(),
+                content_type: "image/png".into(),
+                storage_path: "snapshots/a.png".into(),
+                logical_key: Some("path:figures/a.png".into()),
+                size_bytes: Some(8),
+                checksum: Some("a".repeat(64)),
+                producing_run_id: None,
+                env_snapshot_hash: None,
+                materialization: ArtifactMaterialization::Snapshot,
+                capture_timing: ArtifactCaptureTiming::AtCreation,
+            })
+            .await
+            .unwrap();
+        let binding = store
+            .save_evidence_binding(&EvidenceBindingDraft {
+                id: "figure".into(),
+                revision_id: "draft".into(),
+                item_id: None,
+                source_kind: EvidenceSourceKind::ArtifactVersion,
+                source_id: version,
+                purpose: String::new(),
+                supported_claim_item_id: None,
+                selection_state: EvidenceSelectionState::Selected,
+                visibility: EvidenceVisibility::Private,
+            })
+            .await
+            .unwrap();
+        let summary = lineage_summary(&store, &binding).await.unwrap();
+        assert_eq!(summary.producing_run_id, None);
+        assert_eq!(summary.producing_execution_id.as_deref(), Some("cell"));
+        assert_eq!(summary.producing_session_id.as_deref(), Some("f"));
+        assert_eq!(summary.path.as_deref(), Some("figures/a.png"));
+        assert_eq!(summary.input_labels, ["data/counts.csv"]);
+        assert_eq!(summary.run_input_count, 1);
+        assert_eq!(summary.code_labels, ["python #4"]);
+        // Matched by path and time alone, so never exact.
+        assert_eq!(summary.quality, LineageConfidence::Likely);
+
+        store
+            .record_execution_outputs(
+                "cell",
+                &[crate::ExecutionOutput {
+                    path: "figures/a.png".into(),
+                    sha256: "b".repeat(64),
+                    size_bytes: 8,
+                }],
+            )
+            .await
+            .unwrap();
+        // It is known now that this code left something else there.
+        let summary = lineage_summary(&store, &binding).await.unwrap();
+        assert_eq!(summary.producing_execution_id, None);
+        assert_eq!(summary.quality, LineageConfidence::Uncertain);
+    }
 }

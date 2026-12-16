@@ -3154,4 +3154,73 @@ mod tests {
         drop(store);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[tokio::test]
+    async fn a_figure_made_in_a_conversation_freezes_with_its_code_and_a_warning() {
+        let (root, store) = fixture("conversation_figure").await;
+        std::fs::create_dir_all(root.join("figures")).unwrap();
+        let source = root.join("figures/a.png");
+        std::fs::write(&source, b"png").unwrap();
+        let captured = capture_file(&root, &source, SnapshotPolicy::Always).unwrap();
+        store
+            .insert_execution_log(&wisp_store::ExecLog {
+                id: "cell".into(),
+                frame_id: "frame".into(),
+                cell_index: 1,
+                tool: "python".into(),
+                language: "python".into(),
+                source: "plot()".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: vec!["figures/a.png".into()],
+                files_read: vec!["data/counts.csv".into()],
+                env_hash: None,
+            })
+            .await
+            .unwrap();
+        let version = store
+            .save_artifact_version(&ArtifactVersionDraft {
+                version_id: Some("version-1".into()),
+                artifact_id: "artifact".into(),
+                project_id: "project".into(),
+                root_frame_id: "frame".into(),
+                filename: "a.png".into(),
+                content_type: "image/png".into(),
+                storage_path: captured.storage_path,
+                logical_key: Some("path:figures/a.png".into()),
+                size_bytes: Some(captured.size_bytes as i64),
+                checksum: Some(captured.checksum),
+                producing_run_id: None,
+                env_snapshot_hash: None,
+                materialization: ArtifactMaterialization::Snapshot,
+                capture_timing: ArtifactCaptureTiming::AtCreation,
+            })
+            .await
+            .unwrap();
+        publication_with_item(&store, PublicationItemKind::Figure).await;
+        select_evidence(&store, EvidenceSourceKind::ArtifactVersion, &version).await;
+        let outcome = freeze_publication_revision_in_store(&store, "revision", public_policy())
+            .await
+            .unwrap();
+        let codes = |findings: &[PublicationReadinessFinding]| -> Vec<String> {
+            findings
+                .iter()
+                .map(|finding| finding.code.clone())
+                .collect()
+        };
+        assert!(outcome.frozen, "{:?}", codes(&outcome.readiness.blockers));
+        assert!(codes(&outcome.readiness.warnings).contains(&"produced_in_conversation".into()));
+        let manifest: Value = serde_json::from_str(&outcome.readiness.manifest_json).unwrap();
+        assert_eq!(manifest["executions"][0]["id"], "cell");
+        assert_eq!(manifest["executions"][0]["source_text"], "plot()");
+        assert_eq!(
+            manifest["executions"][0]["files_read"],
+            json!(["data/counts.csv"])
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
