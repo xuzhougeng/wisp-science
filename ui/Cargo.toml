@@ -38,3 +38,7 @@ inherits = "release"
 # Provenance and removal criteria: vendor/leptos_reactive/WISP-PATCH.md.
 [patch.crates-io]
 leptos_reactive = { path = "../vendor/leptos_reactive" }
+# Published leptos_dom 0.6.15 takes every row of a keyed list out of the DOM
+# and puts it back when rows are added above them.
+# Provenance and removal criteria: vendor/leptos_dom/WISP-PATCH.md.
+leptos_dom = { path = "../vendor/leptos_dom" }

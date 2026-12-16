@@ -171,12 +171,17 @@ test("an enlarged image goes into the paper as a figure of its own", async ({ pa
   await expect(page.getByTestId("paper-card")).toHaveCount(2);
 });
 
+/** The sidebar folds just after the window narrows, so measure until it has. */
+async function fits(page: Page, pane: string) {
+  await expect.poll(() => page.locator(pane).evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+}
+
 test("the board fits narrow and wide panes", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
   for (const width of [2560, 1280, 900, 600]) {
     await page.setViewportSize({ width, height: 900 });
-    expect(await page.locator(".publication-page").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await fits(page, ".publication-page");
     await expect(page.getByRole("button", { name: "Add umap.png to the paper" })).toBeVisible();
   }
 });
@@ -299,7 +304,7 @@ test("the paper and the assistant both fit narrow and wide windows", async ({ pa
   for (const width of [2560, 1440, 1100, 900, 640]) {
     await page.setViewportSize({ width, height: 900 });
     for (const pane of [".publication-page", ".workspace-main > .center"]) {
-      expect(await page.locator(pane).evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await fits(page, pane);
     }
     await expect(composer(page)).toBeInViewport();
     await expect(chatToggle(page)).toBeInViewport();

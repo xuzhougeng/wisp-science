@@ -11908,8 +11908,9 @@ test("credential services explain their behavior and open official setup links",
   await enterApp(page);
   await openSettingsSection(page, "Credentials");
 
-  // TypeSafe is configured under Settings → Models → Decision model now.
-  await expect(page.locator("[data-credential-service]")).toHaveCount(4);
+  // TypeSafe is configured under Settings → Models → Decision model now, and
+  // InfiniSynapse and SCIMaster are set up with their own command-line tools.
+  await expect(page.locator("[data-credential-service]")).toHaveCount(2);
   await page.locator('[data-credential-service="openalex"]').click();
   await expect(page.locator(".cred-help-trigger")).toHaveCount(1);
   const openAlexHelp = page.getByRole("button", { name: "OpenAlex: About this credential" });
@@ -15003,6 +15004,9 @@ test("a multi-megabyte transcript stays interactive while an answer streams", as
   await page.goto(`/?mockLongPages=1&mockLongRows=160&mockLongRowBytes=${32 * 1024}`);
   await page.locator(".proj-card-main").first().click();
   await expect(page.getByText(/Window page 0 row 159/)).toBeVisible({ timeout: 15_000 });
+  // The newest turns are drawn first and the earlier ones added above them.
+  // Stream over the whole 20-turn window, not while it is still filling.
+  await expect(page.locator("#chat-thread [data-user-index]")).toHaveCount(20, { timeout: 60_000 });
   const historicAssistant = page.locator(".msg.assistant", {
     hasText: /Window page 0 row 159/,
   });

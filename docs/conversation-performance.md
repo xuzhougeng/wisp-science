@@ -205,6 +205,13 @@ The path-check frames got worse in this run: its reply re-renders every
 Markdown block, and that can now land during the fill. The final row count of
 the last conversation was the same before and after.
 
+Rows already on screen stay in the DOM while earlier ones are added above them.
+Published `leptos_dom` 0.6.15 took every kept row out and put it back on each
+step, so a step laid out the whole window again and cost more the fuller it was;
+`vendor/leptos_dom/WISP-PATCH.md` describes the override. With twenty 32 KB
+replies (debug build, Chrome on macOS) the fill took 27 s before the override
+and 7.5 s after, about the same as drawing the window at once.
+
 ## Event-log reads by kind (2026-12)
 
 With the stage timings in place, a load of a 24,974-event conversation on

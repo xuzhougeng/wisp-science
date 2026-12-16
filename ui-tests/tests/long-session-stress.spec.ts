@@ -29,6 +29,9 @@ function composer(page: Page) {
 test("idle long-session thread stays DOM-stable", async ({ page }) => {
   await enterApp(page, "/?mockLongPages=8&mockLongRows=40&mockLongRowBytes=2048");
   await expect(page.getByText(/Window page 0 row 39/)).toBeVisible({ timeout: 15_000 });
+  // Opening a conversation draws the newest turns first and adds the earlier
+  // ones over the next frames. The thread is idle once all 20 turns are there.
+  await expect(page.locator("#chat-thread [data-user-index]")).toHaveCount(20);
 
   // Any run polling or projection epoch that still rebuilds rows shows up as
   // chat DOM mutations. A few are tolerated (clock labels), a storm is not.

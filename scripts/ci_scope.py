@@ -33,7 +33,7 @@ def scopes_for_path(path):
         return APPLICATIONS
     if path.startswith("crates/"):
         return BACKEND
-    if path.startswith("vendor/leptos_reactive/"):
+    if path.startswith(("vendor/leptos_reactive/", "vendor/leptos_dom/")):
         return {"ui"}
     if path.startswith("vendor/tao/"):
         return {"rust", "desktop"}

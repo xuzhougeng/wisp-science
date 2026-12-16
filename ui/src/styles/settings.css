@@ -2308,7 +2308,8 @@ button.workflow-graph-port.output {
   grid-row: 2;
   justify-self: start;
 }
-.settings-toolbar > button {
+.settings-toolbar > button,
+.environment-group-head button {
   font: inherit;
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 500;
@@ -2321,7 +2322,8 @@ button.workflow-graph-port.output {
   white-space: nowrap;
   transition: border-color .12s ease, color .12s ease, background .12s ease;
 }
-.settings-toolbar > button:hover {
+.settings-toolbar > button:hover,
+.environment-group-head button:hover {
   color: var(--text);
   border-color: var(--text-faint);
   background: var(--bg-elev);

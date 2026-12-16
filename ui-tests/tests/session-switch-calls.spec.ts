@@ -88,8 +88,10 @@ async function calls(page: Page, cmd: string, sessionId?: string) {
 async function fullPermissionChecked(page: Page) {
   await page.getByRole("button", { name: "Agent options" }).click();
   const menu = page.getByRole("menu", { name: "Agent options" });
+  // The checkbox itself is a zero-size input behind the drawn switch, so wait
+  // for the row that shows it.
+  await expect(menu.locator("label.agent-menu-row", { hasText: "Full Permission" })).toBeVisible();
   const toggle = menu.getByTestId("full-permission-toggle");
-  await expect(toggle).toBeVisible();
   const checked = await toggle.isChecked();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
