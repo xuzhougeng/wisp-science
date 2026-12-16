@@ -1351,6 +1351,30 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_attachment_the_code_read_counts_as_an_input() {
+        let project = Project::new().await;
+        project.write("uploads/counts.csv", b"1,2");
+        project.write("uploads/other.csv", b"1,2");
+        let code = "plot(read.csv('uploads/counts.csv'))";
+        let capture = wisp_core::provenance::Capture::begin(&project.root, Some("f"), code).await;
+        project.write("a.png", b"png");
+        let record = capture.finish("r", "", true, &[]).await.unwrap();
+        let read: Vec<&str> = record.files_read.iter().map(String::as_str).collect();
+        project
+            .execute("one", code, &read, &[("a.png", b"png")])
+            .await;
+        project.place(&["a.png"], Place::default()).await;
+
+        project.write("uploads/other.csv", b"3,4");
+        assert_eq!(project.changed_inputs("a.png").await, Vec::<String>::new());
+        project.write("uploads/counts.csv", b"3,4");
+        assert_eq!(
+            project.changed_inputs("a.png").await,
+            ["uploads/counts.csv"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_run_s_figure_is_compared_with_the_inputs_the_run_was_given() {
         let project = Project::new().await;
         project.write("data/counts.csv", b"1,2");

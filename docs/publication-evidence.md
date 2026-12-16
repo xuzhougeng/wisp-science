@@ -140,6 +140,11 @@ to date:
   as an input itself, but not what it opens.
 - A path in a branch of the script that did not run counts too. One that the
   script only writes, prints or has in a comment does not.
+- Attachments count like other project files when they are read in the project's
+  `uploads/` folder (up to 5,000 entries). Attaching a newer copy of a file
+  keeps it under a new name beside the old one, which is therefore not a change:
+  have the figure made from the new copy. Code that writes to `uploads/` is not
+  recorded as having made the file.
 - Only direct inputs are compared. Data behind an intermediate table counts once
   that table is made again.
 - Files over 64 MiB that conversation code read, files outside the project, and
