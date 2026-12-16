@@ -668,6 +668,7 @@
 .exploration-banner button:disabled { opacity: .5; cursor: default; }
 .exploration-banner button.primary { background: var(--clay); color: var(--on-clay); border-color: var(--clay); }
 .exploration-banner button.danger-text { color: var(--err); }
+.session-result-banner-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .exploration-banner.browser-offline,
 .exploration-banner.excerpt-selection,
 .exploration-banner.database-recovery,

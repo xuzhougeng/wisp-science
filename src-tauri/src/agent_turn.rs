@@ -1178,6 +1178,10 @@ async fn send_message_inner_with_continuation(
                 {
                     agent.add_tool(tool);
                 }
+                agent.add_tool(Box::new(crate::handoff::PrepareHandoffTool::new(
+                    state.store.clone(),
+                    frame_id.clone(),
+                )));
                 // An agent-opened branch is a `/fork` of this conversation and
                 // keeps its limits: never from a branch, never inside an
                 // exploration (above), never from a subagent.

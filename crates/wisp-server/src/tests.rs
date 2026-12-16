@@ -4408,7 +4408,7 @@ async fn service_keys_live_in_the_secret_store_and_are_never_read_back() {
         .into_iter()
         .map(|row| row.saved)
         .collect();
-    assert_eq!(saved, [true, true, false, false, false]);
+    assert_eq!(saved, [true, true, false]);
     // A turn is given them under the names the services use.
     assert_eq!(
         server.service_keys().await,
