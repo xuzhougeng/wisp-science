@@ -28,6 +28,22 @@ pub fn scoped_logical_artifact_id(project_id: &str, scope_key: &str, logical_key
     format!("artifact-{}", &hex::encode(digest.finalize())[..32])
 }
 
+fn version_context_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ArtifactVersionContext> {
+    let project_id = row.try_get("project_id")?;
+    let root_frame_id = row.try_get("root_frame_id")?;
+    let filename = row.try_get("filename")?;
+    let logical_key = row.try_get("logical_key")?;
+    let latest_version_id = row.try_get("latest_version_id")?;
+    Ok(ArtifactVersionContext {
+        version: artifact_version_from_row(row)?,
+        project_id,
+        root_frame_id,
+        filename,
+        logical_key,
+        latest_version_id,
+    })
+}
+
 impl Store {
     pub async fn artifact_visible_in_scope(
         &self,
@@ -474,22 +490,68 @@ impl Store {
         .bind(version_id)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            let project_id = row.try_get("project_id")?;
-            let root_frame_id = row.try_get("root_frame_id")?;
-            let filename = row.try_get("filename")?;
-            let logical_key = row.try_get("logical_key")?;
-            let latest_version_id = row.try_get("latest_version_id")?;
-            Ok(ArtifactVersionContext {
-                version: artifact_version_from_row(row)?,
-                project_id,
-                root_frame_id,
-                filename,
-                logical_key,
-                latest_version_id,
-            })
+        row.map(version_context_from_row).transpose()
+    }
+
+    /// Every version of the project's own results at `path`, newest first,
+    /// whichever way the file was registered.
+    pub async fn result_versions_at_path(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<Vec<ArtifactVersionContext>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.result_versions_at_path(project_id, path)).await;
+        }
+        let rows = sqlx::query(
+            "SELECT version.id,version.artifact_id,version.version_number,\
+                    version.content_type,version.storage_path,version.size_bytes,version.checksum,\
+                    version.parent_version_id,version.producing_run_id,\
+                    version.env_snapshot_hash,version.materialization,version.capture_timing,\
+                    version.created_at,artifact.project_id,artifact.root_frame_id,\
+                    artifact.filename,artifact.logical_key,artifact.latest_version_id \
+             FROM artifact_versions version \
+             JOIN artifacts artifact ON artifact.id=version.artifact_id \
+             WHERE artifact.project_id=? AND artifact.exploration_id IS NULL \
+               AND artifact.logical_key IN (?,?) \
+             ORDER BY version.created_at DESC,version.version_number DESC,version.id",
+        )
+        .bind(project_id)
+        .bind(format!("path:{path}"))
+        .bind(if cfg!(windows) {
+            format!("source:{}", path.to_ascii_lowercase())
+        } else {
+            format!("source:{path}")
         })
-        .transpose()
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(version_context_from_row).collect()
+    }
+
+    /// The newest version of each of the project's own results, newest first.
+    pub async fn latest_project_results(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ArtifactVersionContext>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.latest_project_results(project_id)).await;
+        }
+        let rows = sqlx::query(
+            "SELECT version.id,version.artifact_id,version.version_number,\
+                    version.content_type,version.storage_path,version.size_bytes,version.checksum,\
+                    version.parent_version_id,version.producing_run_id,\
+                    version.env_snapshot_hash,version.materialization,version.capture_timing,\
+                    version.created_at,artifact.project_id,artifact.root_frame_id,\
+                    artifact.filename,artifact.logical_key,artifact.latest_version_id \
+             FROM artifacts artifact \
+             JOIN artifact_versions version ON version.id=artifact.latest_version_id \
+             WHERE artifact.project_id=? AND artifact.exploration_id IS NULL \
+             ORDER BY version.created_at DESC,version.id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(version_context_from_row).collect()
     }
 
     pub async fn get_latest_artifact_version_context(

@@ -27,6 +27,8 @@ async function open(page: Page, mode: "cards" | "new" | "draft", locale = "en") 
   }, mode);
   await page.locator(".sidebar").getByRole("button", { name: /^(Publication|论文整理)$/ }).click();
   await expect(page.getByTestId("publication-workspace")).toBeVisible();
+  // The page opens on the paper's figures and tables; these layouts are about evidence.
+  if (mode !== "new") await page.locator(".publication-page-tabs").getByRole("button", { name: /^(Evidence|来源明细)$/ }).click();
 }
 
 // The bind form is only reached from "Use in publication" on an artifact or a
@@ -101,10 +103,13 @@ test("new publication form stays readable on wide displays and stacks in smaller
     }
     await shot(page, `new-publication-${width}`);
   }
+  await expect(page.getByTestId("publication-found")).toContainText("3 个图表");
   await page.getByTestId("publication-new-title").fill("根系生长研究");
   await page.locator(".publication-create-fields button").click();
   await expect(page.locator(".publication-create")).toHaveCount(0);
-  await expect(page.getByTestId("publication-evidence-hint")).toContainText("用于论文");
+  // A new paper starts on its figures, with the project's results ready to place.
+  await expect(page.locator(".publication-page-tabs button.active")).toHaveText("图表");
+  await expect(page.getByTestId("paper-pool-row")).toHaveCount(3);
   await expect(page.getByTestId("add-publication-evidence")).toHaveCount(0);
 });
 
@@ -115,7 +120,7 @@ test("a draft revision explains how evidence is attached instead of offering a s
   const workspace = page.getByTestId("publication-workspace");
   await expect(workspace.locator(".publication-page-tabs button.active")).toHaveText("Evidence");
   const hint = workspace.getByTestId("publication-evidence-hint");
-  await expect(hint).toHaveText("Ask the assistant in a conversation to set a file as evidence for this paper, or choose “Use in publication” on an artifact or a run.");
+  await expect(hint).toHaveText("Add results on the “Figures & tables” tab, ask the assistant in a conversation, or choose “Use in publication” on a file or a run.");
   await expect(hint).toBeInViewport({ ratio: 1 });
   await expect(workspace.getByRole("button", { name: "Add evidence" })).toHaveCount(0);
   await expect(workspace.getByTestId("add-publication-evidence")).toHaveCount(0);
@@ -136,7 +141,7 @@ test("the binding form stays readable on wide displays and narrow layouts remain
   for (const width of [1280, 900, 600]) {
     await page.setViewportSize({ width, height: 900 });
     await fits(page);
-    await expect(page.getByRole("button", { name: "Bind exact evidence" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add to paper" })).toBeVisible();
   }
   // Cancel returns to the evidence page the form was opened over.
   await binding.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -170,11 +175,12 @@ test("the binding form replaces the evidence content in view and shows the value
   await expect(page.locator(".publication-workspace-grid")).toBeHidden();
   await expect(binding).toContainText("plddt_profile.png");
   await expect(binding).toBeInViewport({ ratio: 1 });
-  await expect(page.getByRole("button", { name: "Bind exact evidence" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("button", { name: "Add to paper" })).toBeInViewport({ ratio: 1 });
   await fits(page);
   await shot(page, "binding-form-1440");
   // Dropdowns show the values that will be saved, not their first option.
   const selects = binding.locator("select");
+  await expect(selects.nth(1)).toHaveValue("new-item");
   await expect(selects.nth(0)).toHaveValue("publication-revision-1");
   await expect(selects.nth(3)).toHaveValue("selected");
   await expect(selects.nth(4)).toHaveValue("private");

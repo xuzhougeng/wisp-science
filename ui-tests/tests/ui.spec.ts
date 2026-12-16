@@ -7870,7 +7870,7 @@ test("Run surface binds an exact publication evidence source", async ({ page }) 
   await expect(dialog).toContainText("Kinase screen QC");
   await expect(runsModal).toHaveCount(0);
   await dialog.locator("textarea").fill("Methods parameters and QC evidence");
-  await dialog.getByRole("button", { name: "Bind exact evidence" }).click();
+  await dialog.getByRole("button", { name: "Add to paper" }).click();
 
   await expect.poll(() => lastInvokeArgs(page, "bind_publication_evidence")).toMatchObject({
     input: {
@@ -8099,9 +8099,12 @@ test("publication is an independent project page and an artifact tile binds its 
   await expect(binding).toContainText("plddt_profile.png");
   await expect(page.locator(".publication-page-tabs button.active")).toHaveText("Evidence");
   await binding.locator("textarea").fill("Use the reviewed version for Figure 2B");
-  await binding.getByRole("button", { name: "Bind exact evidence" }).click();
-  await expect.poll(() => lastInvokeArgs(page, "bind_publication_evidence")).toMatchObject({input:{sourceKind:"artifact",sourceId:"art-profile",purpose:"Use the reviewed version for Figure 2B",visibility:"private"}});
+  await binding.getByRole("button", { name: "Add to paper" }).click();
+  await expect.poll(() => lastInvokeArgs(page, "bind_publication_evidence")).toMatchObject({input:{sourceKind:"artifact",sourceId:"art-profile",newItem:true,purpose:"Use the reviewed version for Figure 2B",visibility:"private"}});
   await expect(binding).toHaveCount(0);
+  // It became a figure of its own, so the page shows the paper's figures.
+  await expect(page.getByTestId("paper-card").filter({ hasText: "plddt_profile.png" })).toBeVisible();
+  await page.getByRole("button", { name: "Evidence", exact: true }).click();
   await expect(page.getByTestId("publication-evidence-card")).toContainText("Use the reviewed version");
 });
 
@@ -8152,6 +8155,7 @@ test("Frozen Publication is read-only and exposes exact source plus late-capture
   await openSidebarEntry(page, "Publication");
 
   const workspace = page.getByTestId("publication-workspace");
+  await workspace.getByRole("button", { name: "Evidence", exact: true }).click();
   await expect(workspace).toBeVisible();
   await workspace.locator(".publication-technical summary").click();
   await expect(workspace.getByTestId("publication-exact-source"))
@@ -8172,6 +8176,7 @@ test("Frozen Publication verifies a Run and surfaces environment plus comparator
   await openSidebarEntry(page, "Publication");
 
   const workspace = page.getByTestId("publication-workspace");
+  await workspace.getByRole("button", { name: "Evidence", exact: true }).click();
   await workspace.getByTestId("verify-publication-run").click();
   await expect.poll(() => lastInvokeArgs(page, "verify_publication_revision")).toMatchObject({
     input: {
@@ -15026,7 +15031,8 @@ test("branching from a paged transcript uses the global user-turn index", async 
   await page.goto("/?mockLongSession=1");
   await page.locator(".proj-card-main").first().click();
   const firstLoadedUser = page.locator(".msg.user", { hasText: "Newest page first question" });
-  await firstLoadedUser.getByRole("button", { name: "Branch" }).click();
+  // Above the fold of a thread that follows its latest row; see chat-scroll.ts.
+  await clickInChat(firstLoadedUser.getByRole("button", { name: "Branch" }));
 
   await expect.poll(() => lastInvokeArgs(page, "branch_session")).toMatchObject({
     sessionId: "long-session",
@@ -19673,6 +19679,101 @@ test("Ctrl+P imports Codex conversations from local, WSL, or SSH without rescann
   expect((await invokeArgsList(page, "list_codex_sessions")).length).toBe(scansBeforeImport);
   // Nothing left to import, so the bulk action is disabled.
   await expect(modal.getByRole("button", { name: "Import all" })).toBeDisabled();
+});
+
+test("an imported conversation's results are summarized and copied on demand", async ({ page }) => {
+  await enterApp(page);
+  await page.keyboard.press("Control+p");
+  const commandInput = page.locator("#action-palette-input");
+  await commandInput.fill("import codex");
+  await commandInput.press("Enter");
+  const dialog = page.locator(".codex-import-modal");
+  const row = dialog.locator(".codex-import-row").filter({ hasText: "Fix the renderer crash" });
+  await expect(row.getByRole("button", { name: "Results" })).toHaveCount(0);
+  await row.getByRole("button", { name: "Import", exact: true }).click();
+  await row.getByRole("button", { name: "Results" }).click();
+
+  const card = page.getByTestId("session-result-modal");
+  await expect(card).toContainText("Codex · gpu-server");
+  await expect(card).toContainText("From handoff: Rerun the DEG table");
+  const files = card.getByTestId("session-result-files");
+  const file = (name: string) => files.locator(".session-result-file").filter({ hasText: name });
+  // Only the requested deliverable that exists is proposed.
+  await expect(file("outputs/deg.csv").getByRole("checkbox")).toBeChecked();
+  await expect(file("outputs/report.md")).toContainText("Not found");
+  await expect(file("outputs/report.md").getByRole("checkbox")).toBeDisabled();
+  for (const name of ["run.py", "figures/volcano.pdf", "counts.h5ad"]) {
+    await expect(file(name).getByRole("checkbox")).not.toBeChecked();
+  }
+  await expect(card).toContainText("1 selected, 2.0 KB");
+  // Checkbox, name and size share one line.
+  const [checkboxBox, sizeBox] = await Promise.all([
+    file("run.py").getByRole("checkbox").boundingBox(),
+    file("run.py").locator(".session-result-file-size").boundingBox(),
+  ]);
+  expect(Math.abs(checkboxBox!.y - sizeBox!.y)).toBeLessThan(10);
+  expect(sizeBox!.x).toBeGreaterThan(checkboxBox!.x + 100);
+  expect(await invokeArgsList(page, "summarize_external_session")).toHaveLength(0);
+  expect(await invokeArgsList(page, "sync_external_session_outputs")).toHaveLength(0);
+
+  await card.getByRole("button", { name: "Summarize with AI" }).click();
+  await expect(card).toContainText("412 genes pass at FDR 0.05.");
+  await expect(card).toContainText("The report was not written");
+  await expect(file("figures/volcano.pdf")).toContainText("Volcano plot");
+  await expect(file("figures/volcano.pdf").getByRole("checkbox")).toBeChecked();
+
+  // One file fails without stopping the others, and stays selected.
+  await file("run.py").getByRole("checkbox").check();
+  await file("run.py").evaluate((row) => ((row as any).__rowProbe = true));
+  await card.getByRole("button", { name: "Copy to project" }).click();
+  await expect(file("outputs/deg.csv")).toContainText("In project");
+  await expect(file("figures/volcano.pdf")).toContainText("In project");
+  await expect(files.getByRole("alert")).toContainText("was changed in this project and was not replaced");
+  await expect(file("run.py").getByRole("checkbox")).toBeChecked();
+  expect(await invokeArgsList(page, "sync_external_session_outputs")).toHaveLength(3);
+  // Copying updates rows in place; a rebuilt list would lose the scroll position.
+  expect(await file("run.py").evaluate((row) => (row as any).__rowProbe === true)).toBe(true);
+
+  // Large data stays on the server as a link.
+  await file("run.py").getByRole("checkbox").uncheck();
+  await file("counts.h5ad").getByRole("checkbox").check();
+  await card.getByRole("button", { name: "Link only" }).click();
+  await expect(file("counts.h5ad")).toContainText("Linked");
+  await expect.poll(() => lastInvokeArgs(page, "sync_external_session_outputs"))
+    .toMatchObject({ paths: ["/data/run1/counts.h5ad"], link: true });
+
+  await card.getByRole("button", { name: "Open conversation" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  const banner = page.getByTestId("session-result-banner");
+  await expect(banner).toContainText("412 genes pass at FDR 0.05.");
+  await banner.getByRole("button", { name: "Results" }).click();
+  await expect(card).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+});
+
+test("Escape closes the result card before the import dialog under it", async ({ page }) => {
+  await enterApp(page);
+  await page.keyboard.press("Control+p");
+  const commandInput = page.locator("#action-palette-input");
+  await commandInput.fill("import codex");
+  await commandInput.press("Enter");
+  const dialog = page.locator(".codex-import-modal");
+  await dialog.locator(".codex-import-row.imported").getByRole("button", { name: "Results" }).click();
+  await expect(page.getByTestId("session-result-modal")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("session-result-modal")).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("a conversation that was not imported shows no result banner", async ({ page }) => {
+  await enterApp(page, "/?mockAgentWorkflow=1");
+  await expect.poll(async () => (await invokeArgsList(page, "external_session_result")).length)
+    .toBeGreaterThan(0);
+  await expect(page.getByTestId("session-result-banner")).toHaveCount(0);
 });
 
 test("Ctrl+P imports paged Claude Code conversations into the claude group", async ({ page }) => {

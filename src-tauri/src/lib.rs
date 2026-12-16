@@ -51,6 +51,7 @@ mod dispatch;
 mod docx_review;
 mod dynamic_workflow;
 mod exploration_commands;
+mod handoff;
 #[cfg(target_os = "macos")]
 mod mac_notifications;
 mod native_assistant;
@@ -153,6 +154,7 @@ mod session_context_tool;
 mod session_controls;
 mod session_export;
 mod session_import;
+mod session_intake;
 mod settings_commands;
 mod share_social;
 mod side_chat;
@@ -8423,6 +8425,10 @@ pub fn run() {
             codex_import::preview_claude_session,
             codex_import::import_codex_sessions,
             codex_import::import_claude_sessions,
+            session_intake::external_session_result,
+            session_intake::list_external_session_outputs,
+            session_intake::sync_external_session_outputs,
+            session_intake::summarize_external_session,
             project_sync::sync_project,
             project_sync::enable_project_folder_sync,
             project_sync::resolve_project_sync,
@@ -8443,6 +8449,11 @@ pub fn run() {
             publication_commands::clone_publication_revision,
             publication_commands::save_publication_waiver,
             publication_commands::verify_publication_revision,
+            publication_commands::list_paper_results,
+            publication_commands::place_paper_result,
+            publication_commands::change_paper_item,
+            publication_commands::change_paper_evidence,
+            publication_commands::export_paper,
             publication_capsule::build_publication_capsule,
             publication_freeze::freeze_publication_revision,
             publication_freeze::check_publication_revision,

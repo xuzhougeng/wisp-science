@@ -52,7 +52,8 @@ Agent 读写项目文件、执行 shell，并按需加载 Skills（`SKILL.md`）
 
 通过内置 MCP 访问 PubMed、GEO 等约 80 个数据库。离线预览 notebook、PDF、Office
 和图片。[探索分支](docs/exploration-branches.zh-CN.md)让你试一条方向而不改主线。
-[出版工作区](docs/publication-evidence.md)把稿件修订冻成可验证的证据胶囊。
+[出版工作区](docs/publication-evidence.md)把论文的图表和生成它们的代码归到一起，导出投稿材料，
+也能把稿件修订冻成可验证的证据胶囊。
 
 **会记忆的工作台**
 

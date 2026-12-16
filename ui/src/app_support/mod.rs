@@ -10,7 +10,7 @@ use crate::bindings::{
 };
 use crate::dto::*;
 use crate::i18n::{document_locale, localize_backend, t, tf, use_locale, Locale};
-use crate::publication::PublicationEvidenceSource;
+use crate::publication::{previewed_evidence, PublicationEvidenceSource};
 use crate::text::{
     decode_href, dom_value, event_target_value, extract_href_from_tag, fasta_seq_count,
     fenced_blocks, file_kind, format_bytes, format_duration_ms, html_escape, ime_composing,
@@ -52,6 +52,7 @@ mod projects;
 mod runtime;
 mod session_import;
 mod session_notice;
+mod session_result;
 mod sessions;
 mod settings;
 mod share;
@@ -79,6 +80,7 @@ pub(crate) use projects::*;
 pub(crate) use runtime::*;
 pub(crate) use session_import::*;
 pub(crate) use session_notice::*;
+pub(crate) use session_result::*;
 pub(crate) use sessions::*;
 pub(crate) use settings::*;
 pub(crate) use share::*;

@@ -27,6 +27,7 @@ mod pet;
 mod project_chat_search;
 mod project_landing;
 mod publication;
+mod publication_board;
 mod research;
 mod research_archive;
 mod research_calendar;
@@ -1266,6 +1267,9 @@ fn App() -> impl IntoView {
     let show_projects = create_rw_signal(true); // app lands on the Projects screen
     let show_library = create_rw_signal(false);
     let show_session_import = create_rw_signal(None::<SessionImportProvider>);
+    // Imported conversation whose result card is open; it can sit above the
+    // import dialog.
+    let session_result_open = create_rw_signal(None::<String>);
     let library_items = create_rw_signal::<Vec<LibraryItemSummary>>(vec![]);
     let session_library_items = create_rw_signal::<Vec<LibraryItem>>(vec![]);
     let refresh_library_items = Callback::new(move |_: ()| {
@@ -2340,8 +2344,11 @@ fn App() -> impl IntoView {
     // asks `list_artifacts` for the session too. Refetched when the session
     // changes and at each turn boundary, which is when new rows appear.
     let db_artifacts = create_rw_signal::<Vec<ArtifactInfo>>(vec![]);
+    // Bumped when files of an imported conversation arrive outside a turn.
+    let db_artifacts_epoch = create_rw_signal(0_u64);
     create_effect(move |_| {
         let _ = busy.get();
+        let _ = db_artifacts_epoch.get();
         let Some(session_id) = active_session.get() else {
             db_artifacts.set(vec![]);
             return;
@@ -11321,6 +11328,11 @@ fn App() -> impl IntoView {
             }
             return;
         }
+        if session_result_open.get().is_some() {
+            ev.prevent_default();
+            session_result_open.set(None);
+            return;
+        }
         if show_session_import.get().is_some() {
             ev.prevent_default();
             show_session_import.set(None);
@@ -13584,6 +13596,7 @@ fn App() -> impl IntoView {
         <SessionImportModal
             locale=locale
             open=show_session_import
+            open_result=session_result_open
             on_imported=Callback::new(move |_| {
                 refresh_sessions(
                     sessions,
@@ -13595,6 +13608,17 @@ fn App() -> impl IntoView {
                     project_lists_pending,
                 );
                 refresh_folders(folders);
+            })
+        />
+        <SessionResultModal
+            locale=locale
+            open=session_result_open
+            active_session=active_session
+            on_synced=Callback::new(move |_| db_artifacts_epoch.update(|epoch| *epoch += 1))
+            open_session=Callback::new(move |id: String| {
+                session_result_open.set(None);
+                show_session_import.set(None);
+                load_session.call(id);
             })
         />
         {move || show_library.get().then(|| view! {
@@ -14788,6 +14812,7 @@ fn App() -> impl IntoView {
                     }
                 }>
                 <div class="thread" id=CHAT_THREAD_ID data-model-view=move || model_view_active().to_string()>
+                    <SessionResultBanner locale=locale active_session=active_session open=session_result_open />
                     {move || active_session.get().and_then(|frame_id| {
                         let rows = explorations.get();
                         if let Some(summary) = rows.iter().find(|row| {
@@ -20260,6 +20285,13 @@ fn App() -> impl IntoView {
                         if let Some((path, name, kind)) = modal_image_nav.get_untracked().1 {
                             modal_artifact.set(Some((path, name, kind)));
                         }
+                    })
+                    on_use_in_publication=Callback::new(move |source| {
+                        modal_artifact.set(None);
+                        show_research_graph.set(false);
+                        show_projects.set(false);
+                        publication_binding_source.set(Some(source));
+                        show_publication_workspace.set(true);
                     })
                     on_close=Callback::new(move |_| modal_artifact.set(None))
                     on_open_center=Callback::new(move |(path, name, kind): ModalArtifact| {

@@ -1080,6 +1080,55 @@ impl Store {
         rows.into_iter().map(publication_item_from_row).collect()
     }
 
+    /// Gives the named items of a draft their new place among their siblings
+    /// and their new title, all at once.
+    pub async fn arrange_publication_items(
+        &self,
+        revision_id: &str,
+        placed: &[(String, i64, String)],
+    ) -> Result<()> {
+        if let Some(store) = self
+            .route_entity("publication_revisions", "id", revision_id)
+            .await?
+        {
+            return Box::pin(store.arrange_publication_items(revision_id, placed)).await;
+        }
+        if placed
+            .iter()
+            .any(|(_, ordinal, title)| *ordinal < 0 || title.trim().is_empty())
+        {
+            anyhow::bail!("Publication item requires title and ordinal");
+        }
+        let now = chrono::Utc::now().timestamp();
+        let mut tx = self.begin_write().await?;
+        draft_revision_project(&mut tx, revision_id).await?;
+        // Siblings never share a place, so everything that moves steps aside
+        // to a free one first.
+        for (step, (id, _, _)) in placed.iter().enumerate() {
+            let updated =
+                sqlx::query("UPDATE publication_items SET ordinal=? WHERE id=? AND revision_id=?")
+                    .bind(-1 - step as i64)
+                    .bind(id)
+                    .bind(revision_id)
+                    .execute(&mut *tx)
+                    .await?;
+            if updated.rows_affected() != 1 {
+                anyhow::bail!("Publication item not found");
+            }
+        }
+        for (id, ordinal, title) in placed {
+            sqlx::query("UPDATE publication_items SET ordinal=?,title=?,updated_at=? WHERE id=?")
+                .bind(ordinal)
+                .bind(title.trim())
+                .bind(now)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn delete_publication_item(&self, id: &str) -> Result<()> {
         if let Some(store) = self.route_entity("publication_items", "id", id).await? {
             return Box::pin(store.delete_publication_item(id)).await;

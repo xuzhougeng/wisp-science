@@ -215,13 +215,14 @@ can be imported into the current project without copy/paste (#464).
   time with the title, working directory, message count, and last activity.
   Use the search field to match a title, project path, session ID, or source
   path. Click a row to load a bounded preview of its first conversation turns.
-- **Import** copies the user/assistant turns into a regular Wisp session; the
-  original chronology is preserved in the sidebar ordering. Wisp creates or
+- **Import** copies the conversation, tool calls and their results included,
+  into a regular Wisp session; the original chronology is preserved in the sidebar ordering. Wisp creates or
   reuses a `codex` or `claude` group for newly imported sessions. The dialog
   keeps an item counter and progress bar visible until the import completes.
 - Re-importing is idempotent. If the source gained new turns since the last
   import, the row shows **Update** and importing fast-forwards the session; a
-  session that was continued inside Wisp is left untouched.
+  session that was continued inside Wisp is left untouched, and the import
+  result says how many were kept for that reason.
 - Discovery metadata is cached per app/source combination. Reopening the
   dialog or switching back to a source uses that cache; **Refresh** compares
   file size and modification time and only rereads metadata for changed files.
@@ -231,9 +232,69 @@ can be imported into the current project without copy/paste (#464).
   selected full transcript. Importing updates the visible row without starting
   another scan.
 - Codex context plumbing (AGENTS.md preamble, `<environment_context>` wrappers,
-  tool call records, reasoning items) is filtered out — only the conversation
-  itself is imported. Claude Code metadata rows are filtered while text,
-  tool-use calls, and tool results are retained.
+  reasoning items) and Claude Code metadata rows are filtered out. Text, tool
+  calls, and tool results are retained for both. Codex conversations imported
+  by earlier versions hold text only; they show **Update** and gain their tool
+  records when imported again.
+- Wisp records which machine and working directory a conversation came from,
+  and when it ran. Conversations imported earlier get this the next time their
+  source is listed.
+
+### Results of an imported conversation
+
+An imported conversation has a **Results** button, both in the import dialog
+and in the strip above the conversation. It opens a card for deciding what is
+worth keeping. Nothing is copied and no model is called until you ask.
+
+- **Files** lists what the conversation left behind, grouped by why a file is
+  listed: requested in the handoff (see below), written by the conversation
+  according to its tool records, changed in the working directory while it ran,
+  or changed after it ended. The last two are found by modification time, so
+  other programs' files can appear there. Hidden folders and dependency folders
+  are skipped, and the directory search is left out when the conversation ran
+  in the home folder.
+- **Copy to project** copies the selected files to
+  `imports/<date>-<codex|claude>-<id>/` and registers them as artifacts of the
+  conversation. Files outside its working directory go to `_outside/` in that
+  folder. A local conversation's file that is already inside the project stays
+  where it is and is only registered. A copy you have edited since is never
+  overwritten. Only requested deliverables and files the summary recommends are
+  preselected, and never files over 100 MB.
+- **Link only** (SSH) leaves the files on the server and lists them as remote
+  artifacts. Use it for large data.
+- **Summarize with AI** has the conversation's model read the transcript and write down
+  the goal, conclusion, key steps, and open points, and recommend files to
+  keep. The summary is saved with the conversation and marked when the
+  conversation has moved on since. Check key numbers against the files: the
+  model reads the transcript, not the files, and long transcripts are
+  shortened.
+
+The self-hosted Wisp server's own session import does not yet read Codex tool
+records or offer the result card.
+
+### Handing a task to Codex or Claude Code
+
+To have a standalone Codex or Claude Code take on a task, for example on a
+server, ask the agent in a Wisp conversation: "prepare a handoff so Codex on
+gpu-server can rerun this with the corrected design". It writes a package to
+`handoffs/<date>-<title>-<id>/` in the project:
+
+| Path | Content |
+| --- | --- |
+| `PROMPT.md` | Self-contained prompt: task, inputs, deliverables, how to report |
+| `files/` | Copies of the project files the task needs |
+| `outputs/` | Empty folder for the results |
+| `handoff.json` | What was packed and which deliverables are expected |
+
+Data that already lives on the server is named in the prompt, not copied.
+The reply gives the command that copies the package and the one that starts the
+agent. **You run both yourself**: Wisp starts nothing and uploads nothing, so
+logins, permissions, and sandboxing stay with you in that terminal.
+
+When the task is done, import the conversation as above. The prompt carries a
+`wisp-handoff:<id>` line; with it the result card names the handoff and lists
+its deliverables first, including those that are missing. A handoff is optional:
+conversations started without one have the same card.
 
 ## Troubleshooting
 

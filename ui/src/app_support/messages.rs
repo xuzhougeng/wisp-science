@@ -273,6 +273,7 @@ pub(crate) fn compose_icon(kind: &str) -> impl IntoView {
         // Sidebar "More": an outlined circle keeps the stroke weight of the nav icons beside it.
         "circle-ellipsis" => view! { <circle cx="12" cy="12" r="9"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="1" fill="currentColor" stroke="none"/> }.into_view(),
         "arrow-right" => view! { <path d="M5 12h14m-6-6 6 6-6 6"/> }.into_view(),
+        "arrow-down" => view! { <path d="m19 12-7 7-7-7"/><path d="M12 5v14"/> }.into_view(),
         "arrow-up" => view! { <path d="m5 12 7-7 7 7"/><path d="M12 19V5"/> }.into_view(),
         "minus" => view! { <path d="M5 12h14"/> }.into_view(),
         "type-increase" => view! { <path d="m2 18 5-13h2l5 13M4 13h8m4-3h6m-3-3v6"/> }.into_view(),
@@ -640,34 +641,7 @@ fn ArtifactThumb(path: Option<String>, kind: &'static str) -> impl IntoView {
     // in the document, independent of the reactive owner that started it.
     let dom_id = unique_dom_id("art-thumb");
     if let Some(path) = path.filter(|_| kind == "image") {
-        // Thumbnail-sized card: the shared downscaled blob URL also accepts
-        // the artifact:/version:/ssh:// spellings `load_file_content` does.
-        let dom_id_for_load = dom_id.clone();
-        spawn_local(async move {
-            let url = crate::bindings::media_thumbnail_url(&path, &dom_id_for_load)
-                .await
-                .as_string();
-            let Some(url) = url else { return };
-            let Some(el) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id(&dom_id_for_load))
-            else {
-                return;
-            };
-            let Some(img) = append_thumb_image(&el) else {
-                return;
-            };
-            // A failed load (e.g. its blob URL was evicted meanwhile) removes
-            // the img so the kind badge stays the fallback.
-            let img_for_error = img.clone();
-            let handler = wasm_bindgen::closure::Closure::once(move || {
-                if let Some(parent) = img_for_error.parent_element() {
-                    let _ = parent.remove_child(&img_for_error).ok();
-                }
-            });
-            let _ = img.add_event_listener_with_callback("error", handler.as_ref().unchecked_ref());
-            let _ = img.set_attribute("src", &url);
-        });
+        fill_thumbnail(path, dom_id.clone());
     }
     view! {
         <span class="message-artifact-thumb" id=dom_id.clone() data-kind=kind>
@@ -689,6 +663,38 @@ pub(crate) fn artifact_kind_icon(kind: &str) -> &'static str {
         "code" | "notebook" | "json" | "html" => "code",
         _ => "doc",
     }
+}
+
+/// Puts the thumbnail of the image at `path` into the element `dom_id` once it
+/// is there. An image that cannot be read leaves the element as it is.
+pub(crate) fn fill_thumbnail(path: String, dom_id: String) {
+    // Thumbnail-sized card: the shared downscaled blob URL also accepts
+    // the artifact:/version:/ssh:// spellings `load_file_content` does.
+    spawn_local(async move {
+        let url = crate::bindings::media_thumbnail_url(&path, &dom_id)
+            .await
+            .as_string();
+        let Some(url) = url else { return };
+        let Some(el) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id(&dom_id))
+        else {
+            return;
+        };
+        let Some(img) = append_thumb_image(&el) else {
+            return;
+        };
+        // A failed load (e.g. its blob URL was evicted meanwhile) removes
+        // the img so the kind badge stays the fallback.
+        let img_for_error = img.clone();
+        let handler = wasm_bindgen::closure::Closure::once(move || {
+            if let Some(parent) = img_for_error.parent_element() {
+                let _ = parent.remove_child(&img_for_error).ok();
+            }
+        });
+        let _ = img.add_event_listener_with_callback("error", handler.as_ref().unchecked_ref());
+        let _ = img.set_attribute("src", &url);
+    });
 }
 
 /// The `<img>` for a filled thumbnail is created lazily inside the thumb span,

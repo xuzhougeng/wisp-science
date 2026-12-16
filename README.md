@@ -56,7 +56,8 @@ PubMed, GEO, and ~80 other databases through bundled MCP servers. Offline
 previews for notebooks, PDFs, Office files, and images. Isolated
 [explorations](docs/exploration-branches.md) to try a direction without
 touching the mainline. A [Publication Workspace](docs/publication-evidence.md)
-that freezes manuscript revisions into verifiable Evidence Capsules.
+that collects the paper's figures and tables with the code behind them, exports
+them for submission, and freezes revisions into verifiable Evidence Capsules.
 
 **A workbench that remembers**
 
