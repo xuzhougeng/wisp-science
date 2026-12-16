@@ -14,6 +14,7 @@ pub mod orchestration;
 pub mod output;
 mod plan_progress;
 pub mod provenance;
+mod script_inputs;
 pub mod session_experience;
 pub mod session_locks;
 pub mod subagent;
