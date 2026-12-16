@@ -108,7 +108,7 @@ A file in the paper is then traced, in this order:
 
 Executions from before this was recorded have no checksums, so their figures are
 at most "likely". An execution known to have left other content is never named.
-The inputs shown are the files the code read, by path.
+The inputs shown are the files that the code, or a script it ran, read, by path.
 
 ### When a figure may need redoing
 
@@ -128,8 +128,18 @@ back does as well. An input that was deleted is not reported.
 This covers what is on record, so no notice is not a promise that a figure is up
 to date:
 
-- A file counts as read when its project path appears in the command or code. For
-  `Rscript plot.R` that is the script, not the data the script opens itself.
+- A file counts as read when its project path appears in the command or code, or
+  when an R, Python or shell script that the command or code ran opens it. Wisp
+  finds the latter by reading the script, not by watching it run, so it sees a
+  path that is written out or put together from constants, such as
+  `file.path("data", "counts.csv")` or `DATA / "counts.csv"`. It does not see one
+  that depends on an argument, a loop, a configuration file or a listing of a
+  folder. R Markdown, notebooks and other languages are not looked into.
+- Scripts started with `source()` or from a shell script are followed, up to 16
+  for one call and 512 KB each. An imported Python module of the project counts
+  as an input itself, but not what it opens.
+- A path in a branch of the script that did not run counts too. One that the
+  script only writes, prints or has in a comment does not.
 - Only direct inputs are compared. Data behind an intermediate table counts once
   that table is made again.
 - Files over 64 MiB that conversation code read, files outside the project, and
