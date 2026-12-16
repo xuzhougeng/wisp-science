@@ -1,12 +1,13 @@
 import { test, expect, type Page } from "@playwright/test";
 import { tauriMock } from "./mock-tauri";
+import { openSidebarEntry } from "./sidebar-nav";
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(tauriMock); });
 
 async function open(page: Page, query = "mockPublication=draft") {
   await page.goto(`/?${query}&mockLocale=en`);
   await page.locator(".proj-card-main").first().click();
-  await page.locator(".sidebar").getByRole("button", { name: "Publication", exact: true }).click();
+  await openSidebarEntry(page, "Publication");
   await expect(page.getByTestId("paper-board")).toBeVisible();
 }
 
@@ -258,7 +259,7 @@ test("the assistant can start over, be put away, and stays open next time", asyn
   await expect(head).toBeVisible();
   await page.getByTestId("publication-close").click();
   await expect(head).toHaveCount(0);
-  await page.locator(".sidebar").getByRole("button", { name: "Publication", exact: true }).click();
+  await openSidebarEntry(page, "Publication");
   await expect(head).toBeVisible();
 
   // The conversation goes on in the full window.
@@ -274,7 +275,7 @@ test("closing the page goes back to the conversation it was opened from", async 
   await page.keyboard.press("Enter");
   await expect(page.locator(".thread")).toContainText("Before the paper");
   const before = (await calls(page, "send_message"))[0].sessionId;
-  await page.locator(".sidebar").getByRole("button", { name: "Publication", exact: true }).click();
+  await openSidebarEntry(page, "Publication");
   await chatToggle(page).click();
   await expect(page.getByTestId("paper-chat-start")).toBeVisible();
   await page.getByTestId("publication-close").click();
