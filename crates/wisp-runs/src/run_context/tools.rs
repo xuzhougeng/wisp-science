@@ -1,5 +1,6 @@
 use super::{
-    RunManager, RunPreflightReport, RunPreflightSpec, RunPreflightStatus, SubmitRunRequest,
+    prior_runs, RunManager, RunPreflightReport, RunPreflightSpec, RunPreflightStatus,
+    SubmitRunRequest,
 };
 use wisp_llm::ToolSchema;
 use wisp_tools::{Approval, Tool, ToolEnv, ToolResult};
@@ -25,6 +26,27 @@ impl RunInContextTool {
             frame_id,
         }
     }
+
+    /// What other conversations of the project already ran, and whether this
+    /// call comes from a conversation itself and not from a task it delegated.
+    async fn earlier_runs(
+        &self,
+        request: &SubmitRunRequest,
+        root: &std::path::Path,
+    ) -> anyhow::Result<Option<(prior_runs::Reminder, bool)>> {
+        let Some(frame_id) = self.frame_id.as_deref() else {
+            return Ok(None);
+        };
+        let (Some(scope), Some(root_frame)) = (
+            self.store.frame_state_scope(frame_id).await?,
+            self.store.root_frame_id(frame_id).await?,
+        ) else {
+            return Ok(None);
+        };
+        let reminder =
+            prior_runs::reminder(&self.store, &scope, &root_frame, request, root).await?;
+        Ok(reminder.map(|reminder| (reminder, root_frame == frame_id)))
+    }
 }
 
 #[async_trait::async_trait]
@@ -36,7 +58,7 @@ impl Tool for RunInContextTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             "run_in_context",
-            "Submit a persisted background Run in an execution context (`local`, `ssh:<alias>`, or `wsl:<distro>`). For Python/R work, declare a preflight to check the interpreter, explicit import modules/packages, project-relative files, and syntax before submission. Preflight never installs packages or executes the requested command as a dry run. Set wait_for_completion=true for direct model-free waiting, or submit normally and call monitor_run with the returned Run id to show an inline live card. After submission, call monitor_run directly without announcing that the Run was submitted or that you are waiting; the Run card communicates that state. If monitor_run returns wait_interrupted, the Run is still running: respond, then call monitor_run again with the same id. Do not resubmit. Never poll with get_run.",
+            "Submit a persisted background Run in an execution context (`local`, `ssh:<alias>`, or `wsl:<distro>`). For Python/R work, declare a preflight to check the interpreter, explicit import modules/packages, project-relative files, and syntax before submission. Preflight never installs packages or executes the requested command as a dry run. Set wait_for_completion=true for direct model-free waiting, or submit normally and call monitor_run with the returned Run id to show an inline live card. After submission, call monitor_run directly without announcing that the Run was submitted or that you are waiting; the Run card communicates that state. If monitor_run returns wait_interrupted, the Run is still running: respond, then call monitor_run again with the same id. Do not resubmit. Never poll with get_run. If the result has already_run, nothing was submitted because another conversation of the project ran this command: follow its next_action.",
             serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -45,6 +67,7 @@ impl Tool for RunInContextTool {
                     "title": { "type": "string", "description": "Short run title" },
                     "timeout_secs": { "type": "integer", "description": "Job wall timeout in seconds: 1s..7d (default 4h) for local, WSL, and SSH" },
                     "wait_for_completion": { "type": "boolean", "description": "Suspend this tool until the Run reaches a terminal state or mid-turn user guidance arrives, without consuming model tokens or repeatedly calling get_run (default false). If wait_interrupted, respond then call monitor_run to resume waiting." },
+                    "rerun": { "type": "boolean", "description": "Submit even though another conversation of this project already ran the same command (default false). Set it only after the user chose to run it again" },
                     "preflight": {
                         "type": "object",
                         "description": "Safe declarative Python/R environment checks performed before Run submission",
@@ -171,6 +194,26 @@ impl Tool for RunInContextTool {
                  `configure_ssh_trust` first when the user approves a direct trust edge."
             ));
         }
+        let rerun = args
+            .get("rerun")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let mut similar_runs = None;
+        let mut can_monitor = true;
+        if !rerun {
+            match self.earlier_runs(&request, env.project_root()).await {
+                Ok(Some((prior_runs::Reminder::Repeat(value), _))) => {
+                    return ToolResult::fail(value.to_string())
+                }
+                Ok(Some((prior_runs::Reminder::Similar(value), in_conversation))) => {
+                    similar_runs = Some(value);
+                    can_monitor = in_conversation;
+                }
+                Ok(None) => {}
+                // Only a reminder is lost; the Run itself is unaffected.
+                Err(error) => tracing::warn!("earlier Runs were not compared: {error}"),
+            }
+        }
         if !env.danger_auto_approve() {
             let danger = wisp_tools::safety::check_command_safety(&request.command);
             let exploration_external = if request.context_id != "local" {
@@ -280,9 +323,20 @@ impl Tool for RunInContextTool {
             }
         };
         match submission {
-            Ok(res) if wait_for_completion => {
+            // A note about earlier Runs is worth most before this one has cost
+            // its time, so return it now and leave the waiting to monitor_run.
+            Ok(res) if wait_for_completion && (similar_runs.is_none() || !can_monitor) => {
                 match wait_for_terminal(&self.store, &res.run_id, env).await {
-                    Ok((run, outcome)) => run_wait_result(run, outcome),
+                    Ok((run, outcome)) => {
+                        let mut result = run_wait_result(run, outcome);
+                        if let Some(similar) = similar_runs {
+                            if let Ok(mut value) = serde_json::from_str(&result.content) {
+                                merge(&mut value, similar);
+                                result.content = value.to_string();
+                            }
+                        }
+                        result
+                    }
                     Err(error) => ToolResult::fail(format!("run_in_context wait error: {error}")),
                 }
             }
@@ -291,10 +345,23 @@ impl Tool for RunInContextTool {
                 if let Some(report) = preflight_report {
                     value["preflight"] = serde_json::to_value(report).unwrap_or_default();
                 }
+                if let Some(similar) = similar_runs {
+                    merge(&mut value, similar);
+                    if wait_for_completion {
+                        value["next_action"] = "The Run is still running. Mention similar_runs to the user, then call monitor_run with this run_id to wait for it.".into();
+                    }
+                }
                 ToolResult::ok(value.to_string())
             }
             Err(e) => ToolResult::fail(format!("run_in_context error: {e}")),
         }
+    }
+}
+
+/// Add the fields of `extra` to the object `value`.
+fn merge(value: &mut serde_json::Value, extra: serde_json::Value) {
+    if let (Some(value), serde_json::Value::Object(extra)) = (value.as_object_mut(), extra) {
+        value.extend(extra);
     }
 }
 

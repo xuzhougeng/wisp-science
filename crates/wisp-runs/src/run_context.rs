@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 mod cleanup;
 mod harvest_remote;
 mod local_detached;
+mod prior_runs;
 mod remote;
 pub mod remote_files;
 mod tools;
@@ -2676,6 +2677,43 @@ fn contains_obvious_secret(value: &str) -> bool {
     .any(|marker| normalized.contains(marker))
 }
 
+/// Keep the text of the project scripts a Run starts, so a later Run can be
+/// told that the same work was done before. A failure never stops the Run.
+async fn keep_run_scripts(
+    store: &wisp_store::Store,
+    run: &wisp_store::RunRecord,
+    root: &Path,
+    command: &str,
+    input_refs: &[String],
+) {
+    let scripts = {
+        let (root, command, refs) = (root.to_path_buf(), command.to_string(), input_refs.to_vec());
+        let remote = run.context_id.starts_with("ssh:");
+        tokio::task::spawn_blocking(move || prior_runs::scripts_of(&root, &command, &refs, remote))
+            .await
+            .unwrap_or_default()
+    };
+    for script in scripts {
+        let kept = store
+            .save_run_code_snapshot(&wisp_store::RunCodeSnapshot {
+                id: format!("run-code:{}:script:{}", run.id, script.path),
+                run_id: run.id.clone(),
+                source_kind: "script".into(),
+                source_path: Some(script.path),
+                source_text: script.text,
+                checksum: script.checksum,
+                storage_path: None,
+                git_commit: None,
+                dirty_patch: None,
+                created_at: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        if let Err(error) = kept {
+            tracing::warn!(run_id = %run.id, "Run script was not kept: {error}");
+        }
+    }
+}
+
 async fn record_created_run_lineage(
     store: &wisp_store::Store,
     run: &wisp_store::RunRecord,
@@ -2711,6 +2749,10 @@ async fn record_created_run_lineage(
         })
         .await
         .map_err(|error| error.to_string())?;
+
+    if let Some(root) = root {
+        keep_run_scripts(store, run, root, command, input_refs).await;
+    }
 
     if input_refs.is_empty() {
         return Ok(());
