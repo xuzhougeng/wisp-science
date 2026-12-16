@@ -148,6 +148,21 @@ test("supported packages retain their actual release version", async ({ page }) 
   await expect(page.locator("#download-primary")).toHaveAttribute("href", /wisp-science_1\.12\.0_x64-setup\.exe$/);
 });
 
+test("Android shows its own release version, not the desktop's", async ({ page }) => {
+  const name = "wisp-science_1.30.0_android.apk";
+  const apk = { id: "android-universal-apk", tag: "android-v1.30.0", name, sha256: "a".repeat(64), size: 24000000,
+    key: `releases/android-v1.30.0/${"a".repeat(64)}/${name}` };
+  const own = { ...manifest, packages: [...manifest.packages.filter(asset => asset.id !== apk.id), apk] };
+  await page.route("https://wisp-science.sfl.bio/downloads/latest.json", route => route.fulfill({ json: own }));
+  await page.goto("/index.html?lang=en#download");
+  await page.locator("#download-os").selectOption("android");
+  await expect(page.locator("#release-status")).toHaveText("Available release v1.30.0");
+  await expect(page.locator("#download-primary")).toHaveAttribute("href", `https://wisp-science.sfl.bio/downloads/${apk.key}`);
+  await expect(page.locator("#download-github")).toHaveAttribute("href", `https://github.com/xuzhougeng/wisp-science/releases/download/android-v1.30.0/${name}`);
+  await page.locator("#download-os").selectOption("windows");
+  await expect(page.locator("#release-status")).toHaveText("Available release v1.12.0");
+});
+
 test("desktop download page", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1080 });
   await page.goto("/index.html#download");

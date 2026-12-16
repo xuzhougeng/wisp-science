@@ -1,22 +1,21 @@
 name: Android
 
+# DemoData is packaged into the APK from the iOS tree. Icon drift is checked by
+# android-icons.yml, so editing a desktop icon does not build the app.
+# Keep the two path lists identical.
 on:
   pull_request:
     paths:
       - 'apps/android/**'
       - 'apps/ios/WispScience/DemoData/**'
-      - 'apps/ios/WispScience/Assets.xcassets/AppIcon.appiconset/AppIcon.png'
       - 'contracts/**'
-      - 'ui/src/app_support/messages.rs'
       - '.github/workflows/android.yml'
   push:
     branches: [main]
     paths:
       - 'apps/android/**'
       - 'apps/ios/WispScience/DemoData/**'
-      - 'apps/ios/WispScience/Assets.xcassets/AppIcon.appiconset/AppIcon.png'
       - 'contracts/**'
-      - 'ui/src/app_support/messages.rs'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
@@ -45,10 +44,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Install pinned SDK
         run: sdkmanager 'platforms;android-36' 'build-tools;36.1.0'
-      - name: Check shared icon exports
-        run: |
-          python3 scripts/export_icons.py
-          git diff --exit-code -- app/src/main/res/drawable app/src/main/res/drawable-nodpi
       # assembleRelease builds unsigned here; it keeps the tag-time release build
       # (and its lintVital checks) from failing for the first time at release.
       - name: Test protocol and compile app, release build and instrumentation

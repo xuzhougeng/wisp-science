@@ -1,14 +1,16 @@
 name: Website
 
-# Checks for the public site in docs/. They read only docs/, skills/ and the
-# two READMEs, so they run when those change and stay out of app-only pull
-# requests. Keep the two path lists identical.
+# Checks for the public site in docs/. They read only docs/, each SKILL.md and
+# the two READMEs, so they run when those change and stay out of app-only pull
+# requests. The Markdown pages directly under docs/ are read on GitHub and are
+# not part of the site. Keep the two path lists identical.
 on:
   push:
     branches: [main]
     paths:
       - docs/**
-      - skills/**
+      - "!docs/*.md"
+      - skills/*/SKILL.md
       - README.md
       - README_zh.md
       - ui-tests/website-tests/**
@@ -20,7 +22,8 @@ on:
     branches: [main]
     paths:
       - docs/**
-      - skills/**
+      - "!docs/*.md"
+      - skills/*/SKILL.md
       - README.md
       - README_zh.md
       - ui-tests/website-tests/**
@@ -32,6 +35,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   website:

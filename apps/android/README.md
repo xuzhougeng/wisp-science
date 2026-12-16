@@ -43,16 +43,35 @@ Wisp 主机、不调用模型，也不依赖任何科研服务或密钥。
 ## 发布与安装
 
 用户在官网下载区（`https://wispscience.com/#download`，Android 手机会自动选中 Android）或
-GitHub Release 下载 `wisp-science_<版本>_android.apk`，首次安装时允许浏览器「安装未知应用」，
+GitHub 上的 `android-v*` Release 下载 `wisp-science_<版本>_android.apk`，首次安装时允许浏览器「安装未知应用」，
 以后升级直接覆盖安装。APK 不含应用内自动更新，暂不上架应用商店。
 
-版本号取自仓库根 `Cargo.toml` 的 `workspace.package.version`，与同一次桌面发布一致，
-不单独维护；`versionCode = 主版本 × 1000000 + 次版本 × 1000 + 修订号`。
+Android 独立于桌面端发布：版本号、标签、发布说明和发布时间都是自己的，桌面端的 `v*` 标签不会构建 APK。
+v1.28.1 及更早的 APK 附在同版本的桌面 Release 中，从下一版起改用 `android-vX.Y.Z` Release。
 
-推送 `v*` 标签后，`.github/workflows/release-android.yml`（Android Release）等待
-Create Release 发布说明，再构建 release APK、核对签名证书指纹、包名和版本号，然后附加到该
-Release；R2 同步随后把 APK 加入官网下载清单。APK 在清单中是**可选项**：Android 构建未启用或失败时，
-桌面安装包照常发布，官网 Android 选项改为指向 GitHub 版本列表。
+版本号在 `gradle.properties` 的 `wisp.android.version` 中维护；
+`versionCode = 主版本 × 1000000 + 次版本 × 1000 + 修订号`，因此版本号**只能递增**，
+否则已安装的用户无法覆盖升级。
+
+### 发布新版本
+
+1. 修改 `gradle.properties` 的 `wisp.android.version`。
+2. 编写中英双语发布说明 `.github/release-notes/android-vX.Y.Z.md`，首行用注释写标题：
+   `<!-- release-title: Android vX.Y.Z: 主题 -->`。
+3. 提交并推送 `main`，再推送标签：
+
+   ```bash
+   git tag android-vX.Y.Z
+   git push origin android-vX.Y.Z
+   ```
+
+标签触发 `.github/workflows/release-android.yml`（Android Release）：核对标签、版本号和发布说明，
+构建 release APK，核对签名证书指纹、包名和版本号，然后创建带 APK 的 GitHub Release。
+不要手动创建这个 Release。它**不会**标记为 Latest：桌面端更新和官网都读取 `releases/latest`，
+该位置必须始终是桌面版本；手动编辑 Android Release 时也不要勾选 “Set as the latest release”。
+
+R2 同步随后更新官网的 Android 下载，桌面安装包不受影响。APK 在下载清单中是**可选项**，
+缺少 APK 不影响桌面安装包发布。
 
 签名只来自环境变量 `WISP_ANDROID_KEYSTORE`、`WISP_ANDROID_KEYSTORE_PASSWORD`、
 `WISP_ANDROID_KEY_ALIAS`、`WISP_ANDROID_KEY_PASSWORD`。未设置时 `:app:assembleRelease`
@@ -81,7 +100,6 @@ Release；R2 同步随后把 APK 加入官网下载清单。APK 在清单中是*
    gh secret set ANDROID_KEY_ALIAS --body wisp-release
    gh secret set ANDROID_KEY_PASSWORD
    gh variable set ANDROID_SIGNING_CERT_SHA256 --body '<第 2 步的 SHA256>'
-   gh variable set ANDROID_RELEASE_ENABLED --body true
    ```
 
    工作流拒绝上传签名证书与 `ANDROID_SIGNING_CERT_SHA256` 不一致的 APK，防止误用其他密钥。
@@ -89,10 +107,10 @@ Release；R2 同步随后把 APK 加入官网下载清单。APK 在清单中是*
 4. 在 Google Android Developer Console 完成开发者验证，登记包名 `science.wisp.android`
    和上述证书。按 Google 公布的时间表，部分地区的认证设备会拒绝安装未登记开发者的 APK。
 
-补发某个标签的 APK 时，从 `main` 手动运行（该标签须已包含本节的签名配置）：
+重新构建某个 `android-v*` 标签的 APK 时，从 `main` 手动运行；已有 Release 只替换 APK，不改标题和说明：
 
 ```bash
-gh workflow run "Android Release" --ref main -f tag=vX.Y.Z
+gh workflow run "Android Release" --ref main -f tag=android-vX.Y.Z
 ```
 
 ## 当前范围

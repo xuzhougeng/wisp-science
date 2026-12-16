@@ -3,12 +3,9 @@ plugins {
     kotlin("android")
     kotlin("plugin.compose")
 }
-// The APK ships with each desktop release and carries the workspace version,
-// so the tag, the APK and the host it connects to always name the same release.
-val wispVersion: String = rootDir.resolve("../../Cargo.toml").readLines().map(String::trim)
-    .dropWhile { it != "[workspace.package]" }.drop(1).takeWhile { !it.startsWith("[") }
-    .firstNotNullOfOrNull { Regex("""^version\s*=\s*"(\d+\.\d+\.\d+)"$""").find(it)?.groupValues?.get(1) }
-    ?: error("workspace.package.version not found in the repository Cargo.toml")
+// Android releases on its own android-vX.Y.Z tags; the version is in gradle.properties.
+val wispVersion: String = providers.gradleProperty("wisp.android.version").get()
+    .also { require(Regex("""\d+\.\d+\.\d+""").matches(it)) { "wisp.android.version must be X.Y.Z: $it" } }
 val wispVersionCode: Int = wispVersion.split(".").map(String::toInt).let { (major, minor, patch) ->
     require(minor < 1000 && patch < 1000) { "versionCode needs minor and patch below 1000: $wispVersion" }
     major * 1_000_000 + minor * 1_000 + patch

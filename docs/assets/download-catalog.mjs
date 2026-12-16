@@ -9,9 +9,9 @@ export const PACKAGES = [
   { id: "linux-arm64-deb", os: "linux", arch: "arm64", format: "deb", suffix: "arm64.deb" },
   { id: "linux-x64-appimage", os: "linux", arch: "x64", format: "appimage", suffix: "amd64.AppImage" },
   { id: "linux-arm64-appimage", os: "linux", arch: "arm64", format: "appimage", suffix: "aarch64.AppImage" },
-  // Optional: Android Release runs only once signing is configured, and desktop
-  // downloads must never wait for (or be withdrawn by) a missing APK.
-  { id: "android-universal-apk", os: "android", arch: "universal", format: "apk", suffix: "android.apk", optional: true },
+  // Android has its own versions and releases, tagged android-vX.Y.Z. Optional:
+  // desktop downloads must never wait for (or be withdrawn by) a missing APK.
+  { id: "android-universal-apk", os: "android", arch: "universal", format: "apk", suffix: "android.apk", optional: true, ownReleases: true },
 ];
 // Existing immutable links and cached manifests remain readable during rollout.
 // Retired desktop packages are never selected for new manifests or offered by the UI.
@@ -28,8 +28,22 @@ export function validTag(tag) {
   return typeof tag === "string" && /^v\d+\.\d+\.\d+$/.test(tag);
 }
 
+export function validAndroidTag(tag) {
+  return typeof tag === "string" && /^android-v\d+\.\d+\.\d+$/.test(tag);
+}
+
+// APKs up to v1.28.1 were attached to the desktop release, so both tags are valid.
+export function validPackageTag(tag, pkg) {
+  return validTag(tag) || (pkg.ownReleases === true && validAndroidTag(tag));
+}
+
+// "v1.2.3" and "android-v1.2.3" both name version 1.2.3.
+export function tagVersion(tag) {
+  return tag.slice(tag.lastIndexOf("v") + 1);
+}
+
 export function assetName(tag, pkg) {
-  return `${pkg.prefix || "wisp-science"}_${tag.slice(1)}_${pkg.suffix}`;
+  return `${pkg.prefix || "wisp-science"}_${tagVersion(tag)}_${pkg.suffix}`;
 }
 
 export function assetNames(tag, pkg) {
@@ -39,8 +53,8 @@ export function assetNames(tag, pkg) {
 // A package may still be building for the latest release. Its last published
 // version remains downloadable, with its own tag shown by the picker.
 export function compareTags(a, b) {
-  const left = a.slice(1).split(".").map(Number);
-  const right = b.slice(1).split(".").map(Number);
+  const left = tagVersion(a).split(".").map(Number);
+  const right = tagVersion(b).split(".").map(Number);
   for (let i = 0; i < 3; i++) {
     if (left[i] !== right[i]) return left[i] - right[i];
   }
@@ -53,8 +67,8 @@ export function downloadKey(tag, name, sha256) {
 
 export function validDownloadKey(key) {
   const [prefix, tag, digest, name, ...rest] = key.split("/");
-  return rest.length === 0 && prefix === "releases" && validTag(tag) &&
-    /^[a-f0-9]{64}$/.test(digest) && READABLE_PACKAGES.some(pkg => assetNames(tag, pkg).includes(name));
+  return rest.length === 0 && prefix === "releases" && /^[a-f0-9]{64}$/.test(digest) &&
+    READABLE_PACKAGES.some(pkg => validPackageTag(tag, pkg) && assetNames(tag, pkg).includes(name));
 }
 
 export function validateManifest(manifest) {
@@ -65,7 +79,9 @@ export function validateManifest(manifest) {
     const asset = matches[0];
     if (pkg.optional && matches.length === 0) continue;
     const tag = asset?.tag ?? manifest.tag;
-    if (matches.length !== 1 || !validTag(tag) || compareTags(tag, manifest.tag) > 0 || !assetNames(tag, pkg).includes(asset.name) ||
+    // Android versions are not comparable with the manifest's desktop release.
+    if (matches.length !== 1 || !validPackageTag(tag, pkg) ||
+        (validTag(tag) && compareTags(tag, manifest.tag) > 0) || !assetNames(tag, pkg).includes(asset.name) ||
         !/^[a-f0-9]{64}$/.test(asset.sha256) || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
         asset.key !== downloadKey(tag, asset.name, asset.sha256)) {
       throw new Error(`Invalid package: ${pkg.id}`);

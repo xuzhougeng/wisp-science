@@ -9,10 +9,12 @@ on:
     tags: ["v*"]
     paths:
       - crates/wisp-sync/**
+      - "!crates/wisp-sync/cloudflare/**"
       - .github/workflows/relay-image.yml
   pull_request:
     paths:
       - crates/wisp-sync/**
+      - "!crates/wisp-sync/cloudflare/**"
       - .github/workflows/relay-image.yml
   workflow_dispatch:
 

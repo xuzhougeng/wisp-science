@@ -91,7 +91,7 @@ cargo run -p wisp-mcp --example smoke
 
 When asked to release, follow this section. Create the GitHub Release with `gh` **before** CI uploads installers, so platform jobs never write the title or notes.
 
-1. Bump `workspace.package.version` in `Cargo.toml`, `ui/Cargo.toml`, and `src-tauri/tauri.conf.json`. The Android APK reads its version from `Cargo.toml`; do not bump it separately. Update workspace package versions in `Cargo.lock` and `ui/Cargo.lock` (only `name = "wisp-*"` entries — do not bump third-party crates that happen to share the same version). Afterwards no `wisp-*` entry in either lockfile should still carry the old version.
+1. Bump `workspace.package.version` in `Cargo.toml`, `ui/Cargo.toml`, and `src-tauri/tauri.conf.json`. The Android app is released separately (see Cutting an Android release); do not bump it here. Update workspace package versions in `Cargo.lock` and `ui/Cargo.lock` (only `name = "wisp-*"` entries — do not bump third-party crates that happen to share the same version). Afterwards no `wisp-*` entry in either lockfile should still carry the old version.
 2. Write bilingual notes at `.github/release-notes/vX.Y.Z.md`. Put the GitHub title in an HTML comment on the first line:
 
    ```markdown
@@ -116,14 +116,14 @@ When asked to release, follow this section. Create the GitHub Release with `gh` 
    gh release create vX.Y.Z --title $title --notes-file .github/release-notes/vX.Y.Z.md --target (git rev-parse HEAD)
    ```
 
-5. Confirm the release exists, then wait until CI has **started** (Create Release, Windows Release, macOS Release, Linux Release, Android Release, Relay Image):
+5. Confirm the release exists, then wait until CI has **started** (Create Release, Windows Release, macOS Release, Linux Release, Relay Image):
 
    ```bash
    gh release view vX.Y.Z
    gh run list --branch vX.Y.Z
    ```
 
-   Create Release is a no-op when the release already exists. Platform workflows attach installers only; they must not be given a release body. Android Release is skipped until the repository variable `ANDROID_RELEASE_ENABLED` is `true`; once enabled it attaches the signed APK and refuses any APK whose signer does not match `ANDROID_SIGNING_CERT_SHA256`. Windows Release signs with eSigner and fails when any `ESIGNER_*` secret is missing; `publish=false` is the signing dry-run. Relay Image publishes `ghcr.io/xuzhougeng/wisp-relay:X.Y.Z` and `latest` and attaches nothing to the release. Only watch those runs to completion when the user asked to ship or verify the published assets.
+   Create Release is a no-op when the release already exists. Platform workflows attach installers only; they must not be given a release body. Windows Release signs with eSigner and fails when any `ESIGNER_*` secret is missing; `publish=false` is the signing dry-run. Relay Image publishes `ghcr.io/xuzhougeng/wisp-relay:X.Y.Z` and `latest` and attaches nothing to the release. Only watch those runs to completion when the user asked to ship or verify the published assets.
 
 Do not `git push origin vX.Y.Z` after `gh release create` — the tag already exists on GitHub. To fix notes on an existing release, edit the notes file and run the Create Release workflow with `overwrite_notes`, or `gh release edit`. Never use `tauri-action` / `action-gh-release` with a body on a published release.
 
@@ -134,6 +134,19 @@ gh workflow run "Windows Release" --ref main -f tag=vX.Y.Z -f publish=true
 ```
 
 Details: [docs/app-updates.md](docs/app-updates.md).
+
+## Cutting an Android release
+
+Android has its own version, tag and GitHub Release. Desktop `v*` tags do not build it, and an Android release builds nothing else.
+
+1. Bump `wisp.android.version` in `apps/android/gradle.properties`. It must only go up, because phones refuse an APK with a lower `versionCode`.
+2. Write bilingual notes at `.github/release-notes/android-vX.Y.Z.md`, with the title comment on the first line as for the desktop.
+3. Commit as `Release Android vX.Y.Z` and push `main`.
+4. Push the tag: `git tag android-vX.Y.Z && git push origin android-vX.Y.Z`. Do not run `gh release create`: Android Release creates the release with the signed APK attached, after checking the version, the notes and that the signer matches `ANDROID_SIGNING_CERT_SHA256`.
+
+Never mark an Android release as Latest. Desktop updaters and the website read `releases/latest`, which must stay a desktop release.
+
+Details: [apps/android/README.md](apps/android/README.md).
 
 ## PR Expectations
 

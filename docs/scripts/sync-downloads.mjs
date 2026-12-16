@@ -5,17 +5,45 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { PACKAGES, RELEASES, assetName, assetNames, compareTags, contentType, downloadKey, validTag, validateManifest } from "../assets/download-catalog.mjs";
+import { PACKAGES, RELEASES, assetName, assetNames, compareTags, contentType, downloadKey, validAndroidTag, validPackageTag, validTag, validateManifest } from "../assets/download-catalog.mjs";
 
 const repo = "xuzhougeng/wisp-science";
 
+const publishes = (release, pkg) => validPackageTag(release.tagName, pkg) &&
+  release.assets.some(asset => assetNames(release.tagName, pkg).includes(asset.name));
+
+// Stable releases that may supply a package the latest desktop release lacks,
+// newest first: Android's own releases, then older desktop ones.
+function fallbackTags(release, releases) {
+  const stable = releases.filter(item => !item.isDraft && !item.isPrerelease);
+  const newest = items => items.sort((a, b) => compareTags(b.tagName, a.tagName));
+  return {
+    android: newest(stable.filter(item => validAndroidTag(item.tagName))),
+    desktop: newest(stable.filter(item => validTag(item.tagName) && compareTags(item.tagName, release.tagName) < 0)),
+  };
+}
+
+// Reads the assets of as few listed releases as possible. `view` is injectable.
+export function loadFallbackReleases(release, listed, view) {
+  const { android, desktop } = fallbackTags(release, listed);
+  const loaded = [];
+  for (const item of android) {
+    loaded.push(view(item.tagName));
+    if (PACKAGES.every(pkg => !pkg.ownReleases || publishes(loaded.at(-1), pkg))) break;
+  }
+  for (const item of desktop) {
+    if (PACKAGES.every(pkg => [release, ...loaded].some(source => publishes(source, pkg)))) break;
+    loaded.push(view(item.tagName));
+  }
+  return loaded;
+}
+
 export function selectAssets(release, fallbackReleases = []) {
   if (!validTag(release.tagName) || release.isDraft || release.isPrerelease) throw new Error("Expected a stable published release");
-  const candidates = [release, ...fallbackReleases.filter(item => validTag(item.tagName) &&
-    !item.isDraft && !item.isPrerelease && compareTags(item.tagName, release.tagName) < 0)
-    .sort((a, b) => compareTags(b.tagName, a.tagName))];
+  const { android, desktop } = fallbackTags(release, fallbackReleases);
   return PACKAGES.flatMap(pkg => {
-    const source = candidates.find(item => item.assets.some(asset => assetNames(item.tagName, pkg).includes(asset.name))) || release;
+    const candidates = [...(pkg.ownReleases ? android : []), release, ...desktop];
+    const source = candidates.find(item => publishes(item, pkg)) || release;
     // Prefer the formal name when an old tag has been rebuilt; otherwise retain
     // the last self-contained Preview package until the new installer is ready.
     const name = assetNames(source.tagName, pkg).find(name => source.assets.some(asset => asset.name === name)) ?? assetName(source.tagName, pkg);
@@ -55,18 +83,10 @@ async function main() {
   const gh = args => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   const latest = () => JSON.parse(gh(["release", "view", "--repo", repo, "--json", "tagName,isDraft,isPrerelease,assets"]));
   const release = latest();
-  const fallbackReleases = [];
-  const missing = () => PACKAGES.some(pkg => ![release, ...fallbackReleases].some(item =>
-    item.assets.some(asset => assetNames(item.tagName, pkg).includes(asset.name))));
-  if (missing()) {
-    const older = JSON.parse(gh(["release", "list", "--repo", repo, "--limit", "20", "--json", "tagName,isDraft,isPrerelease"]))
-      .filter(item => validTag(item.tagName) && !item.isDraft && !item.isPrerelease && compareTags(item.tagName, release.tagName) < 0)
-      .sort((a, b) => compareTags(b.tagName, a.tagName));
-    for (const item of older) {
-      fallbackReleases.push(JSON.parse(gh(["release", "view", item.tagName, "--repo", repo, "--json", "tagName,isDraft,isPrerelease,assets"])));
-      if (!missing()) break;
-    }
-  }
+  // Desktop releases are frequent; look far enough back to find the newest Android one.
+  const listed = JSON.parse(gh(["release", "list", "--repo", repo, "--limit", "100", "--json", "tagName,isDraft,isPrerelease"]));
+  const fallbackReleases = loadFallbackReleases(release, listed, tag =>
+    JSON.parse(gh(["release", "view", tag, "--repo", repo, "--json", "tagName,isDraft,isPrerelease,assets"])));
   try { selectAssets(release, fallbackReleases); } catch (error) {
     if (process.env.SYNC_ALLOW_INCOMPLETE === "1") {
       console.log(`Waiting for all platforms: ${error.message}`);

@@ -1,0 +1,40 @@
+name: Android icons
+
+# The Android drawables are generated from the desktop icon set and the iOS app
+# icon. This only reruns the exporter; android.yml builds and tests the app.
+# Keep the two path lists identical.
+on:
+  pull_request:
+    paths:
+      - 'ui/src/app_support/messages.rs'
+      - 'apps/ios/WispScience/Assets.xcassets/AppIcon.appiconset/AppIcon.png'
+      - 'apps/android/scripts/export_icons.py'
+      - 'apps/android/app/src/main/res/drawable*/**'
+      - '.github/workflows/android-icons.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ui/src/app_support/messages.rs'
+      - 'apps/ios/WispScience/Assets.xcassets/AppIcon.appiconset/AppIcon.png'
+      - 'apps/android/scripts/export_icons.py'
+      - 'apps/android/app/src/main/res/drawable*/**'
+      - '.github/workflows/android-icons.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-icons-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  icons:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shared icon exports
+        run: |
+          python3 apps/android/scripts/export_icons.py
+          git diff --exit-code -- apps/android/app/src/main/res/drawable apps/android/app/src/main/res/drawable-nodpi

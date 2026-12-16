@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PACKAGES, assetName, contentType, validDownloadKey, validateManifest, detectOS } from "../assets/download-catalog.mjs";
-import { selectAssets, syncRelease } from "../scripts/sync-downloads.mjs";
+import { loadFallbackReleases, selectAssets, syncRelease } from "../scripts/sync-downloads.mjs";
 
 const release = () => ({ tagName: "v1.12.0", isDraft: false, isPrerelease: false,
   assets: PACKAGES.map(pkg => ({ id: "github-asset-id", name: assetName("v1.12.0", pkg), size: 7 })) });
@@ -153,6 +153,59 @@ test("mixed-version synchronization downloads and links each package from its ac
   const legacy = await syncRelease(release(), (await fixture(t)).deps);
   legacy.packages.forEach(asset => delete asset.tag);
   assert.equal(validateManifest(legacy), legacy);
+});
+
+const androidRelease = (version, assets = [{ name: `wisp-science_${version}_android.apk`, size: 7 }]) =>
+  ({ tagName: `android-v${version}`, isDraft: false, isPrerelease: false, assets });
+
+test("Android's own release supplies the APK whether it is ahead of or behind the desktop version", async t => {
+  for (const version of ["1.11.0", "2.0.0"]) {
+    const calls = [];
+    const { deps } = await fixture(t, {
+      fallbackReleases: [androidRelease("1.10.5"), androidRelease(version), { ...androidRelease("3.0.0"), isPrerelease: true }],
+      download: async (name, file, tag) => { calls.push({ name, tag }); await writeFile(file, "package"); },
+    });
+    const manifest = await syncRelease(release(), deps);
+    const apk = manifest.packages.find(asset => asset.id === "android-universal-apk");
+    assert.equal(manifest.tag, "v1.12.0");
+    assert.equal(apk.tag, `android-v${version}`);
+    assert.equal(apk.name, `wisp-science_${version}_android.apk`);
+    assert.ok(validDownloadKey(apk.key));
+    assert.ok(calls.some(item => item.tag === apk.tag && item.name === apk.name));
+    assert.ok(manifest.packages.every(asset => asset === apk || asset.tag === "v1.12.0"));
+    assert.equal(validateManifest(manifest), manifest);
+  }
+});
+
+test("only the APK may come from an Android release", async t => {
+  const key = `releases/android-v1.12.0/${"a".repeat(64)}/wisp-science_1.12.0_android.apk`;
+  assert.ok(validDownloadKey(key));
+  assert.equal(validDownloadKey(key.replace("android.apk", "x64.dmg")), false);
+  assert.equal(validDownloadKey(key.replace("android-v", "ios-v")), false);
+  const { deps } = await fixture(t);
+  const manifest = await syncRelease(release(), deps);
+  assert.throws(() => validateManifest({ ...manifest, tag: "android-v1.12.0" }), /Invalid download manifest/);
+  const [first, ...rest] = manifest.packages;
+  const moved = { ...first, tag: "android-v1.12.0", key: first.key.replace("v1.12.0", "android-v1.12.0") };
+  assert.throws(() => validateManifest({ ...manifest, packages: [moved, ...rest] }), /Invalid package/);
+  assert.throws(() => selectAssets(androidRelease("1.12.0")), /stable/);
+});
+
+test("release lookup reads the newest Android release and only as many desktop ones as needed", () => {
+  const latest = { ...release(), tagName: "v1.20.0",
+    assets: PACKAGES.filter(pkg => pkg.os !== "android").map(pkg => ({ name: assetName("v1.20.0", pkg), size: 7 })) };
+  const releases = new Map([androidRelease("1.30.0", []), androidRelease("1.29.0"), androidRelease("1.28.0"), latest, release()]
+    .map(item => [item.tagName, item]));
+  const listed = [...releases.values()].map(({ tagName, isDraft, isPrerelease }) => ({ tagName, isDraft, isPrerelease }));
+  const read = items => {
+    const tags = [];
+    loadFallbackReleases(latest, items, tag => { tags.push(tag); return releases.get(tag); });
+    return tags;
+  };
+  // An Android release without its APK yet falls back to the previous one.
+  assert.deepEqual(read(listed), ["android-v1.30.0", "android-v1.29.0"]);
+  // Before the first Android release the APK still comes from an older desktop one.
+  assert.deepEqual(read(listed.filter(item => item.tagName.startsWith("v"))), ["v1.12.0"]);
 });
 
 test("the APK is uploaded with the Android package type, installers as octet streams", async t => {

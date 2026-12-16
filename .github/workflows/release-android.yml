@@ -1,18 +1,18 @@
 name: Android Release
 
-# Attaches a signed APK to an existing GitHub Release. Like the desktop platform
-# workflows it waits for Create Release and never edits the title or notes.
-# Skipped until the repository variable ANDROID_RELEASE_ENABLED is 'true', so
-# desktop releases are never blocked by missing Android signing secrets.
+# Builds the signed APK and publishes it as its own GitHub Release. Android
+# versions and release dates are independent of the desktop: its tags are
+# android-vX.Y.Z, and the desktop's v* tags do not start this workflow.
+# The release is never marked Latest. Desktop updaters and the website read
+# releases/latest, which must stay a desktop release.
 on:
   push:
-    tags: ["v*"]
+    tags: ["android-v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build and publish (e.g. v1.20.0)
+        description: Existing tag to build and publish (e.g. android-v1.29.0)
         required: true
-        default: v1.20.0
 
 permissions:
   contents: write
@@ -23,11 +23,11 @@ concurrency:
 
 jobs:
   release:
-    if: vars.ANDROID_RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       BUILD_TOOLS_VERSION: 36.1.0
     steps:
@@ -35,16 +35,17 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github/actions/wait-for-release
-          path: _release_ci
-
-      - name: Wait for GitHub release
-        uses: ./_release_ci/.github/actions/wait-for-release
-        with:
-          tag: ${{ env.RELEASE_TAG }}
+      - name: Check tag, version and release notes
+        id: notes
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected an android-vX.Y.Z tag, got $RELEASE_TAG"; exit 1; }
+          version="${RELEASE_TAG#android-v}"
+          grep -Fxq "wisp.android.version=$version" apps/android/gradle.properties || { echo "::error::wisp.android.version in apps/android/gradle.properties does not match $RELEASE_TAG"; exit 1; }
+          file=".github/release-notes/$RELEASE_TAG.md"
+          title="$(bash scripts/github_release_notes.sh "$file" "$RELEASE_TAG")"
+          echo "$title" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -94,7 +95,7 @@ jobs:
           badging="$("$tools/aapt2" dump badging "$apk")"
           badging="${badging%%$'\n'*}"
           echo "$badging"
-          version="${RELEASE_TAG#v}"
+          version="${RELEASE_TAG#android-v}"
           case "$badging" in
             *"name='science.wisp.android'"*"versionName='$version'"*) ;;
             *) echo "::error::APK package or versionName does not match $RELEASE_TAG"; exit 1 ;;
@@ -103,8 +104,29 @@ jobs:
           cp "$apk" "$out"
           echo "APK_FILE=$out" >> "$GITHUB_ENV"
 
-      - name: Upload APK to release
-        run: gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber -R "${{ github.repository }}"
+      # The APK is attached before the release becomes visible. A rerun for an
+      # existing release replaces the APK and leaves the title and notes alone.
+      - name: Publish GitHub release
+        env:
+          TITLE: ${{ steps.notes.outputs.title }}
+          NOTES_FILE: ${{ steps.notes.outputs.file }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$APK_FILE" --verify-tag --latest=false \
+              --title "$TITLE" --notes-file "$NOTES_FILE"
+          fi
+
+      - name: Check that the latest release is still a desktop release
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          if [[ "$latest" != v* ]]; then
+            echo "::error::$latest is marked Latest, which breaks desktop updates. Run: gh release edit <newest vX.Y.Z> --latest"
+            exit 1
+          fi
 
       - name: Remove signing key
         if: always()
