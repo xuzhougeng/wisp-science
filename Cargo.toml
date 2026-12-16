@@ -89,6 +89,15 @@ wisp-sync = { path = "crates/wisp-sync" }
 wisp-dto = { path = "crates/wisp-dto" }
 wisp-app = { path = "crates/wisp-app" }
 
+# Tests and debug desktop builds use the dev profile, where the bundled SQLite
+# (C, compiled by this crate's build script) would otherwise be built with -O0.
+# The store-heavy test binaries spend almost all of their CPU inside it, not in
+# Rust code: `cargo test -p wisp-store` went from 496 s to 386 s on a 12-core
+# Mac with this override. Only this dependency is optimized; the workspace's
+# own crates keep their fast unoptimized incremental builds.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true
