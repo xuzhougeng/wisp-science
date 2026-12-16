@@ -695,7 +695,7 @@ pub(super) async fn read_artifact_bytes(
         PathBuf::from(row.project_root)
     };
     let bytes =
-        tokio::task::spawn_blocking(move || read_file_bytes_at(&root, &row.path, max_bytes))
+        tokio::task::spawn_blocking(move || read_web_preview_bytes_at(&root, &row.path, max_bytes))
             .await
             .map_err(|e| format!("{e}"))??;
     Ok(Response::new(bytes))
@@ -850,7 +850,7 @@ pub(super) async fn read_artifact_version_bytes(
         PathBuf::from(artifact.project_root)
     };
     let bytes = tokio::task::spawn_blocking(move || {
-        read_file_bytes_at(&root, &version.storage_path, max_bytes)
+        read_web_preview_bytes_at(&root, &version.storage_path, max_bytes)
     })
     .await
     .map_err(|e| format!("{e}"))??;

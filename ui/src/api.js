@@ -757,7 +757,7 @@ let mediaBlobUrls = 0;
 let mediaBlobBytes = 0;
 
 function createMediaEntry(blob) {
-  const entry = { url: URL.createObjectURL(blob), bytes: blob.size, refs: 1 };
+  const entry = { url: URL.createObjectURL(blob), mime: blob.type, bytes: blob.size, refs: 1 };
   mediaBlobUrls += 1;
   mediaBlobBytes += entry.bytes;
   return entry;
@@ -956,6 +956,11 @@ export function media_thumbnail_url(path, ownerId) {
     const source = await acquireFullMedia(key);
     if (!source) return null;
     try {
+      if (source.mime === "application/pdf") {
+        // An <img> cannot show a PDF: without its first page there is none.
+        const page = await pdfPageToPngBlob(source.url, THUMB_MAX_EDGE);
+        return page ? createMediaEntry(page) : null;
+      }
       const blob = await downscaleToPngBlob(source.url, THUMB_MAX_EDGE);
       if (blob) return createMediaEntry(blob);
       return retainMedia(source); // small images and decode failures share the source
@@ -963,6 +968,26 @@ export function media_thumbnail_url(path, ownerId) {
       releaseMedia(source);
     }
   }));
+}
+
+async function pdfPageToPngBlob(url, maxEdge) {
+  const lib = await pdfjs();
+  const data = await (await fetch(url)).arrayBuffer();
+  const task = lib.getDocument({ data, wasmUrl: "/vendor-runtime/" });
+  const canvas = document.createElement("canvas");
+  try {
+    const page = await (await task.promise).getPage(1);
+    const natural = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: maxEdge / Math.max(natural.width, natural.height) });
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    await task.destroy();
+  }
 }
 
 function downscaleToPngBlob(url, maxEdge) {
@@ -1000,6 +1025,7 @@ function blobMime(bytes) {
   // plays in <video> via extension-less blob sniffing in Chromium.
   if (bytes.length >= 12 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d) return "application/pdf";
   if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
   if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return "video/mp4";
   // "<?xml" or "<svg" plaintext: the SVG fixtures (and SVG artifacts) decode

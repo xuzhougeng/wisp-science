@@ -6,7 +6,7 @@ use crate::dto::{
 };
 use crate::i18n::{t, tf, Locale};
 use crate::paper_chat::PaperChat;
-use crate::publication_board::{BoardState, PaperBoard};
+use crate::publication_board::{previewed, BoardState, OpenPreview, PaperBoard};
 use crate::text::event_target_value;
 use crate::window_capture_escape;
 use leptos::*;
@@ -225,6 +225,9 @@ fn evidence_for_item(
 pub(super) fn PublicationWorkspacePage(
     locale: ReadSignal<Locale>,
     binding_source: RwSignal<Option<PublicationEvidenceSource>>,
+    on_preview: OpenPreview,
+    /// A file is shown large, over the page.
+    previewing: Signal<bool>,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let workspace = create_rw_signal::<Option<PublicationWorkspaceInfo>>(None);
@@ -243,6 +246,7 @@ pub(super) fn PublicationWorkspacePage(
         selected_item_id,
         busy,
         error,
+        on_preview,
     );
     board.watch_offered();
     let chat = expect_context::<PaperChat>();
@@ -280,6 +284,9 @@ pub(super) fn PublicationWorkspacePage(
     let binding_visibility = create_rw_signal("private".to_string());
 
     window_capture_escape(move || {
+        if previewing.get_untracked() {
+            return false;
+        }
         if waiver_code.get_untracked().is_some() {
             waiver_code.set(None);
             waiver_reason.set(String::new());
@@ -909,6 +916,12 @@ pub(super) fn PublicationWorkspacePage(
                                                     (binding.source_kind == "run")
                                                         .then(|| binding.source_id.clone())
                                                 });
+                                            let preview = lineage.as_ref()
+                                                .filter(|_| binding.source_kind == "artifact_version")
+                                                .and_then(|lineage| previewed(
+                                                    format!("artifact-version:{}", binding.source_id),
+                                                    &lineage.source_label,
+                                                ));
                                             view! {
                                                 <article class="publication-evidence-card"
                                                     data-testid="publication-evidence-card"
@@ -930,6 +943,16 @@ pub(super) fn PublicationWorkspacePage(
                                                             ))}
                                                         </span>
                                                         <span class="publication-selection">{t(locale.get(), &format!("publication.selection.{}", binding.selection_state))}</span>
+                                                        {preview.map(|file| {
+                                                            let label = tf(locale.get(), "publication.preview.open", &[("name", &file.1)]);
+                                                            view! {
+                                                                <button type="button" class="icon-btn" data-testid="evidence-preview"
+                                                                    title=label.clone() aria-label=label
+                                                                    on:click=move |_| on_preview.call((file.clone(), Vec::new()))>
+                                                                    {compose_icon("eye")}
+                                                                </button>
+                                                            }
+                                                        })}
                                                     </header>
                                                     {(!binding.purpose.is_empty()).then(|| view! {
                                                         <div class="publication-purpose"><span>{t(locale.get(), "publication.purpose")}</span><p>{binding.purpose.clone()}</p></div>

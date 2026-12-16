@@ -12954,14 +12954,21 @@ fn App() -> impl IntoView {
             focus_element_soon("composer-input");
         }
     });
-    // A file opened in the center takes the conversation's place, so it is
-    // shown where there is room for it.
+    // A file opened in the center is shown where there is room for it.
     create_effect(move |_| {
-        if center_file.get().is_some() && paper_chat_docked.get_untracked() {
+        if center_file.get().is_some() && show_publication_workspace.get_untracked() {
             show_publication_workspace.set(false);
             publication_binding_source.set(None);
         }
     });
+    // Without the conversation beside it the page hides the composer and the
+    // side panel, so what a preview sends there would go unseen.
+    let uncover_conversation = move || {
+        if show_publication_workspace.get_untracked() && !paper_chat_docked.get_untracked() {
+            show_publication_workspace.set(false);
+            publication_binding_source.set(None);
+        }
+    };
     let close_publication = Callback::new(move |_: ()| {
         publication_binding_source.set(None);
         show_publication_workspace.set(false);
@@ -13920,6 +13927,11 @@ fn App() -> impl IntoView {
             <PublicationWorkspacePage
                 locale=locale.read_only()
                 binding_source=publication_binding_source
+                on_preview=Callback::new(move |(file, images): (ModalArtifact, Vec<ModalArtifact>)| {
+                    modal_folder_images.set(images);
+                    modal_artifact.set(Some(file));
+                })
+                previewing=Signal::derive(move || modal_artifact.with(|file| file.is_some()))
                 on_close=close_publication
             />
         })}
@@ -20454,10 +20466,12 @@ fn App() -> impl IntoView {
                         modal_artifact.set(None);
                     })
                     on_open_path=Callback::new(move |(p, _k): (String, String)| {
+                        uncover_conversation();
                         reveal_in_files(&p, file_source, file_cwd, file_query, file_entries, show_right, open_right_tabs, right_tab);
                         modal_artifact.set(None);
                     })
                     on_rerun=Callback::new(move |text: String| {
+                        uncover_conversation();
                         input.set(text);
                         focus_composer();
                         modal_artifact.set(None);

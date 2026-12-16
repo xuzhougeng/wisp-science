@@ -52,8 +52,14 @@ run behind it, and one status:
 | Copy kept, project file gone | The file left the project folder; the paper still has its own copy |
 | No file yet | The item has no selected file |
 
-Only a file with an image format shows a thumbnail; a figure kept only as PDF,
-TIFF or EPS shows its type. Cards can be renamed, moved, and removed. Two
+A card shows its image, the first page of a PDF, or the first rows of a CSV or
+TSV table; other files show their type. Click it to open the file large, at the
+content the paper keeps, with zoom, the code that made it, and the left and right
+arrows to go through the paper's images. A listed result opens the same way
+before it is added, at the content the project file has now, and the Evidence tab
+opens each file of an item that has several. TIFF is shown as PNG and keeps its
+own format in the paper; EPS cannot be shown. The line with the conversation or
+run leads to the sources. Cards can be renamed, moved, and removed. Two
 numbered titles trade their numbers when one is moved, and later numbers close up
 when one is removed ("Figure 2B" is a panel and keeps its title). Removing a card
 never deletes a project file.
@@ -313,9 +319,10 @@ reproducibility.
    outputs, code, and environment, and bind it.
 2. In a conversation have code draw a figure as PNG and PDF, then open
    **Publication**. Confirm one row for it under **Results not in the paper yet**
-   and choose **Add to paper**. Draw it again and confirm the card offers the
-   update. Rename it, press Escape immediately, and confirm only the rename
-   closes. Choose **Export for submission** and compare the folder with
+   and choose **Add to paper**. Click the card and the listed images: each opens
+   large with its code, and one Escape returns to the page. Draw it again and
+   confirm the card offers the update. Rename it, press Escape immediately, and
+   confirm only the rename closes. Choose **Export for submission** and compare the folder with
    `Sources.csv`.
    Open **AI assistant**, attach two results with their speech-bubble buttons and
    ask which is clearer. Ask it to add one, and confirm the card appears without

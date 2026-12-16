@@ -2053,6 +2053,8 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   ] : [];
   // Files of the paper that were made again since, by the path they are bound at.
   const changedPaperFiles = new Set<string>();
+  // The paper's own copy of its table; the project file reads otherwise.
+  const paperTable = "gene,log2FC,padj,base_mean,note\nGZMB,3.2,1e-9,812,up\nPRF1,2.7,4e-8,640,up\nTCF7,-1.9,2e-5,410,down";
   let paperConversation = "";
   let paperConversations = 0;
   (window as any).__changePaperFile = (path: string) => changedPaperFiles.add(path);
@@ -6049,6 +6051,12 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             }
             return { path: `artifact:${arg("id")}`, mime: "text/csv", text: "a,b\n1,2", base64: null };
           case "read_artifact_version":
+            if (String(arg("versionId")).startsWith("version-of-") && String(arg("versionId")).endsWith(".csv")) {
+              return { path: `artifact-version:${arg("versionId")}`, mime: "text/csv", text: paperTable, base64: null };
+            }
+            if (String(arg("versionId")).startsWith("version-of-")) {
+              return { path: `artifact-version:${arg("versionId")}`, mime: "image/png", text: null, base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0mAAAAAASUVORK5CYII=" };
+            }
             if (String(arg("versionId")).startsWith("journey-")) {
               const csv = String(arg("versionId")).includes("data") || String(arg("versionId")).includes("input");
               return {path: `artifact-version:${arg("versionId")}`, mime: csv ? "text/csv" : "text/markdown", base64: null,
@@ -6096,6 +6104,10 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             }
             throw new Error("Artifact version not found");
           case "read_artifact_version_bytes":
+            if (String(arg("versionId")).startsWith("version-of-")) {
+              if (String(arg("versionId")).endsWith(".pdf") && pdfBase64) return base64Bytes(pdfBase64);
+              return base64Bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0mAAAAAASUVORK5CYII=");
+            }
             if (arg("versionId") === "saved-image-v1") return base64Bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0mAAAAAASUVORK5CYII=");
             if (arg("versionId") === "journey-image-v1" && fixtures?.researchImageBase64) return base64Bytes(fixtures.researchImageBase64);
             if (arg("versionId") === "resource-version-docx") {
