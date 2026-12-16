@@ -31,6 +31,9 @@ jobs:
     if: needs.changes.outputs.headless == 'true'
     name: Headless agent eval (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # Windows, the slowest of the three, takes 13-20 minutes. A hang must fail
+    # here instead of holding a runner for the six-hour default.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -167,6 +170,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    # `stable` runs the tests; `1.90.0` (the workspace `rust-version`) only
+    # compiles them. One matrix keeps the `rust (<toolchain>)` check names.
     strategy:
       matrix:
         toolchain: [stable, 1.90.0]
@@ -246,8 +251,18 @@ jobs:
             librsvg2-dev \
             libxdo-dev
 
+      # The suite runs once, on stable: its 51 test binaries take about 35
+      # minutes after the build, and that used to be paid on both toolchains.
       - name: cargo test --workspace
+        if: matrix.toolchain == 'stable'
         run: cargo test --workspace
+
+      # The MSRV leg only has to prove that everything `cargo test` would build
+      # (libraries, binaries, tests, examples) still compiles on the declared
+      # `rust-version`, with the committed lockfile.
+      - name: cargo check --workspace --all-targets (MSRV)
+        if: matrix.toolchain != 'stable'
+        run: cargo check --workspace --all-targets --locked
 
   ui-check:
     needs: changes
