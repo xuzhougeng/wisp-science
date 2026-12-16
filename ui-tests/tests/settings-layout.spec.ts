@@ -73,7 +73,7 @@ for (const locale of ["en", "zh"]) {
     await expect(page.getByTestId("appearance-live-preview")).toBeVisible();
     await expect(nav.getByTestId("settings-nav-appearance")).toHaveAttribute("aria-current", "page");
     await search.fill("");
-    await expect(nav.getByRole("group").locator("button")).toHaveCount(21);
+    await expect(nav.getByRole("group").locator("button")).toHaveCount(routes.flat().length);
     await nav.getByTestId("settings-nav-models").click();
     await page.locator(".model-settings-pane .settings-list-row", { hasText: "opus-4.8" }).click();
     const name = page.getByLabel(zh ? "显示名称（别名）" : "Display name", { exact: true });
@@ -198,8 +198,11 @@ for (const locale of ["en", "zh"]) {
       expect(narrowB.y).toBeGreaterThanOrEqual(narrowA.y + narrowA.height);
       await fits(page.locator(".settings-content"));
     }
+    // Synchronization fields save on change, so the card ends with its
+    // actions row instead of a Save button.
     const sync = page.getByTestId("project-sync-card");
-    await sync.getByRole("button", { name: zh ? "保存" : "Save", exact: true }).scrollIntoViewIfNeeded();
+    await expect(sync.getByRole("button", { name: zh ? "保存" : "Save", exact: true })).toHaveCount(0);
+    await sync.getByRole("button", { name: zh ? "加入同步项目" : "Join synced project", exact: true }).scrollIntoViewIfNeeded();
     await fits(page.getByTestId("remote-settings-pane"));
     await page.getByTestId("feishu-channel-row").click();
     await expect(page.getByTestId("project-sync-card")).toHaveCount(0);
@@ -214,7 +217,7 @@ for (const locale of ["en", "zh"]) {
 test("conversation groups and browser lists use content height", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await open(page, "对话", "zh");
-  await expect(page.locator(".session-preferences > h3")).toHaveText(["运行限制", "上下文管理", "后续交互"]);
+  await expect(page.locator(".session-preferences > h3")).toHaveText(["输入与启动", "运行限制", "上下文管理", "后续交互"]);
   expect((await page.getByTestId("max-iter").boundingBox())!.width).toBeLessThan(150);
   await page.screenshot({ path: testInfo.outputPath("session-zh.png"), animations: "disabled" });
   await page.locator(".settings-nav").getByRole("button", { name: "浏览器", exact: true }).click();
@@ -261,9 +264,11 @@ test("session number labels activate the field without enabling disabled depende
 test("session card keeps its bottom inset when scrolled to the last action", async ({ page }) => {
   await page.setViewportSize({ width: 780, height: 760 });
   await open(page, "对话", "zh");
-  await page.getByRole("button", { name: "取消", exact: true }).press("Tab");
-  await expect(page.getByRole("button", { name: "保存", exact: true })).toBeFocused();
   const pane = page.locator(".session-settings-pane");
+  // Session preferences save on change, so the last action is the last toggle.
+  await expect(pane.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
+  await page.getByTestId("follow-up-questions-enabled").press("Tab");
+  await expect(page.getByTestId("show-tips-enabled")).toBeFocused();
   await pane.hover();
   await page.mouse.wheel(0, 2000);
   await expect.poll(async () => pane.evaluate(el => {

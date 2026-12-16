@@ -3367,7 +3367,11 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
               retained: [{ name: "uploads/input.csv", reason: "upload" }, { name: "shared.csv", reason: "shared" }],
             };
           }
-          case "create_folder":
+          case "create_folder": {
+            const folder = { id: `folder-${mockFolders.length + 1}`, name: String(arg("name") ?? "") };
+            mockFolders.push(folder);
+            return { ...folder };
+          }
           case "rename_folder":
           case "reorder_folders":
           case "delete_folder":
