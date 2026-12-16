@@ -151,7 +151,11 @@ mod tests {
     async fn a_conversation_of_another_project_gets_only_the_unscoped_settings() {
         let store = store().await;
         store
-            .set_session_execution_context_enabled("s", "ctx-1", true)
+            .upsert_execution_context(&wisp_store::ExecutionContext::new("ssh:gpu", "GPU").unwrap())
+            .await
+            .unwrap();
+        store
+            .set_session_execution_context_enabled("s", "ssh:gpu", true)
             .await
             .unwrap();
         crate::save_auto_review_enabled(&store, "s", true)
@@ -166,7 +170,7 @@ mod tests {
         // another project; the UI's fallbacks for that are what `None` gets.
         assert_eq!(controls.scoped, None);
         assert!(controls.auto_review_enabled);
-        assert_eq!(controls.execution_context_ids, vec!["ctx-1".to_string()]);
+        assert_eq!(controls.execution_context_ids, vec!["ssh:gpu".to_string()]);
     }
 
     #[tokio::test]
