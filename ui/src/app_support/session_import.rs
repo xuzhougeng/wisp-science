@@ -83,6 +83,10 @@ pub(crate) fn SessionImportModal(
     let source_contexts = create_rw_signal(Vec::<ExecutionContext>::new());
     let selected_context_id = create_rw_signal("local".to_string());
     let query = create_rw_signal(String::new());
+    let project_only = create_rw_signal(false);
+    // Keep search, pagination and the bulk action on exactly the same set.
+    let filtered =
+        create_memo(move |_| matching_sessions(items.get(), &query.get(), project_only.get()));
     let scan_error = create_rw_signal(None::<String>);
     let scan_epoch = create_rw_signal(0_u64);
     let page = create_rw_signal(0_usize);
@@ -139,6 +143,7 @@ pub(crate) fn SessionImportModal(
         if let Some(provider) = open.get() {
             selected_context_id.set("local".into());
             query.set(String::new());
+            project_only.set(false);
             source_contexts.set(vec![]);
             refresh(provider, "local".into(), false);
             spawn_local(async move {
@@ -293,7 +298,8 @@ pub(crate) fn SessionImportModal(
     move || {
         let provider = open.get()?;
         let pending_paths = move || {
-            matching_sessions(items.get(), &query.get())
+            filtered
+                .get()
                 .into_iter()
                 .filter(|item| item.state != "imported")
                 .map(|item| item.path)
@@ -320,6 +326,7 @@ pub(crate) fn SessionImportModal(
                                     prop:value=move || selected_context_id.get()
                                     on:change=move |ev| {
                                         let context_id = event_target_value(&ev);
+                                        project_only.set(false);
                                         selected_context_id.set(context_id.clone());
                                         refresh(provider, context_id, false);
                                     }>
@@ -360,23 +367,41 @@ pub(crate) fn SessionImportModal(
                                 disabled=move || importing.get() || loading.get() || pending_paths().is_empty()
                                 on:click=move |_| import_paths(provider, pending_paths())>
                                 {compose_icon("download")}
-                                <span>{move || t(locale.get(), "codex.import_all")}</span>
+                                <span>{move || if project_only.get() {
+                                    tf(locale.get(), "codex.import_filtered", &[("n", &pending_paths().len().to_string())])
+                                } else {
+                                    t(locale.get(), "codex.import_all")
+                                }}</span>
                             </button>
                         </div>
                     </div>
-                    <label class="codex-import-search">
-                        {compose_icon("search")}
-                        <input
-                            type="search"
-                            aria-label=move || t(locale.get(), "codex.search")
-                            placeholder=move || t(locale.get(), "codex.search_placeholder")
-                            prop:value=move || query.get()
-                            on:input=move |ev| {
-                                query.set(event_target_value(&ev));
-                                page.set(0);
-                            }
-                        />
-                    </label>
+                    <div class="codex-import-filters">
+                        <label class="codex-import-search">
+                            {compose_icon("search")}
+                            <input
+                                type="search"
+                                aria-label=move || t(locale.get(), "codex.search")
+                                placeholder=move || t(locale.get(), "codex.search_placeholder")
+                                prop:value=move || query.get()
+                                on:input=move |ev| {
+                                    query.set(event_target_value(&ev));
+                                    page.set(0);
+                                }
+                            />
+                        </label>
+                        {move || (provider == SessionImportProvider::Codex && selected_context_id.get() == "local").then(|| view! {
+                            <label class="codex-import-project-only">
+                                <input type="checkbox" prop:checked=move || project_only.get()
+                                    disabled=move || importing.get()
+                                    on:change=move |ev| {
+                                        project_only.set(event_target_checked(&ev));
+                                        expanded_path.set(None);
+                                        page.set(0);
+                                    } />
+                                {move || t(locale.get(), "codex.project_only")}
+                            </label>
+                        })}
+                    </div>
                     {move || import_progress.get().map(|(done, total)| {
                         let notice = import_notice.get();
                         let failed = notice.as_ref().is_some_and(|(_, failed)| *failed);
@@ -408,12 +433,14 @@ pub(crate) fn SessionImportModal(
                             if let Some(error) = scan_error.get() {
                                 return view! { <div class="codex-import-error" role="alert">{error}</div> }.into_view();
                             }
-                            let list = matching_sessions(items.get(), &query.get());
+                            let list = filtered.get();
                             if list.is_empty() {
-                                let empty_key = if query.get().trim().is_empty() {
-                                    provider.empty_key()
-                                } else {
+                                let empty_key = if !query.get().trim().is_empty() {
                                     "codex.no_matches"
+                                } else if project_only.get() {
+                                    "codex.no_project_matches"
+                                } else {
+                                    provider.empty_key()
                                 };
                                 return view! { <div class="side-hint">{t(loc, empty_key)}</div> }.into_view();
                             }
@@ -446,7 +473,10 @@ pub(crate) fn SessionImportModal(
                                                 on:click=move |_| load_preview(provider, toggle_path.clone())>
                                                 <span class="codex-import-title" title=item.title.clone()>{item.title.clone()}</span>
                                                 <span class="codex-import-meta">
-                                                    <span title=item.cwd.clone()>{short_path_label(&item.cwd)}</span>
+                                                    {item.in_project.then(|| view! {
+                                                        <span class="codex-import-project">{t(loc, "codex.in_project")}</span>
+                                                    })}
+                                                    <span class="codex-import-path" title=item.cwd.clone()>{short_path_label(&item.cwd)}</span>
                                                     <span>{tf(loc, "codex.messages", &[("n", &item.message_count.to_string())])}</span>
                                                     <span>{format_relative_time(item.last_active_at, loc)}</span>
                                                 </span>
@@ -535,7 +565,14 @@ pub(crate) fn SessionImportModal(
     }
 }
 
-fn matching_sessions(items: Vec<ExternalSessionInfo>, query: &str) -> Vec<ExternalSessionInfo> {
+fn matching_sessions(
+    mut items: Vec<ExternalSessionInfo>,
+    query: &str,
+    project_only: bool,
+) -> Vec<ExternalSessionInfo> {
+    if project_only {
+        items.retain(|item| item.in_project);
+    }
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return items;

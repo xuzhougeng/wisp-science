@@ -454,7 +454,8 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   const mockCodexSessions = [
     { path: "/mock/.codex/sessions/2026/07/01/rollout-a.jsonl", session_id: "codex-a", title: "Fix the renderer crash", cwd: "/mock/project", message_count: 12, last_active_at: 1751340000, state: "new" },
     { path: "/mock/.codex/sessions/2026/07/02/rollout-b.jsonl", session_id: "codex-b", title: "Refactor session store", cwd: "/mock/other", message_count: 5, last_active_at: 1751426400, state: "imported", imported_session_id: "imported-codex-b" },
-  ] as Array<{ path: string; session_id: string; title: string; cwd: string; message_count: number; last_active_at: number; state: string; imported_session_id?: string }>;
+  ] as Array<{ path: string; session_id: string; title: string; cwd: string; message_count: number; last_active_at: number; state: string; imported_session_id?: string; in_project?: boolean }>;
+  (window as any).__mockCodexSessions = mockCodexSessions;
   // Result card of conversations imported from Codex (`imported-codex-*`).
   const mockSessionResult: any = {
     provider: "codex",
@@ -3422,7 +3423,9 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             return { session_id: id, outputs: { synced: plain(arg("paths")), failed: [] } };
           }
           case "list_codex_sessions":
-            return mockCodexSessions.map((item) => ({ ...item }));
+            return mockCodexSessions.map((item) => ({
+              ...item, in_project: arg("contextId") === "local" && !!item.in_project,
+            }));
           case "list_claude_sessions":
             return mockClaudeSessions.map((item) => ({ ...item }));
           case "preview_codex_session":

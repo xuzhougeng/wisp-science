@@ -1314,18 +1314,22 @@ textarea.host-input { min-height:64px; resize:vertical; }
 .codex-import-modal { max-width: 640px; overflow: hidden; }
 .codex-import-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .codex-import-source-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
-.codex-import-source { display: flex; align-items: center; gap: 8px; font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--text-muted); }
+.codex-import-modal .codex-import-source { flex-direction: row; align-items: center; gap: 8px; }
 .codex-import-source select { min-width: 180px; padding-block: 6px; font-size: calc(12px * var(--ui-font-scale, 1)); }
 .codex-import-hint { font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--text-muted); }
 .codex-import-actions { display: flex; align-items: center; gap: 8px; }
 .codex-import-refresh { flex: 0 0 auto; }
 .codex-import-all { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.codex-import-search {
-  display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 7px 9px;
+.codex-import-filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.codex-import-modal .codex-import-project-only { flex-direction: row; align-items: center; cursor: pointer; }
+.codex-import-project-only input { margin: 0; accent-color: var(--clay); }
+.codex-import-modal .codex-import-search {
+  flex: 1 1 16em; min-width: 0; flex-direction: row; align-items: center; gap: 8px; padding: 7px 9px;
   border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--bg-input); color: var(--text-faint);
 }
-.codex-import-search:focus-within { border-color: var(--clay); color: var(--text-muted); }
+.codex-import-modal .codex-import-search:focus-within { border-color: var(--clay); color: var(--text-muted); }
+.codex-import-search input:focus { border: 0; box-shadow: none; }
 .codex-import-search svg { width: 16px; height: 16px; flex: 0 0 auto; }
 .codex-import-search input {
   min-width: 0; width: 100%; padding: 0; border: 0; outline: none;
@@ -1348,6 +1352,8 @@ textarea.host-input { min-height:64px; resize:vertical; }
 .codex-import-title { font-size: calc(13px * var(--ui-font-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .codex-import-meta { display: flex; gap: 10px; font-size: calc(11px * var(--ui-font-scale, 1)); color: var(--text-muted); }
 .codex-import-meta span { white-space: nowrap; }
+.codex-import-meta .codex-import-project { color: var(--clay-strong); font-weight: 600; }
+.codex-import-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .codex-import-preview { display: block; margin-top: 7px; padding: 9px 10px; border-left: 2px solid var(--clay); border-radius: 0 8px 8px 0; background: var(--bg-sunken); color: var(--text-muted); font-size: calc(11.5px * var(--ui-font-scale, 1)); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex-import-preview.failed { border-left-color: var(--err); color: var(--err); }
 .codex-import-btn { flex-shrink: 0; margin-top: 0; }

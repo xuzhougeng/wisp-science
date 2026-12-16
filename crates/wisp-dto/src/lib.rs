@@ -3078,6 +3078,9 @@ pub struct ExternalSessionInfo {
     pub session_id: String,
     pub title: String,
     pub cwd: String,
+    /// The local working directory is the current project or one of its subfolders.
+    #[serde(default)]
+    pub in_project: bool,
     pub message_count: usize,
     pub last_active_at: i64,
     pub state: String,

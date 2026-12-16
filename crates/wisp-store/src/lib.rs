@@ -238,6 +238,7 @@ const SESSION_EVENT_KIND_INDEXES_MIGRATION: &str = "0072_session_event_kind_inde
 const SESSION_EVENT_KIND_INDEXES_MIGRATION_SQL: &str =
     include_str!("../migrations/0072_session_event_kind_indexes.sql");
 const EXTERNAL_SESSION_ORIGINS_MIGRATION: &str = "0073_external_session_origins";
+const CODEX_THREAD_CACHE_MIGRATION: &str = "0075_codex_thread_cache";
 
 #[derive(Clone)]
 pub struct Store {
@@ -1188,7 +1189,9 @@ impl Store {
                 }
             }
         }
-        if !Self::migration_applied(pool, EXTERNAL_SESSION_ORIGINS_MIGRATION).await? {
+        let upgrade_origins =
+            !Self::migration_applied(pool, EXTERNAL_SESSION_ORIGINS_MIGRATION).await?;
+        if upgrade_origins {
             // Nullable: rows imported earlier keep their source in
             // `source_path` and gain the rest on their next import.
             Self::add_columns_if_missing(
@@ -1204,9 +1207,11 @@ impl Store {
                 ],
             )
             .await?;
-            // Cached Codex message counts predate tool records. Dropping them
-            // makes the next listing rescan, so conversations imported as
-            // plain text are offered as updatable.
+        }
+        if upgrade_origins || !Self::migration_applied(pool, CODEX_THREAD_CACHE_MIGRATION).await? {
+            // Old rows can include internal agent threads. They contain no
+            // source discriminator, so rebuild discovery metadata once.
+            // This also refreshes counts for pre-tool-record imports.
             let has_cache: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_session_cache')",
             )
@@ -1217,7 +1222,10 @@ impl Store {
                     .execute(pool)
                     .await?;
             }
-            Self::record_migration(pool, EXTERNAL_SESSION_ORIGINS_MIGRATION).await?;
+            Self::record_migration(pool, CODEX_THREAD_CACHE_MIGRATION).await?;
+            if upgrade_origins {
+                Self::record_migration(pool, EXTERNAL_SESSION_ORIGINS_MIGRATION).await?;
+            }
         }
         Self::apply_context_epochs(pool).await?;
         Ok(())

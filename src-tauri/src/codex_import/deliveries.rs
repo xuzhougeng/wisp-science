@@ -7,7 +7,6 @@ use crate::session_intake::{
     START_SLACK_MS,
 };
 use sha2::{Digest, Sha256};
-use std::io::{Seek, SeekFrom};
 use std::sync::{LazyLock, Mutex};
 use wisp_dto::{
     ExternalOutputSyncFailure, ExternalOutputSyncSummary, ProjectDelivery, ProjectDeliveryFile,
@@ -52,7 +51,11 @@ fn header(path: &Path) -> Option<(String, PathBuf, i64)> {
     let value: serde_json::Value = serde_json::from_str(&line).ok()?;
     let meta = &value["payload"];
     let started = timestamp_ms(value.get("timestamp"));
-    if value["type"] != "session_meta" || meta["source"].is_object() || started <= 0 {
+    if value["type"] != "session_meta"
+        || meta["source"].is_object()
+        || codex_worker(meta)
+        || started <= 0
+    {
         return None;
     }
     let id = meta["id"].as_str()?.trim();
@@ -61,21 +64,7 @@ fn header(path: &Path) -> Option<(String, PathBuf, i64)> {
 }
 
 fn same_root(cwd: &Path, project: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let normalize = |path: &Path| {
-            dunce::simplified(path)
-                .components()
-                .collect::<PathBuf>()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-        };
-        normalize(cwd) == normalize(project)
-    }
-    #[cfg(not(windows))]
-    {
-        cwd == project
-    }
+    local_path_key(cwd) == local_path_key(project)
 }
 
 /// A question after the analysis often has no links. Keep the deliverables
@@ -108,6 +97,7 @@ fn report(jsonl: &str, id: &str, cwd: &Path, started: i64) -> Option<Report> {
                     || Path::new(p["cwd"].as_str()?) != cwd
                     || at != started
                     || p["source"].is_object()
+                    || codex_worker(p)
                 {
                     return None;
                 }
@@ -219,43 +209,15 @@ fn scan(sessions: &Path, project: &Path) -> Vec<(String, Report)> {
         }
     }
     if !found.is_empty() {
-        apply_thread_names(sessions, &mut found);
+        let names = codex_thread_names(sessions);
+        for (_, report) in &mut found {
+            if let Some(title) = names.get(&report.id) {
+                report.title.clone_from(title);
+            }
+        }
     }
     found.sort_by_key(|(_, report)| std::cmp::Reverse(report.ended));
     found
-}
-
-/// Desktop stores the human-readable thread name separately. A missing or
-/// partial index is harmless: the first real user turn is the fallback.
-fn apply_thread_names(sessions: &Path, found: &mut [(String, Report)]) {
-    let Some(parent) = sessions.parent() else {
-        return;
-    };
-    let Ok(mut file) = std::fs::File::open(parent.join("session_index.jsonl")) else {
-        return;
-    };
-    let Ok(meta) = file.metadata() else { return };
-    let budget = 1024 * 1024;
-    if file
-        .seek(SeekFrom::Start(meta.len().saturating_sub(budget)))
-        .is_err()
-    {
-        return;
-    }
-    for line in BufReader::new(file.take(budget))
-        .lines()
-        .map_while(Result::ok)
-    {
-        let Ok(row) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        let (Some(id), Some(title)) = (row["id"].as_str(), row["thread_name"].as_str()) else {
-            continue;
-        };
-        if let Some((_, report)) = found.iter_mut().find(|(_, report)| report.id == id) {
-            report.title = title.chars().take(120).collect();
-        }
-    }
 }
 
 /// Resolve only non-hidden paths below this project. Check each component
@@ -888,6 +850,8 @@ mod tests {
         assert!(jsonl.len() < 50_000);
         let parsed = parse_codex_jsonl(&jsonl);
         assert_eq!(parsed.tool_calls().count(), 33);
+        let candidates = local_candidates(CODEX, dir.path(), &[]);
+        assert_eq!(candidates[0].metadata.message_count, parsed.messages.len());
         assert_eq!(parsed.messages[1].text, "saved");
         assert_eq!(
             parsed.messages.last().unwrap().text,
