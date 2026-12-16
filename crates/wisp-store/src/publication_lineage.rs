@@ -39,7 +39,8 @@ pub struct PublicationLineageSummary {
     pub environment_captured: bool,
 }
 
-fn environment_captured(snapshot: &str) -> bool {
+/// Whether a run's environment snapshot holds anything.
+pub fn environment_captured(snapshot: &str) -> bool {
     match serde_json::from_str::<serde_json::Value>(snapshot) {
         Ok(serde_json::Value::Object(values)) => !values.is_empty(),
         Ok(serde_json::Value::Array(values)) => !values.is_empty(),

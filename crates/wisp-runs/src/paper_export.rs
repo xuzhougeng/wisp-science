@@ -194,7 +194,8 @@ fn split_name(path: &str) -> (String, String) {
     }
 }
 
-fn is_code(path: &str) -> bool {
+/// Whether a file is code by its type.
+pub(crate) fn is_code(path: &str) -> bool {
     matches!(
         split_name(path).1.as_str(),
         "py" | "r" | "rmd" | "qmd" | "ipynb" | "sh" | "jl" | "m" | "pl" | "sql" | "smk" | "nf"

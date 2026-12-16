@@ -2060,6 +2060,9 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   (window as any).__changePaperFile = (path: string) => changedPaperFiles.add(path);
   const changedPaperInputs = new Map<string, string[]>();
   (window as any).__changePaperInputs = (path: string, inputs: string[]) => changedPaperInputs.set(path, inputs);
+  // How a figure or table was derived, as the host checked it, by the item's title.
+  const paperDerivations = new Map<string, any>();
+  (window as any).__derivePaperItem = (title: string, derivation: any) => paperDerivations.set(title, derivation);
   const addPaperItem = (kind: string, title?: string | null) => {
     const label = kind === "table" ? "Table " : kind === "supplement" ? "Figure S" : "Figure ";
     const id = `publication-item-${publicationItems.length + 1}-${Date.now()}`;
@@ -2182,6 +2185,9 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
         state: changedPaperFiles.has(binding.mock_path) ? "changed" : "current",
         changed_inputs: changedPaperInputs.get(binding.mock_path) ?? [],
       })) : [],
+    derivations: publicationItems
+      .filter((item) => paperDerivations.has(item.title))
+      .map((item) => ({ item_id: item.id, ...paperDerivations.get(item.title) })),
     capsule_builds: publicationCapsuleBuilds,
     effective_capability_level: publicationReproductionRuns.length
       ? "reproduced"

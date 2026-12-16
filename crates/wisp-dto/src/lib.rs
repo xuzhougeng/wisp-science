@@ -5212,6 +5212,64 @@ pub struct PublicationEvidenceFileInfo {
     pub changed_inputs: Vec<String>,
 }
 
+/// One step of a derivation: the file it made, and what backs it.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperDerivationStepInfo {
+    pub produces: String,
+    /// `verified` (the record holds the code and what it left), `recorded`
+    /// (matched by path and time) or `asserted` (stated by the assistant).
+    pub proof: String,
+    /// The conversation and cell, or the run.
+    #[serde(default)]
+    pub made_by: Option<String>,
+    /// What the step does, in the assistant's words.
+    #[serde(default)]
+    pub does: String,
+    #[serde(default)]
+    pub reads: Vec<String>,
+}
+
+/// What a derivation starts from and does not explain further.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperDerivationPremiseInfo {
+    pub path: String,
+    /// `data`, `code` or `external`.
+    pub kind: String,
+    #[serde(default)]
+    pub what: String,
+}
+
+/// What a derivation lacks.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperDerivationGapInfo {
+    pub code: String,
+    /// The file it is about; for an `open_point`, the assistant's sentence.
+    pub subject: String,
+    /// `checker` for what the records show, `assistant` for its own doubt.
+    pub by: String,
+}
+
+/// How a figure or table was derived, as checked against the records.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperDerivationInfo {
+    pub item_id: String,
+    /// `none`, `stated`, `last_step` or `closed`.
+    pub level: String,
+    /// The item's files are no longer the ones this was checked for.
+    #[serde(default)]
+    pub stale: bool,
+    /// Seconds.
+    #[serde(default)]
+    pub checked_at: i64,
+    /// From the paper's file backwards.
+    #[serde(default)]
+    pub steps: Vec<PaperDerivationStepInfo>,
+    #[serde(default)]
+    pub premises: Vec<PaperDerivationPremiseInfo>,
+    #[serde(default)]
+    pub gaps: Vec<PaperDerivationGapInfo>,
+}
+
 /// A result of the project that the paper does not use yet.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct PaperResultInfo {
@@ -5336,6 +5394,9 @@ pub struct PublicationWorkspaceInfo {
     /// Only for a draft: a finalized version keeps its own copies.
     #[serde(default)]
     pub evidence_files: Vec<PublicationEvidenceFileInfo>,
+    /// Only the figures and tables whose derivation was checked.
+    #[serde(default)]
+    pub derivations: Vec<PaperDerivationInfo>,
     #[serde(default)]
     pub capsule_builds: Vec<CapsuleBuildInfo>,
     pub effective_capability_level: Option<String>,

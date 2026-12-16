@@ -11,8 +11,9 @@ use crate::app_support::{
 };
 use crate::bindings::invoke_checked;
 use crate::dto::{
-    PaperExportInfo, PaperResultInfo, PaperResultsInfo, PublicationEvidenceBinding,
-    PublicationItemInfo, PublicationLineageInfo, PublicationWorkspaceInfo,
+    PaperDerivationGapInfo, PaperDerivationInfo, PaperExportInfo, PaperResultInfo,
+    PaperResultsInfo, PublicationEvidenceBinding, PublicationItemInfo, PublicationLineageInfo,
+    PublicationWorkspaceInfo,
 };
 use crate::i18n::{t, tf, Locale};
 use crate::paper_chat::PaperChat;
@@ -349,8 +350,21 @@ struct Card {
     /// What its files were made from that changed since.
     changed_inputs: Vec<String>,
     standing: Standing,
+    /// How it was derived, where the assistant had that checked.
+    derivation: Option<PaperDerivationInfo>,
     first: bool,
     last: bool,
+}
+
+/// What the records lack, then what the assistant itself is unsure of.
+fn gaps_by_source(
+    derivation: &PaperDerivationInfo,
+) -> (Vec<PaperDerivationGapInfo>, Vec<PaperDerivationGapInfo>) {
+    derivation
+        .gaps
+        .iter()
+        .cloned()
+        .partition(|gap| gap.by != "assistant")
 }
 
 fn is_on_board(kind: &str) -> bool {
@@ -464,6 +478,11 @@ fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
                     })
                     .collect(),
                 file: files.into_iter().next(),
+                derivation: workspace
+                    .derivations
+                    .iter()
+                    .find(|derivation| derivation.item_id == item.id)
+                    .cloned(),
                 item: item.clone(),
                 changed,
                 changed_inputs,
@@ -643,9 +662,11 @@ fn paper_card(
         changed,
         changed_inputs,
         standing,
+        derivation,
         first,
         last,
     } = card;
+    let derivation = derivation_view(locale, derivation, file.is_some());
     let id = store_value(item.id.clone());
     let title = store_value(item.title.clone());
     let changed = store_value(changed);
@@ -765,6 +786,7 @@ fn paper_card(
                         </span>
                     }.into_view()
                 }}
+                {derivation}
             </div>
             {draft.then(|| view! {
                 <div class="paper-card-tools">
@@ -814,6 +836,117 @@ fn paper_card(
                 </div>
             })}
         </article>
+    }
+    .into_view()
+}
+
+/// How far the records carry a figure back to its starting data, with what
+/// is missing. The level comes from the host's check, never from here.
+fn derivation_view(
+    locale: Locale,
+    derivation: Option<PaperDerivationInfo>,
+    has_file: bool,
+) -> View {
+    let Some(derivation) = derivation else {
+        return has_file
+            .then(|| {
+                view! {
+                    <span class="paper-derivation is-unchecked" data-testid="paper-derivation"
+                        data-level="unchecked"
+                        title=t(locale, "publication.derivation.unchecked_hint")>
+                        {t(locale, "publication.derivation.unchecked")}
+                    </span>
+                }
+            })
+            .into_view();
+    };
+    let (missing, open) = gaps_by_source(&derivation);
+    let count = if missing.is_empty() {
+        t(locale, "publication.derivation.no_gaps")
+    } else {
+        tf(
+            locale,
+            "publication.derivation.gaps",
+            &[("n", &missing.len().to_string())],
+        )
+    };
+    let level = derivation.level.clone();
+    view! {
+        <details class="paper-derivation" data-testid="paper-derivation"
+            data-level=level.clone() data-stale=derivation.stale.to_string()>
+            <summary title=t(locale, &format!("publication.derivation.level_hint.{level}"))>
+                {compose_icon("research-trail")}
+                <span>{t(locale, &format!("publication.derivation.level.{level}"))}</span>
+                <span class="paper-derivation-count" data-testid="paper-derivation-count">{count}</span>
+            </summary>
+            <div class="paper-derivation-body">
+                {derivation.stale.then(|| view! {
+                    <div class="paper-derivation-stale" data-testid="paper-derivation-stale">
+                        {t(locale, "publication.derivation.stale")}
+                    </div>
+                })}
+                {(!missing.is_empty()).then(|| view! {
+                    <div>
+                        <h5>{t(locale, "publication.derivation.missing")}</h5>
+                        <ul data-testid="paper-derivation-missing">
+                            {missing.into_iter().map(|gap| view! {
+                                <li data-gap=gap.code.clone()>{tf(
+                                    locale,
+                                    &format!("publication.derivation.gap.{}", gap.code),
+                                    &[("subject", &gap.subject)],
+                                )}</li>
+                            }).collect_view()}
+                        </ul>
+                    </div>
+                })}
+                {(!open.is_empty()).then(|| view! {
+                    <div>
+                        <h5>{t(locale, "publication.derivation.open")}</h5>
+                        <ul data-testid="paper-derivation-open">
+                            {open.into_iter().map(|gap| view! { <li>{gap.subject}</li> }).collect_view()}
+                        </ul>
+                    </div>
+                })}
+                {(!derivation.steps.is_empty()).then(|| view! {
+                    <div>
+                        <h5>{t(locale, "publication.derivation.steps")}</h5>
+                        <ol data-testid="paper-derivation-steps">
+                            {derivation.steps.into_iter().map(|step| view! {
+                                <li data-proof=step.proof.clone()>
+                                    <code>{step.produces}</code>
+                                    <span class=format!("paper-derivation-proof is-{}", step.proof)>
+                                        {[
+                                            Some(t(locale, &format!("publication.derivation.proof.{}", step.proof))),
+                                            step.made_by,
+                                        ].into_iter().flatten().collect::<Vec<_>>().join(" · ")}
+                                    </span>
+                                    {(!step.does.is_empty()).then(|| view! { <span>{step.does}</span> })}
+                                    {(!step.reads.is_empty()).then(|| view! {
+                                        <span>{tf(locale, "publication.derivation.reads", &[("files", &step.reads.join(", "))])}</span>
+                                    })}
+                                </li>
+                            }).collect_view()}
+                        </ol>
+                    </div>
+                })}
+                {(!derivation.premises.is_empty()).then(|| view! {
+                    <div>
+                        <h5>{t(locale, "publication.derivation.premises")}</h5>
+                        <ul data-testid="paper-derivation-premises">
+                            {derivation.premises.into_iter().map(|premise| view! {
+                                <li>
+                                    <code>{premise.path}</code>
+                                    <span>{[
+                                        Some(t(locale, &format!("publication.derivation.premise.{}", premise.kind))),
+                                        Some(premise.what).filter(|what| !what.is_empty()),
+                                    ].into_iter().flatten().collect::<Vec<_>>().join(" · ")}</span>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                    </div>
+                })}
+            </div>
+        </details>
     }
     .into_view()
 }
@@ -1111,6 +1244,95 @@ mod tests {
         assert!(!cards[6].first && cards[6].last);
         // The only table neither moves up nor down.
         assert!(cards[4].first && cards[4].last);
+    }
+
+    #[test]
+    fn a_card_carries_the_derivation_checked_for_its_figure() {
+        let current = workspace(serde_json::json!({
+            "publication": null, "revision": null, "readiness": null,
+            "effective_capability_level": null,
+            "items": [item("f1", "figure", "Figure 1", 0), item("f2", "figure", "Figure 2", 1)],
+            "bindings": [binding("a", "f1", "selected"), binding("b", "f2", "selected")],
+            "lineage": [
+                lineage("a", "one.png", "exact", Some("e1")),
+                lineage("b", "two.png", "exact", Some("e2")),
+            ],
+            "derivations": [{
+                "item_id": "f1", "level": "last_step", "stale": true, "checked_at": 5,
+                "steps": [{
+                    "produces": "figures/one.png", "proof": "verified",
+                    "made_by": "Survival · python #3", "does": "Plots survival",
+                    "reads": ["results/fit.csv"],
+                }],
+                "premises": [{ "path": "data/raw.csv", "kind": "data", "what": "From the clinic" }],
+                "gaps": [
+                    { "code": "input_unexplained", "subject": "results/fit.csv", "by": "checker" },
+                    { "code": "open_point", "subject": "n per group?", "by": "assistant" },
+                    { "code": "environment_missing", "subject": "figures/one.png", "by": "checker" },
+                ],
+                // What the host keeps for itself is not the page's concern.
+                "said": [], "targets": [], "schema": 1,
+            }],
+        }));
+        let cards = cards(&current);
+        let derivation = cards[0].derivation.as_ref().unwrap();
+        assert_eq!(derivation.level, "last_step");
+        assert!(derivation.stale);
+        assert_eq!(
+            derivation.steps[0].made_by.as_deref(),
+            Some("Survival · python #3")
+        );
+        // What the records lack is counted apart from the assistant's doubts.
+        let (missing, open) = gaps_by_source(derivation);
+        let codes: Vec<&str> = missing.iter().map(|gap| gap.code.as_str()).collect();
+        assert_eq!(codes, ["input_unexplained", "environment_missing"]);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].subject, "n per group?");
+        // A figure nobody derived has none, whatever its source says.
+        assert!(cards[1].derivation.is_none());
+        assert_eq!(cards[1].standing, Standing::Exact);
+    }
+
+    #[test]
+    fn every_level_proof_and_gap_the_host_gives_has_wording_in_both_locales() {
+        // `Level`, `Proof`, `PremiseKind` and `GapCode` of the host's
+        // `paper_derivation`. An open point is shown in the assistant's words.
+        let keys = [
+            "unchecked",
+            "level.none",
+            "level.stated",
+            "level.last_step",
+            "level.closed",
+            "level_hint.none",
+            "level_hint.stated",
+            "level_hint.last_step",
+            "level_hint.closed",
+            "proof.verified",
+            "proof.recorded",
+            "proof.asserted",
+            "premise.data",
+            "premise.code",
+            "premise.external",
+            "gap.no_file",
+            "gap.step_missing",
+            "gap.changed_after_code",
+            "gap.step_asserted",
+            "gap.content_not_kept",
+            "gap.input_unexplained",
+            "gap.script_inputs_unknown",
+            "gap.read_unconfirmed",
+            "gap.code_missing",
+            "gap.environment_missing",
+            "gap.premise_changed",
+            "gap.premise_missing",
+            "gap.trace_cut",
+        ];
+        for locale in [Locale::En, Locale::Zh] {
+            for key in keys {
+                let key = format!("publication.derivation.{key}");
+                assert_ne!(t(locale, &key), key);
+            }
+        }
     }
 
     #[test]
