@@ -177,9 +177,9 @@ A chain ends at its starting points, which the derivation rests on without
 explaining them: data the assistant declares as having entered the project from
 outside (with where it came from), the scripts a step ran, and external
 resources a run registered. A starting file is held at the content the step
-that read it is recorded to have read. Where no record holds that, as for the
-files a script opened, it is held at the content it had when it was declared, up
-to 64 MiB, and a later check notices that it changed.
+that read it is recorded to have read. Where no record holds that, as for a file
+only the assistant says a step read, it is held at the content it had when it
+was declared, up to 64 MiB, and a later check notices that it changed.
 
 Gaps found on record:
 
@@ -190,7 +190,7 @@ Gaps found on record:
 | The step is only stated | The assistant describes the step; no record backs it |
 | Its content was not kept | The record was matched by path and time alone |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
-| What this script read is not on record | The step ran a script; Wisp records the script, not the files it opened |
+| What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
 | The code was not kept / the environment was not recorded | The step's record is incomplete |
 | Changed since it was declared / no longer in the project | A starting file differs from, or is missing since, its declaration |
@@ -212,9 +212,12 @@ figure may need redoing.
 Limits: a conversation keeps the checksums of the figures and tables its code
 wrote and, when it wrote one, of the files that code names. An intermediate file
 of another type (for example `.rds` or `.h5ad`) is therefore matched by path and
-time, and a chain through it cannot close. What a script opened is not recorded
-at all. A chain is followed for at most 40 steps. Rerunning the chain in a clean workspace is not part of the level; see
-Precise evidence and clean verification below.
+time, and a chain through it cannot close. What a script opened is on record
+only where Wisp could read it from the script (see How a file is traced to a
+conversation); the rest is what the assistant states, checked against the
+script's text. A chain is followed for at most 40 steps. Rerunning the chain in
+a clean workspace is not part of the level; see Precise evidence and clean
+verification below.
 
 ### Exporting for submission
 

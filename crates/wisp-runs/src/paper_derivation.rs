@@ -223,8 +223,8 @@ impl GapCode {
                  as starting data."
             }
             Self::ScriptInputsUnknown => {
-                "The step ran this script; what the script read is not on record. Read the \
-                 script and state the step's `reads`."
+                "The step ran this script, and no data file the script opens is on record. \
+                 Read the script and state the step's `reads`."
             }
             Self::ReadUnconfirmed => {
                 "The step is said to read this file, but neither its code nor the scripts \
@@ -1860,6 +1860,57 @@ mod tests {
             .iter()
             .any(|(code, _)| *code == GapCode::PremiseChanged));
         assert_ne!(declared(&accepted), pinned);
+    }
+
+    #[tokio::test]
+    async fn data_a_script_is_recorded_to_open_needs_no_statement() {
+        let project = Project::new().await;
+        project.write("scripts/plot.py", b"df = read('data/counts.csv')\n");
+        project.write("data/counts.csv", b"gene,n\n");
+        // The record names the data the script opens beside the script.
+        execute(
+            &project,
+            "run",
+            "python scripts/plot.py",
+            &["scripts/plot.py", "data/counts.csv"],
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(
+            found(&outcome),
+            [(GapCode::InputUnexplained, "data/counts.csv")]
+        );
+
+        let closed = derived(
+            &project,
+            &figure,
+            json!({ "origins": [{ "path": "data/counts.csv", "what": "From the core facility" }] }),
+        )
+        .await;
+        assert_eq!(closed.derivation.level, Level::Closed);
+        let premises: Vec<(&str, PremiseKind, bool)> = closed
+            .derivation
+            .premises
+            .iter()
+            .map(|premise| {
+                (
+                    premise.path.as_str(),
+                    premise.kind,
+                    premise.sha256.is_some(),
+                )
+            })
+            .collect();
+        // Both are held at the content the step is recorded to have read.
+        assert_eq!(
+            premises,
+            [
+                ("scripts/plot.py", PremiseKind::Code, true),
+                ("data/counts.csv", PremiseKind::Data, true),
+            ]
+        );
     }
 
     #[tokio::test]
