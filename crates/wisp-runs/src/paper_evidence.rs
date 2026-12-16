@@ -581,11 +581,23 @@ pub async fn page_context(
                         .or_else(|| snapshot_text(binding, "filename"))
                         .or_else(|| snapshot_text(binding, "title"))
                         .unwrap_or_else(|| binding.source_kind.as_str().to_owned());
-                    match files.iter().find(|file| file.binding_id == binding.id) {
-                        Some(file) if file.state != FileState::Current => {
-                            format!("{name} ({} since)", file.state.as_str())
-                        }
-                        _ => name,
+                    let Some(file) = files.iter().find(|file| file.binding_id == binding.id) else {
+                        return name;
+                    };
+                    let mut notes = Vec::new();
+                    if file.state != FileState::Current {
+                        notes.push(format!("{} since", file.state.as_str()));
+                    }
+                    if !file.changed_inputs.is_empty() {
+                        notes.push(format!(
+                            "may be out of date, its input changed since: {}",
+                            file.changed_inputs.join(", ")
+                        ));
+                    }
+                    if notes.is_empty() {
+                        name
+                    } else {
+                        format!("{name} ({})", notes.join("; "))
                     }
                 })
                 .collect();
@@ -720,6 +732,7 @@ fn snapshot_text(binding: &EvidenceBinding, key: &str) -> Option<String> {
 
 /// `state` compares the paper's copy with the project's file: `current`,
 /// `changed` when the file was made again since, or `missing`.
+/// `changed_inputs` are the files it was made from that changed since.
 fn evidence_row(binding: &EvidenceBinding, files: &[EvidenceFile]) -> Value {
     let file = files.iter().find(|file| file.binding_id == binding.id);
     json!({
@@ -728,6 +741,7 @@ fn evidence_row(binding: &EvidenceBinding, files: &[EvidenceFile]) -> Value {
         "name": snapshot_text(binding, "filename").or_else(|| snapshot_text(binding, "title")),
         "path": bound_path(binding),
         "state": file.map(|file| file.state.as_str()),
+        "changed_inputs": file.map(|file| file.changed_inputs.as_slice()).unwrap_or_default(),
         "purpose": binding.purpose,
         "selection": binding.selection_state.as_str(),
     })
@@ -749,7 +763,9 @@ impl Tool for PaperEvidenceTool {
              result by `artifact_id`, or a run by `run_id`) and binds it to `item`, the figure, \
              table or section of the paper it is for, adding the paper or the item when the \
              title is new. Setting the same file again after it changed replaces the older \
-             content. `list` shows every paper with its items and evidence; `candidates` shows \
+             content. `list` shows every paper with its items and evidence; evidence with \
+             `changed_inputs` was made from files that changed since and may have to be made \
+             again, so say so before relying on it; `candidates` shows \
              the figures and tables the project's conversations and runs made that the paper \
              does not use yet, newest first: use it when the user asks to put the paper's \
              figures together, propose which result is which figure, and `set` the ones the \

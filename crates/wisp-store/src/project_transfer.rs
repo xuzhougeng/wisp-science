@@ -941,9 +941,12 @@ async fn copy_publication_children(
     if attached_table_exists(tx, "research_recaps").await? {
         sqlx::query("INSERT INTO research_recaps(id,project_id,day_start,status,recap_json,created_at,updated_at) SELECT id,project_id,day_start,status,recap_json,created_at,updated_at FROM transfer.research_recaps WHERE project_id=?").bind(project_id).execute(&mut **tx).await?;
     }
-    // What each execution left in its result files; older bundles have none.
-    if attached_table_exists(tx, "execution_outputs").await? {
-        sqlx::query("INSERT INTO execution_outputs(execution_id,path,sha256,size_bytes) SELECT o.execution_id,o.path,o.sha256,o.size_bytes FROM transfer.execution_outputs o JOIN transfer.execution_log e ON e.id=o.execution_id WHERE e.frame_id IN (SELECT id FROM transfer.frames WHERE project_id=?)").bind(project_id).execute(&mut **tx).await?;
+    // What each execution left in its result files and read to make them;
+    // older bundles have none.
+    for table in ["execution_outputs", "execution_inputs"] {
+        if attached_table_exists(tx, table).await? {
+            sqlx::query(&format!("INSERT INTO {table}(execution_id,path,sha256,size_bytes) SELECT o.execution_id,o.path,o.sha256,o.size_bytes FROM transfer.{table} o JOIN transfer.execution_log e ON e.id=o.execution_id WHERE e.frame_id IN (SELECT id FROM transfer.frames WHERE project_id=?)")).bind(project_id).execute(&mut **tx).await?;
+        }
     }
     // Private memos travel with the project bundle; older bundles have none.
     if attached_table_exists(tx, "project_memos").await? {
@@ -1501,6 +1504,7 @@ impl Store {
             ("research_recaps", "*", "id"),
             ("project_memos", "*", "id"),
             ("execution_outputs", "*", "execution_id,path"),
+            ("execution_inputs", "*", "execution_id,path"),
         ];
         let options = SqliteConnectOptions::new()
             .filename(database)
@@ -1521,7 +1525,7 @@ impl Store {
             // rows, so an upgrade alone never changes a published fingerprint.
             let late = matches!(
                 *table,
-                "research_recaps" | "project_memos" | "execution_outputs"
+                "research_recaps" | "project_memos" | "execution_outputs" | "execution_inputs"
             );
             if !exists
                 || (late
@@ -3104,7 +3108,7 @@ mod tests {
         source
             .record_execution_outputs(
                 "cell",
-                &[crate::ExecutionOutput {
+                &[crate::ExecutionFile {
                     path: "a.png".into(),
                     sha256: "a".repeat(64),
                     size_bytes: 8,
@@ -3134,6 +3138,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(found.content_matched);
+
+        // What the code read travels the same way.
+        let inputs = [crate::ExecutionFile {
+            path: "counts.csv".into(),
+            sha256: "b".repeat(64),
+            size_bytes: 9,
+        }];
+        source
+            .record_execution_inputs("cell", &inputs)
+            .await
+            .unwrap();
+        let with_inputs = root.path().join("inputs.sqlite");
+        source
+            .export_project_database("p", &with_inputs)
+            .await
+            .unwrap();
+        assert_ne!(
+            Store::portable_project_database_hash(&after).await.unwrap(),
+            Store::portable_project_database_hash(&with_inputs)
+                .await
+                .unwrap()
+        );
+        let second = Store::open(&root.path().join("second.sqlite"))
+            .await
+            .unwrap();
+        second
+            .import_project_database(&with_inputs, "p", Path::new("imported"))
+            .await
+            .unwrap();
+        assert_eq!(
+            second
+                .inputs_of_execution_result("p", "a.png", &"a".repeat(64))
+                .await
+                .unwrap(),
+            inputs
+        );
+        second.pool.close().await;
         source.pool.close().await;
         target.pool.close().await;
     }

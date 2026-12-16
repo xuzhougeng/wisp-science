@@ -320,6 +320,7 @@ pub(crate) async fn publication_workspace(
                 binding_id: file.binding_id,
                 path: file.path,
                 state: file.state.as_str().into(),
+                changed_inputs: file.changed_inputs,
             })
             .collect()
     } else {

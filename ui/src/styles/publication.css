@@ -129,9 +129,9 @@
 .paper-card-file span { margin-left: 6px; color: var(--text-faint); }
 .paper-card-rename { display: flex; gap: 6px; width: 100%; }
 .paper-card-rename input { flex: 1; width: 100%; }
-.paper-standing { margin-top: auto; padding: 3px 8px; border-radius: 5px; background: var(--bg-sunken); color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.5; }
+.paper-standing { margin-top: auto; padding: 3px 8px; border-radius: 5px; background: var(--bg-sunken); color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.5; overflow-wrap: anywhere; }
 .paper-standing.is-exact { background: color-mix(in srgb, var(--ok) 10%, var(--bg-elev)); color: var(--ok); }
-.paper-standing.is-empty, .paper-standing.is-unrecorded, .paper-standing.is-changed { background: var(--warn-soft); color: var(--warn); }
+.paper-standing.is-empty, .paper-standing.is-unrecorded, .paper-standing.is-changed, .paper-standing.is-outdated { background: var(--warn-soft); color: var(--warn); }
 .publication-page button.paper-standing { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--warn); font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); cursor: pointer; }
 .publication-page button.paper-standing svg { width: 13px; height: 13px; }
 .paper-card-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 10px 10px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.5; }

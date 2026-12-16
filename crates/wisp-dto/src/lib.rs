@@ -5206,6 +5206,10 @@ pub struct PublicationEvidenceFileInfo {
     pub path: String,
     /// `current`, `changed` (made again since) or `missing`.
     pub state: String,
+    /// The files it was made from that changed since, so it may have to be
+    /// made again.
+    #[serde(default)]
+    pub changed_inputs: Vec<String>,
 }
 
 /// A result of the project that the paper does not use yet.
@@ -5243,8 +5247,8 @@ pub struct PaperResultsInfo {
 /// What to look at in an exported paper before submitting it.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct PaperExportIssue {
-    /// `empty`, `unavailable`, `source_unknown`, `possible_secret` or
-    /// `input_left_out`.
+    /// `empty`, `unavailable`, `source_unknown`, `possible_secret`,
+    /// `input_changed` or `input_left_out`.
     pub kind: String,
     pub item: String,
     #[serde(default)]

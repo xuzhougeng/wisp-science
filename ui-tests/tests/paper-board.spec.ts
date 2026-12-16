@@ -83,6 +83,21 @@ test("a figure made again since says so until it is updated", async ({ page }) =
   await expect(card(page, "Figure 2")).toHaveAttribute("data-standing", "exact");
 });
 
+test("a figure whose input changed says it may need redoing", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add umap.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  await expect(figure).toHaveAttribute("data-standing", "exact");
+  await page.evaluate(() => (window as any).__changePaperInputs("figures/umap.png", ["data/counts.csv", "plot.R"]));
+  await page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" }).click();
+  await expect(figure).toHaveAttribute("data-standing", "outdated");
+  await expect(figure).toContainText("May need redoing. Input changed: counts.csv +1 more");
+  await expect(figure.locator(".paper-standing")).toHaveAttribute("title", /data\/counts\.csv, plot\.R/);
+  // It and the empty Figure 2B. There is no newer file to take.
+  await expect(page.getByTestId("paper-board-summary")).toHaveText("2 figures and tables, 2 need attention");
+  await expect(page.getByTestId("paper-refresh")).toHaveCount(0);
+});
+
 test("Escape right after opening closes renaming or removal alone", async ({ page }) => {
   await open(page);
   const figure = card(page, "Figure 2B");

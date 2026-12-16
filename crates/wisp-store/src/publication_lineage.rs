@@ -441,7 +441,7 @@ mod tests {
         store
             .record_execution_outputs(
                 "cell",
-                &[crate::ExecutionOutput {
+                &[crate::ExecutionFile {
                     path: "figures/a.png".into(),
                     sha256: "b".repeat(64),
                     size_bytes: 8,
