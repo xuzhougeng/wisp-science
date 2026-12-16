@@ -399,6 +399,17 @@ fn merge_usage(current: &mut Usage, update: Usage) {
     current.cached_input_tokens = current.cached_input_tokens.max(update.cached_input_tokens);
 }
 
+impl crate::cache_probe::WireShape for AnthropicProvider {
+    fn cache_segments(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+    ) -> Vec<crate::cache_probe::Segment> {
+        let (_, _, body) = self.build_body(messages, tools, true);
+        crate::cache_probe::anthropic_segments(&body)
+    }
+}
+
 #[async_trait]
 impl Provider for AnthropicProvider {
     fn name(&self) -> &str {

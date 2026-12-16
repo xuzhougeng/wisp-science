@@ -348,6 +348,16 @@ fn parse_usage(u: &Value) -> Usage {
     }
 }
 
+impl crate::cache_probe::WireShape for OpenAiResponsesProvider {
+    fn cache_segments(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+    ) -> Vec<crate::cache_probe::Segment> {
+        crate::cache_probe::responses_segments(&self.build_body(messages, tools))
+    }
+}
+
 #[async_trait]
 impl Provider for OpenAiResponsesProvider {
     fn name(&self) -> &str {
