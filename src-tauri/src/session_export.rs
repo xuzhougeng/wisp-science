@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use tauri::{AppHandle, State};
 use wisp_llm::Message;
-use wisp_store::Store;
+use wisp_store::publication_lineage::recorded_execution;
+use wisp_store::{ExecLog, StateScope, Store};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct PipPkg {
@@ -425,9 +426,53 @@ pub(super) async fn get_artifact_provenance(
         Some(id) => Some(id.to_string()),
         None => state.active_frame(window.label()),
     };
-    let Some(fid) = frame_id else { return Ok(None) };
     let ap = state.require_active(window.label())?;
-    artifact_provenance_for_path(&state.store, &fid, &ap.root, &path).await
+    if let Some(fid) = frame_id {
+        let found = artifact_provenance_for_path(&state.store, &fid, &ap.root, &path).await?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    // An exploration's files are its own; the mainline may have made others
+    // at the same path.
+    match crate::exploration_commands::active_frame_scope(&state, window.label()).await? {
+        StateScope::Mainline { project_id } => {
+            project_provenance(&state.store, &project_id, &ap.root, &path).await
+        }
+        StateScope::Exploration { .. } => Ok(None),
+    }
+}
+
+/// Provenance of a file another of the project's conversations made, or of a
+/// result named by its id, as the paper's page opens them.
+async fn project_provenance(
+    store: &Store,
+    project_id: &str,
+    root: &std::path::Path,
+    path: &str,
+) -> Result<Option<ArtifactProvenance>, String> {
+    let context = if let Some(id) = path.strip_prefix("artifact-version:") {
+        store.get_artifact_version_context(id).await
+    } else if let Some(id) = path.strip_prefix("artifact:") {
+        store.get_latest_artifact_version_context(id).await
+    } else {
+        Ok(None)
+    }
+    .map_err(|error| error.to_string())?;
+    let found = match context {
+        Some(result) if result.project_id == project_id => recorded_execution(store, &result).await,
+        Some(_) => return Ok(None),
+        None => {
+            store
+                .producing_execution(project_id, &to_workspace_rel(root, path), None, i64::MAX)
+                .await
+        }
+    }
+    .map_err(|error| error.to_string())?;
+    match found {
+        Some(found) => Ok(Some(provenance_of(store, found.log).await)),
+        None => Ok(None),
+    }
 }
 
 pub(super) async fn artifact_provenance_for_path(
@@ -444,8 +489,12 @@ pub(super) async fn artifact_provenance_for_path(
     else {
         return Ok(None);
     };
+    Ok(Some(provenance_of(store, e).await))
+}
+
+async fn provenance_of(store: &Store, e: ExecLog) -> ArtifactProvenance {
     let written = store
-        .frame_written_paths(frame_id)
+        .frame_written_paths(&e.frame_id)
         .await
         .unwrap_or_default();
     let inputs = e
@@ -468,14 +517,14 @@ pub(super) async fn artifact_provenance_for_path(
             }),
         None => None,
     };
-    Ok(Some(ArtifactProvenance {
+    ArtifactProvenance {
         code: e.source,
         language: e.language,
         output: e.stdout,
         exit_status: e.exit_status,
         inputs,
         env,
-    }))
+    }
 }
 
 /// The WebView and native host share this archive representation. It captures
@@ -1066,5 +1115,78 @@ mod tests {
                 .unwrap()
                 .contains("No messages")
         );
+    }
+
+    #[tokio::test]
+    async fn a_result_names_its_code_whichever_conversation_is_open() {
+        let store = Store::open(std::path::Path::new(":memory:")).await.unwrap();
+        for project in ["p", "other"] {
+            store.create_project(project, project, "").await.unwrap();
+        }
+        store
+            .create_frame("made", "p", "OPERON", "m")
+            .await
+            .unwrap();
+        store
+            .insert_execution_log(&ExecLog {
+                id: "cell".into(),
+                frame_id: "made".into(),
+                cell_index: 1,
+                tool: "python".into(),
+                language: "python".into(),
+                source: "plot()".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_status: "ok".into(),
+                wall_s: None,
+                files_written: vec!["figures/a.png".into()],
+                files_read: vec!["data/counts.csv".into()],
+                env_hash: None,
+            })
+            .await
+            .unwrap();
+        let version = store
+            .save_artifact_version(&wisp_store::ArtifactVersionDraft {
+                version_id: None,
+                artifact_id: "figure".into(),
+                project_id: "p".into(),
+                root_frame_id: "made".into(),
+                filename: "a.png".into(),
+                content_type: "image/png".into(),
+                storage_path: "figures/a.png".into(),
+                logical_key: Some("path:figures/a.png".into()),
+                size_bytes: Some(1),
+                checksum: Some("a".repeat(64)),
+                producing_run_id: None,
+                env_snapshot_hash: None,
+                materialization: wisp_store::ArtifactMaterialization::Snapshot,
+                capture_timing: wisp_store::ArtifactCaptureTiming::AtCreation,
+            })
+            .await
+            .unwrap();
+        let root = std::path::Path::new("/proj");
+        for path in [
+            format!("artifact-version:{version}"),
+            "artifact:figure".to_owned(),
+            "figures/a.png".to_owned(),
+            "/proj/figures/a.png".to_owned(),
+        ] {
+            let found = project_provenance(&store, "p", root, &path)
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(found.code, "plot()");
+            assert_eq!(found.inputs[0].path, "data/counts.csv");
+            assert!(!found.inputs[0].produced_here);
+            // Another project learns nothing of it.
+            assert!(project_provenance(&store, "other", root, &path)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        assert!(project_provenance(&store, "p", root, "figures/b.png")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

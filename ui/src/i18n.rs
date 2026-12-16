@@ -2080,6 +2080,8 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::Zh, "publication.board.sources") => Some("查看来源"),
         (Locale::En, "publication.board.more_files") => Some("+{n} more"),
         (Locale::Zh, "publication.board.more_files") => Some("另有 {n} 个文件"),
+        (Locale::En, "publication.preview.open") => Some("Preview {name}"),
+        (Locale::Zh, "publication.preview.open") => Some("预览 {name}"),
         (Locale::En, "publication.chat.title") => Some("AI assistant"),
         (Locale::Zh, "publication.chat.title") => Some("AI 助手"),
         (Locale::En, "publication.chat.hint") => {

@@ -310,3 +310,95 @@ test("the paper and the assistant both fit narrow and wide windows", async ({ pa
     await expect(chatToggle(page)).toBeInViewport();
   }
 });
+
+const preview = (page: Page) => page.locator(".artifact-modal");
+
+test("figures open large, one after another, and Escape goes back to the page", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  await page.getByRole("button", { name: "Add umap.png to the paper" }).click();
+  await card(page, "Figure 2").getByRole("button", { name: "Preview Figure 2" }).click();
+  await expect(preview(page).locator(".am-name")).toHaveText("survival.png");
+  await expect(preview(page).locator(".am-figure img")).toBeVisible();
+  // At the content the paper keeps, not the file as it is now.
+  expect((await calls(page, "read_artifact_version")).map((call: any) => call.versionId))
+    .toContain("version-of-figures/survival.png");
+  await expect(preview(page)).toContainText("plt.savefig");
+
+  await preview(page).getByRole("button", { name: "Next image" }).click();
+  await expect(preview(page).locator(".am-name")).toHaveText("umap.png");
+  await page.keyboard.press("ArrowLeft");
+  await expect(preview(page).locator(".am-name")).toHaveText("survival.png");
+  await page.keyboard.press("Escape");
+  await expect(preview(page)).toHaveCount(0);
+  await expect(page.getByTestId("paper-board")).toBeVisible();
+
+  // The preview is above a title being typed, so it closes first.
+  await card(page, "Figure 2").getByRole("button", { name: "Rename" }).click();
+  await card(page, "Figure 3").getByRole("button", { name: "Preview Figure 3" }).click();
+  await expect(preview(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview(page)).toHaveCount(0);
+  await expect(page.locator(".paper-card-rename")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".paper-card-rename")).toHaveCount(0);
+});
+
+test("a table shows its first rows on the card and all of it when opened", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add deg_table.csv to the paper" }).click();
+  const table = card(page, "Table 1");
+  await expect(table.locator(".paper-thumb-table tr")).toHaveCount(4);
+  await expect(table.locator(".paper-thumb-table")).toContainText("GZMB");
+  // A card has room for four columns.
+  await expect(table.locator(".paper-thumb-table")).not.toContainText("note");
+  await table.getByRole("button", { name: "Preview Table 1" }).click();
+  await expect(preview(page).locator(".am-figure")).toContainText("note");
+  await expect(preview(page).locator(".am-figure")).toContainText("TCF7");
+});
+
+test("a result is looked at before it goes into the paper, and from its evidence", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Preview umap.png" }).click();
+  await expect(preview(page).locator(".am-name")).toHaveText("umap.png");
+  await expect(preview(page).locator(".am-figure img")).toBeVisible();
+  expect(await calls(page, "place_paper_result")).toEqual([]);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Preview deg_table.csv" }).click();
+  await expect(preview(page).locator(".am-name")).toHaveText("deg_table.csv");
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Add umap.png to the paper" }).click();
+  await card(page, "Figure 2").getByRole("button", { name: /Show where it came from/ }).click();
+  await page.getByRole("button", { name: "Preview umap.png" }).click();
+  await expect(preview(page).locator(".am-name")).toHaveText("umap.png");
+});
+
+test("a preview continued in the center is not left behind the page", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Preview umap.png" }).click();
+  await preview(page).getByRole("button", { name: "Open in center" }).click();
+  await expect(preview(page)).toHaveCount(0);
+  await expect(page.getByTestId("publication-workspace")).toHaveCount(0);
+  await expect(page.locator(".workspace-main")).toContainText("umap.png");
+});
+
+test("a figure kept only as PDF shows its first page", async ({ page }) => {
+  await page.goto("/?mockPublication=draft&mockLocale=en");
+  await page.locator(".proj-card-main").first().click();
+  await page.evaluate(() => {
+    const core = (window as any).__TAURI__.core;
+    const invoke = core.invoke;
+    core.invoke = async (cmd: string, args: any) => {
+      const value = await invoke(cmd, args);
+      if (cmd !== "list_paper_results") return value;
+      return { ...value, results: [{ ...value.results[0], name: "volcano.pdf", paths: ["figures/volcano.pdf"] }] };
+    };
+  });
+  await openSidebarEntry(page, "Publication");
+  const image = row(page, "volcano.pdf").locator(".paper-thumb img");
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalHeight)).toBeGreaterThan(100);
+  await page.getByRole("button", { name: "Preview volcano.pdf" }).click();
+  await expect(preview(page).locator(".rp-pdf canvas")).toBeVisible();
+});

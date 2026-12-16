@@ -6,7 +6,8 @@
 //! figure that was made again since says so.
 
 use crate::app_support::{
-    compose_icon, fill_thumbnail, format_relative_time, ComposerReferenceChip,
+    compose_icon, fill_thumbnail, format_relative_time, load_file_content, parse_csv_text,
+    ComposerReferenceChip, ModalArtifact,
 };
 use crate::bindings::invoke_checked;
 use crate::dto::{
@@ -16,10 +17,13 @@ use crate::dto::{
 use crate::i18n::{t, tf, Locale};
 use crate::paper_chat::PaperChat;
 use crate::publication::{error_text, invoke_workspace, manuscript_rows};
-use crate::text::{event_target_value, format_bytes, unique_dom_id};
+use crate::text::{event_target_value, file_kind, format_bytes, unique_dom_id};
 use leptos::*;
 use serde_wasm_bindgen::to_value;
 use wasm_bindgen::JsValue;
+
+/// Opens a file large, with the images to step through beside it.
+pub(crate) type OpenPreview = Callback<(ModalArtifact, Vec<ModalArtifact>)>;
 
 /// What the page keeps while the board is drawn again after every change.
 #[derive(Clone, Copy)]
@@ -39,6 +43,7 @@ pub(crate) struct BoardState {
     pub removing: RwSignal<Option<String>>,
     /// The last export, with the version it was made from.
     pub exported: RwSignal<Option<(String, PaperExportInfo)>>,
+    pub on_preview: OpenPreview,
 }
 
 impl BoardState {
@@ -49,6 +54,7 @@ impl BoardState {
         selected_item_id: RwSignal<Option<String>>,
         busy: RwSignal<bool>,
         error: RwSignal<Option<String>>,
+        on_preview: OpenPreview,
     ) -> Self {
         Self {
             workspace,
@@ -63,6 +69,7 @@ impl BoardState {
             new_title: create_rw_signal(String::new()),
             removing: create_rw_signal(None),
             exported: create_rw_signal(None),
+            on_preview,
         }
     }
 
@@ -200,13 +207,25 @@ impl BoardState {
     }
 }
 
-fn is_image(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        matches!(
-            extension.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "svg" | "webp"
-        )
-    })
+/// How the large preview shows a file; `None` for one it cannot show.
+fn preview_kind(name: &str) -> Option<&'static str> {
+    match extension(name).as_str() {
+        // The host hands a TIFF over as PNG.
+        "TIF" | "TIFF" => Some("image"),
+        _ => file_kind(name),
+    }
+}
+
+/// What opens the file called `name` at `path` large, when it can be shown.
+pub(crate) fn previewed(path: String, name: &str) -> Option<ModalArtifact> {
+    preview_kind(name).map(|kind| (path, name.to_owned(), kind.to_owned()))
+}
+
+fn images(files: impl IntoIterator<Item = ModalArtifact>) -> Vec<ModalArtifact> {
+    files
+        .into_iter()
+        .filter(|(_, _, kind)| kind == "image")
+        .collect()
 }
 
 fn extension(name: &str) -> String {
@@ -215,12 +234,39 @@ fn extension(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// An image shown small; any other file by its type.
+/// The first rows and columns of a table, as much as a card has room for.
+fn glimpse(text: &str) -> Option<Vec<Vec<String>>> {
+    let start: String = text.lines().take(12).collect::<Vec<_>>().join("\n");
+    let table = parse_csv_text(&start)?;
+    let row = |cells: Vec<String>| cells.into_iter().take(4).collect::<Vec<_>>();
+    Some(
+        std::iter::once(row(table.headers))
+            .chain(table.rows.into_iter().take(6).map(row))
+            .collect(),
+    )
+}
+
+/// An image or a PDF's first page shown small, the start of a table where
+/// there is room for it, and any other file by its type.
 #[component]
-fn Thumbnail(path: Option<String>, name: String, table: bool) -> impl IntoView {
+fn Thumbnail(
+    path: Option<String>,
+    name: String,
+    table: bool,
+    /// Large enough to read the start of a table in.
+    #[prop(optional)]
+    roomy: bool,
+) -> impl IntoView {
     let dom_id = unique_dom_id("paper-thumb");
-    if let Some(path) = path.filter(|_| is_image(&name)) {
-        fill_thumbnail(path, dom_id.clone());
+    let rows = create_rw_signal(None::<Vec<Vec<String>>>);
+    match (path, preview_kind(&name)) {
+        (Some(path), Some("image" | "pdf")) => fill_thumbnail(path, dom_id.clone()),
+        (Some(path), Some("csv")) if roomy => spawn_local(async move {
+            let read = load_file_content(&path, Locale::En, Some(16 * 1024)).await;
+            let start = read.ok().and_then(|file| glimpse(&file.text?));
+            let _ = rows.try_set(start);
+        }),
+        _ => {}
     }
     view! {
         <span class="paper-thumb" id=dom_id aria-hidden="true">
@@ -228,6 +274,13 @@ fn Thumbnail(path: Option<String>, name: String, table: bool) -> impl IntoView {
                 {compose_icon(if table { "table" } else { "image" })}
                 {extension(&name)}
             </span>
+            {move || rows.get().map(|rows| view! {
+                <table class="paper-thumb-table">
+                    {rows.into_iter().map(|cells| view! {
+                        <tr>{cells.into_iter().map(|cell| view! { <td>{cell}</td> }).collect_view()}</tr>
+                    }).collect_view()}
+                </table>
+            })}
         </span>
     }
 }
@@ -284,6 +337,8 @@ struct Card {
     /// The file that stands for it, the one that can be shown first.
     file: Option<(PublicationEvidenceBinding, Option<PublicationLineageInfo>)>,
     names: Vec<String>,
+    /// The files that can be shown large, at the content the paper keeps.
+    shown: Vec<ModalArtifact>,
     changed: Vec<String>,
     standing: Standing,
     first: bool,
@@ -338,7 +393,11 @@ fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
                     .map(|lineage| lineage.source_label.clone())
                     .unwrap_or_default()
             };
-            files.sort_by_key(|(_, lineage)| !is_image(&name(lineage)));
+            files.sort_by_key(|(_, lineage)| match preview_kind(&name(lineage)) {
+                Some("image") => 0,
+                Some("pdf") => 1,
+                _ => 2,
+            });
             let changed: Vec<String> = files
                 .iter()
                 .filter(|(binding, _)| state_of(binding) == Some("changed"))
@@ -373,6 +432,15 @@ fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
                 first: beside.first().is_some_and(|other| other.id == item.id),
                 last: beside.last().is_some_and(|other| other.id == item.id),
                 names: files.iter().map(|(_, lineage)| name(lineage)).collect(),
+                shown: files
+                    .iter()
+                    .filter_map(|(binding, lineage)| {
+                        previewed(
+                            format!("artifact-version:{}", binding.source_id),
+                            &name(lineage),
+                        )
+                    })
+                    .collect(),
                 file: files.into_iter().next(),
                 item: item.clone(),
                 changed,
@@ -438,6 +506,9 @@ pub(crate) fn PaperBoard(
         .map(|card| (card.item.id.clone(), card.item.title.clone()))
         .collect();
     let empty = cards.is_empty();
+    let album = store_value(images(
+        cards.iter().flat_map(|card| card.shown.iter().cloned()),
+    ));
 
     view! {
         <section class="paper-board" data-testid="paper-board">
@@ -468,7 +539,7 @@ pub(crate) fn PaperBoard(
                 .map(|(_, info)| export_result(locale.get(), state, info))}
             {(!empty).then(|| view! {
                 <div class="paper-cards">
-                    {cards.into_iter().map(|card| paper_card(locale.get(), state, card, draft, on_show_sources)).collect_view()}
+                    {cards.into_iter().map(|card| paper_card(locale.get(), state, card, album, draft, on_show_sources)).collect_view()}
                 </div>
             })}
             {(elsewhere > 0).then(|| view! {
@@ -518,6 +589,7 @@ fn paper_card(
     locale: Locale,
     state: BoardState,
     card: Card,
+    album: StoredValue<Vec<ModalArtifact>>,
     draft: bool,
     on_show_sources: Callback<Option<String>>,
 ) -> View {
@@ -525,6 +597,7 @@ fn paper_card(
         item,
         file,
         names,
+        shown,
         changed,
         standing,
         first,
@@ -564,16 +637,27 @@ fn paper_card(
             state.change_item(&id.get_value(), "rename", &wanted);
         }
     };
+    let shown = shown.into_iter().next();
+    let face_label = match shown {
+        Some(_) => tf(locale, "publication.preview.open", &[("name", &item.title)]),
+        None => format!(
+            "{} — {}",
+            item.title,
+            t(locale, "publication.board.sources")
+        ),
+    };
     let input_id = unique_dom_id("paper-title");
     let label_for = input_id.clone();
     view! {
         <article class="paper-card" data-testid="paper-card" data-item-id=item.id.clone()
             data-standing=standing.name()>
-            <button type="button" class="paper-card-face"
-                title=t(locale, "publication.board.sources")
-                aria-label=format!("{} — {}", item.title, t(locale, "publication.board.sources"))
-                on:click=move |_| on_show_sources.call(Some(id.get_value()))>
-                <Thumbnail path=thumbnail name=name.clone() table=item.kind == "table" />
+            <button type="button" class="paper-card-face" data-testid="paper-card-face"
+                title=face_label.clone() aria-label=face_label
+                on:click=move |_| match shown.clone() {
+                    Some(file) => state.on_preview.call((file, album.get_value())),
+                    None => on_show_sources.call(Some(id.get_value())),
+                }>
+                <Thumbnail path=thumbnail name=name.clone() table=item.kind == "table" roomy=true />
             </button>
             <div class="paper-card-body">
                 {move || if renaming() {
@@ -608,7 +692,18 @@ fn paper_card(
                         })}
                     </p>
                 })}
-                {source.map(|source| view! { <p class="paper-card-source" title=source.clone()>{source.clone()}</p> })}
+                {(!names.is_empty()).then(|| {
+                    let sources = t(locale, "publication.board.sources");
+                    view! {
+                        <button type="button" class="paper-card-source" title=sources.clone()
+                            aria-label=source.as_ref().map_or_else(
+                                || sources.clone(), |source| format!("{source} — {sources}"),
+                            )
+                            on:click=move |_| on_show_sources.call(Some(id.get_value()))>
+                            {source.unwrap_or(sources)}
+                        </button>
+                    }
+                })}
                 {if standing == Standing::Changed && draft {
                     view! {
                         <button type="button" class="paper-standing is-changed" data-testid="paper-refresh"
@@ -720,9 +815,10 @@ fn Pool(
                 if shown.is_empty() {
                     return view! { <p class="paper-pool-empty">{t(locale.get(), "publication.pool.no_match")}</p> }.into_view();
                 }
+                let album = store_value(images(shown.iter().filter_map(offered_preview)));
                 view! {
                     <ul class="paper-pool-list">
-                        {shown.into_iter().map(|result| pool_row(locale.get(), state, result, targets)).collect_view()}
+                        {shown.into_iter().map(|result| pool_row(locale.get(), state, result, album, targets)).collect_view()}
                     </ul>
                     {(offered.more > 0).then(|| view! {
                         <p class="publication-help">{tf(locale.get(), "publication.pool.more", &[("n", &offered.more.to_string())])}</p>
@@ -733,22 +829,33 @@ fn Pool(
     }
 }
 
+/// Where a result nobody used yet is read from.
+fn offered_path(result: &PaperResultInfo) -> Option<String> {
+    result.paths.first().cloned().or_else(|| {
+        result
+            .artifact_id
+            .as_ref()
+            .map(|id| format!("artifact:{id}"))
+    })
+}
+
+fn offered_preview(result: &PaperResultInfo) -> Option<ModalArtifact> {
+    previewed(offered_path(result)?, &result.name)
+}
+
 fn pool_row(
     locale: Locale,
     state: BoardState,
     result: PaperResultInfo,
+    album: StoredValue<Vec<ModalArtifact>>,
     targets: StoredValue<Vec<(String, String)>>,
 ) -> View {
     // "" starts a new figure or table, "supplement" a supplementary one, and
     // anything else is the item to add the file to.
     let target = create_rw_signal(String::new());
     let table = result.kind == "table";
-    let thumbnail = result.paths.first().cloned().or_else(|| {
-        result
-            .artifact_id
-            .as_ref()
-            .map(|id| format!("artifact:{id}"))
-    });
+    let thumbnail = offered_path(&result);
+    let shown = offered_preview(&result);
     let other_formats = result
         .paths
         .iter()
@@ -807,7 +914,22 @@ fn pool_row(
     };
     view! {
         <li class="paper-pool-row" data-testid="paper-pool-row" data-name=name.clone()>
-            <Thumbnail path=thumbnail name=name.clone() table=table />
+            {
+                let face = view! { <Thumbnail path=thumbnail name=name.clone() table=table /> };
+                match shown {
+                    Some(file) => {
+                        let label = tf(locale, "publication.preview.open", &[("name", &name)]);
+                        view! {
+                            <button type="button" class="paper-pool-face" data-testid="paper-pool-face"
+                                title=label.clone() aria-label=label
+                                on:click=move |_| state.on_preview.call((file.clone(), album.get_value()))>
+                                {face}
+                            </button>
+                        }.into_view()
+                    }
+                    None => face.into_view(),
+                }
+            }
             <div class="paper-pool-text">
                 <strong title=hover>{name}</strong>
                 <span>
@@ -937,5 +1059,48 @@ mod tests {
         }));
         let cards = cards(&current);
         assert_eq!(cards[0].names, ["one.png", "one.pdf"]);
+        // Both open large, at the content the paper keeps.
+        assert_eq!(
+            cards[0].shown,
+            [
+                (
+                    "artifact-version:version-png".to_owned(),
+                    "one.png".to_owned(),
+                    "image".to_owned()
+                ),
+                (
+                    "artifact-version:version-pdf".to_owned(),
+                    "one.pdf".to_owned(),
+                    "pdf".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn files_open_the_way_their_type_is_shown() {
+        let kind = |name: &str| previewed("p".into(), name).map(|(_, _, kind)| kind);
+        assert_eq!(kind("a.TIFF").as_deref(), Some("image"));
+        assert_eq!(kind("a.svg").as_deref(), Some("image"));
+        assert_eq!(kind("a.pdf").as_deref(), Some("pdf"));
+        assert_eq!(kind("a.tsv").as_deref(), Some("csv"));
+        assert_eq!(kind("a.xlsx").as_deref(), Some("xlsx"));
+        assert_eq!(kind("a.eps"), None);
+        let album = images(
+            ["a.png", "b.csv", "c.tif"]
+                .iter()
+                .filter_map(|name| previewed((*name).into(), name)),
+        );
+        assert_eq!(album.len(), 2);
+    }
+
+    #[test]
+    fn a_card_shows_the_start_of_its_table() {
+        let wide = "gene\tlfc\tp\tq\tnote\n".to_owned() + &"A\t1\t2\t3\tx\n".repeat(40);
+        let rows = glimpse(&wide).unwrap();
+        assert_eq!(rows[0], ["gene", "lfc", "p", "q"]);
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[6], ["A", "1", "2", "3"]);
+        assert_eq!(glimpse("\n"), None);
     }
 }

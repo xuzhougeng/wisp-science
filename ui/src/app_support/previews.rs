@@ -2161,7 +2161,10 @@ pub(crate) fn ArtifactModal(
     let is_zoomable = matches!(kind.as_str(), "image" | "pdf");
     let is_docx = kind == "docx";
     let is_office = matches!(kind.as_str(), "xlsx" | "pptx");
-    let can_star = kind == "image";
+    // The library takes a figure from its file, not from a kept version.
+    let can_star = kind == "image"
+        && artifact_version_id_path(&path).is_none()
+        && artifact_id_path(&path).is_none();
     // A figure or a table can go into the paper from here.
     let evidence = matches!(kind.as_str(), "image" | "pdf" | "csv" | "xlsx" | "table")
         .then(|| previewed_evidence(&path, &name))

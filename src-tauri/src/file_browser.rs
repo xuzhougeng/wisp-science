@@ -10,6 +10,7 @@ const REMOTE_DIR_PROTOCOL: &[u8] = b"WISP_REMOTE_DIR_V1\0";
 /// and pdf.js renders one page at a time, so memory stays bounded (#485).
 const LOCAL_FILE_MAX_BYTES: u64 = 100 * 1024 * 1024;
 const DEFAULT_FILE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const IMAGE_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
 /// Default budget for text-ish `read_file` / artifact previews when the caller
 /// omits `maxBytes`. Head-only; never reject oversized text solely for size.
 const DEFAULT_TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
@@ -40,6 +41,33 @@ fn preview_byte_cap(max_bytes: Option<u64>) -> u64 {
     max_bytes
         .unwrap_or(DEFAULT_FILE_MAX_BYTES)
         .min(LOCAL_FILE_MAX_BYTES)
+}
+
+/// The limit for showing an image nobody gave one for. A figure drawn for
+/// print passes the general default, and a TIFF is often uncompressed and
+/// goes out as a much smaller PNG.
+fn image_preview_limit(path: &Path, max_bytes: Option<u64>) -> Option<u64> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(extension.as_str(), "tif" | "tiff") {
+        return Some(LOCAL_FILE_MAX_BYTES);
+    }
+    max_bytes.or_else(|| {
+        mime_for_path(path)
+            .starts_with("image/")
+            .then_some(IMAGE_PREVIEW_BYTES)
+    })
+}
+
+/// No WebView but macOS's decodes TIFF, the format many journals ask for, so
+/// it is shown as PNG. `None` for anything else, or one that cannot be decoded.
+fn tiff_preview(bytes: &[u8]) -> Option<Vec<u8>> {
+    (bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*"))
+        .then(|| tiff_to_png(bytes).ok())
+        .flatten()
 }
 
 fn text_preview_byte_cap(max_bytes: Option<u64>) -> u64 {
@@ -1140,7 +1168,7 @@ pub(super) fn read_file_at(
         ));
     }
 
-    let full_cap = preview_byte_cap(max_bytes);
+    let full_cap = preview_byte_cap(image_preview_limit(&real, max_bytes));
     if total > full_cap {
         return Err(format!("file exceeds {full_cap} byte limit"));
     }
@@ -1149,6 +1177,15 @@ pub(super) fn read_file_at(
     } else {
         std::fs::read(&real).map_err(|e| format!("{e}"))?
     };
+    if let Some(png) = tiff_preview(&bytes) {
+        return Ok(file_content_from_bytes(
+            real.to_string_lossy().into_owned(),
+            "image/png",
+            png,
+            Some(total),
+            false,
+        ));
+    }
     if let Some(Ok(markdown)) = wisp_tools::read::document_markdown(&real, &bytes) {
         return Ok(FileContent {
             path: real.to_string_lossy().into_owned(),
@@ -1185,6 +1222,17 @@ pub(super) fn read_file_bytes_at(
         bytes = transcode_ooxml_tiff_media(bytes);
     }
     Ok(bytes)
+}
+
+/// The bytes a web preview shows: the file's own, or a TIFF's as PNG.
+pub(super) fn read_web_preview_bytes_at(
+    root: &Path,
+    path: &str,
+    max_bytes: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    let limit = image_preview_limit(Path::new(path), max_bytes);
+    let bytes = read_file_bytes_at(root, path, limit)?;
+    Ok(tiff_preview(&bytes).unwrap_or(bytes))
 }
 
 /// Opted-in native views render original PDF or validated Office document bytes.
@@ -1258,7 +1306,7 @@ pub(super) fn read_file_bytes(
     path: String,
     max_bytes: Option<u64>,
 ) -> Result<Response, String> {
-    let bytes = read_file_bytes_at(
+    let bytes = read_web_preview_bytes_at(
         &state.require_active(window.label())?.root,
         &path,
         max_bytes,
@@ -1767,6 +1815,50 @@ mod tests {
             .read_to_end(&mut doc)
             .unwrap();
         assert_eq!(doc, b"<document/>");
+    }
+
+    #[test]
+    fn a_figure_drawn_for_print_is_within_the_preview_limit() {
+        let limit = |name: &str, max| image_preview_limit(Path::new(name), max);
+        assert_eq!(limit("a.png", None), Some(IMAGE_PREVIEW_BYTES));
+        assert_eq!(limit("a.TIF", None), Some(LOCAL_FILE_MAX_BYTES));
+        assert_eq!(limit("a.tiff", Some(1)), Some(LOCAL_FILE_MAX_BYTES));
+        // A caller's own limit stands, and other files keep the default.
+        assert_eq!(limit("a.png", Some(1)), Some(1));
+        assert_eq!(limit("a.bin", None), None);
+    }
+
+    #[test]
+    fn a_tiff_figure_is_shown_as_png_and_other_files_as_they_are() {
+        let base = std::env::temp_dir().join(format!("wisp_tiff_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let mut tiff = Vec::new();
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut Cursor::new(&mut tiff), image::ImageFormat::Tiff)
+            .unwrap();
+        std::fs::write(base.join("figure.tiff"), &tiff).unwrap();
+        std::fs::write(base.join("broken.tif"), b"II*\0garbage").unwrap();
+        std::fs::write(base.join("table.csv"), b"a,b\n").unwrap();
+
+        let shown = read_web_preview_bytes_at(&base, "figure.tiff", None).unwrap();
+        assert!(shown.starts_with(b"\x89PNG"));
+        let large = read_file_at(&base, "figure.tiff".into(), None).unwrap();
+        assert_eq!(large.mime, "image/png");
+        assert!(large.base64.is_some());
+        // Everything that keeps or sends the file still has its own bytes.
+        assert_eq!(
+            read_file_bytes_at(&base, "figure.tiff", None).unwrap(),
+            tiff
+        );
+        assert_eq!(
+            read_web_preview_bytes_at(&base, "broken.tif", None).unwrap(),
+            b"II*\0garbage"
+        );
+        assert_eq!(
+            read_web_preview_bytes_at(&base, "table.csv", None).unwrap(),
+            b"a,b\n"
+        );
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
