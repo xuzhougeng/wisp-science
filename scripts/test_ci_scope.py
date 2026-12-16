@@ -51,7 +51,7 @@ class ScopeTests(unittest.TestCase):
         self.assertFalse({"gpui", "macos", "windows", "shared_assets"} & ALL)
 
     def test_web_ui_dependencies_and_shared_icons(self):
-        for path in ["ui/src/app.rs", "ui/Cargo.lock", "vendor/leptos_reactive/src/lib.rs"]:
+        for path in ["ui/src/app.rs", "ui/Cargo.lock", "vendor/leptos_reactive/src/lib.rs", "vendor/leptos_dom/src/lib.rs"]:
             with self.subTest(path=path):
                 self.assertEqual(select_scopes([path]), {"ui"})
         self.assertEqual(select_scopes(["ui/build-fast.mjs"]), {"ui", "frontend_assets"})

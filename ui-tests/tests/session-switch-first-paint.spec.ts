@@ -86,9 +86,23 @@ test("a switch draws the newest turns first, then fills the window above them wi
   await expect(userRows(page).first()).toContainText(`Question ${TURNS - 2} of`);
 
   // The page arrives: earlier turns are added above, the view stays at latest.
-  await page.evaluate(() => (window as any).firstPaint.release());
+  // The rows already shown stay in the DOM. Taking them out and putting them
+  // back lays each one out again on every step and reloads embedded frames.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.firstPaint.detached = 0;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) {
+          if (node instanceof Element && node.matches(".msg")) w.firstPaint.detached += 1;
+        }
+      }
+    }).observe(document.getElementById("chat-thread")!, { childList: true });
+    w.firstPaint.release();
+  });
   await expect(userRows(page)).toHaveCount(TURNS);
   await expect(userRows(page).first()).toContainText("Question 1 of");
   await expect(question(page, TURNS)).toBeVisible();
   await expect.poll(() => atLatest(page)).toBeLessThan(4);
+  expect(await page.evaluate(() => (window as any).firstPaint.detached)).toBe(0);
 });
