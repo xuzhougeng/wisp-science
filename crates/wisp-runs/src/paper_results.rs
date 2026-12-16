@@ -1324,6 +1324,33 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn data_only_the_script_names_counts_as_an_input() {
+        let project = Project::new().await;
+        project.write("counts.csv", b"1,2");
+        project.write("old.csv", b"1,2");
+        project.write(
+            "plot.R",
+            b"x <- read.csv('counts.csv')  # was old.csv\nggsave('a.png', plot(x))",
+        );
+        let command = "Rscript plot.R";
+        let capture =
+            wisp_core::provenance::Capture::begin(&project.root, Some("f"), command).await;
+        project.write("a.png", b"png");
+        let record = capture.finish("shell", "", true, &[]).await.unwrap();
+        let read: Vec<&str> = record.files_read.iter().map(String::as_str).collect();
+        project
+            .execute("one", command, &read, &[("a.png", b"png")])
+            .await;
+        project.place(&["a.png"], Place::default()).await;
+        assert_eq!(project.changed_inputs("a.png").await, Vec::<String>::new());
+
+        project.write("old.csv", b"3,4");
+        assert_eq!(project.changed_inputs("a.png").await, Vec::<String>::new());
+        project.write("counts.csv", b"3,4");
+        assert_eq!(project.changed_inputs("a.png").await, ["counts.csv"]);
+    }
+
+    #[tokio::test]
     async fn a_run_s_figure_is_compared_with_the_inputs_the_run_was_given() {
         let project = Project::new().await;
         project.write("data/counts.csv", b"1,2");

@@ -473,7 +473,7 @@ pub fn is_text_path(path: &Path) -> bool {
 /// Fold backslashes into forward slashes and collapse runs of slashes, so an
 /// escaped Windows separator in program text (`out\\b.txt` → `out//b.txt`)
 /// still lines up with the normalized relative path (`out/b.txt`).
-fn normalize_path_text(text: &str) -> String {
+pub(crate) fn normalize_path_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut previous_was_slash = false;
     for ch in text.chars() {
@@ -749,6 +749,13 @@ fn snapshot_capped(root: &Path, max_entries: usize) -> BTreeMap<PathBuf, SystemT
     out
 }
 
+fn workspace_relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Diff two snapshots → (files_written, files_read), both workspace-relative.
 /// written = new or mtime-advanced files; read = pre-existing files (not also written)
 /// whose relative path appears literally in `source`.
@@ -758,12 +765,7 @@ pub fn diff(
     root: &Path,
     source: &str,
 ) -> (Vec<String>, Vec<String>) {
-    let rel = |p: &Path| -> String {
-        p.strip_prefix(root)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .replace('\\', "/")
-    };
+    let rel = |path: &Path| workspace_relative(root, path);
     let mut written = Vec::new();
     for (p, mt) in after {
         match before.get(p) {
@@ -856,10 +858,34 @@ impl Capture {
         retain_unambiguous_writes(&mut written, &after, &root, &source, &finished);
         augment_written_paths(tool, &root, &source, success, &preimages, &mut written);
         union_reported_writes(&mut written, reported);
-        read.retain(|path| !written.contains(path));
         if written.is_empty() {
             return None;
         }
+        // What the scripts of the call opened. A file that changed under way,
+        // whoever wrote it, is not known to be what a script read.
+        let opened = {
+            let unchanged: Vec<String> = after
+                .iter()
+                .filter(|(path, modified)| before.get(*path) == Some(*modified))
+                .map(|(path, _)| workspace_relative(&root, path))
+                .collect();
+            let written = written.clone();
+            let (tool, source, root) = (tool.to_string(), source.clone(), root.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::script_inputs::opened(
+                    &tool,
+                    &source,
+                    &root,
+                    unchanged.iter().chain(&written),
+                )
+            })
+            .await
+            .unwrap_or_default()
+        };
+        read.extend(opened);
+        read.retain(|path| !written.contains(path));
+        read.sort();
+        read.dedup();
         let file_changes = undo_file_changes(&before, &root, &written, &preimages);
         Some(ProvenanceRecord {
             tool: tool.to_string(),
@@ -911,6 +937,30 @@ mod tests {
         assert!(w.contains(&"out.png".to_string()));
         assert!(r.contains(&"data.csv".to_string()));
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[tokio::test]
+    async fn a_record_names_what_the_script_of_the_call_opened() {
+        let root = unique_tmp("script");
+        std::fs::write(root.join("counts.csv"), "1").unwrap();
+        std::fs::write(root.join("cache.csv"), "1").unwrap();
+        std::fs::write(
+            root.join("plot.R"),
+            "x <- read.csv('counts.csv')\nwrite.csv(x, 'cache.csv')\n\
+             read.csv('cache.csv')\nread.csv('gone.csv')\npng('a.png')",
+        )
+        .unwrap();
+        let capture = Capture::begin(&root, None, "Rscript plot.R").await;
+        std::fs::write(root.join("a.png"), "png").unwrap();
+        let reported = ["cache.csv".to_string()];
+        let record = capture.finish("shell", "", true, &reported).await.unwrap();
+        assert_eq!(record.files_written, ["a.png", "cache.csv"]);
+        assert_eq!(record.files_read, ["counts.csv", "plot.R"]);
+
+        // A call that writes nothing leaves no record, whatever it opened.
+        let capture = Capture::begin(&root, None, "Rscript plot.R").await;
+        assert!(capture.finish("shell", "", true, &[]).await.is_none());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
