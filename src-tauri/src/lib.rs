@@ -6633,6 +6633,7 @@ async fn resolve_composer_references(
     let mut workflow_blocks = Vec::new();
     let mut context_lines = Vec::new();
     let mut runtime_lines = Vec::new();
+    let mut paper_pages = Vec::new();
 
     let context_label = |context: &wisp_store::ExecutionContext| {
         if context.label.trim().is_empty() {
@@ -6744,10 +6745,25 @@ async fn resolve_composer_references(
                     context_label(&context)
                 ));
             }
+            ComposerReferenceArg::Publication { revision_id } => {
+                if !seen.insert("publication".into()) {
+                    continue;
+                }
+                paper_pages.push(
+                    wisp_runs::paper_evidence::page_context(
+                        store,
+                        scope.project_id(),
+                        working_root,
+                        revision_id.as_deref(),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?,
+                );
+            }
         }
     }
 
-    let mut injections = Vec::new();
+    let mut injections = paper_pages;
     if !artifact_lines.is_empty() {
         injections.push(format!(
             "The user explicitly attached these local artifacts for this turn. Read them when relevant:\n{}",
@@ -8454,6 +8470,7 @@ pub fn run() {
             publication_commands::change_paper_item,
             publication_commands::change_paper_evidence,
             publication_commands::export_paper,
+            publication_commands::paper_conversation,
             publication_capsule::build_publication_capsule,
             publication_freeze::freeze_publication_revision,
             publication_freeze::check_publication_revision,

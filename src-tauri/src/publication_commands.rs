@@ -935,6 +935,48 @@ pub(super) async fn export_paper(
     }))
 }
 
+/// The conversation shown beside the project's paper: the one used before, or
+/// a new one when there is none yet, it was deleted, or `fresh` asks for it.
+async fn paper_conversation_id(
+    store: &Store,
+    project_id: &str,
+    fresh: bool,
+) -> Result<String, String> {
+    let key = format!("paper_conversation:{project_id}");
+    if !fresh {
+        let kept = store
+            .get_setting(&key)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(kept) = kept {
+            let owner = store
+                .live_frame_project_id(&kept)
+                .await
+                .map_err(|error| error.to_string())?;
+            if owner.as_deref() == Some(project_id) {
+                return Ok(kept);
+            }
+        }
+    }
+    let id = crate::create_session_frame(store, project_id).await?;
+    store
+        .set_setting(&key, &id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub(super) async fn paper_conversation(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    fresh: bool,
+) -> Result<String, String> {
+    let project = state.require_active(window.label())?;
+    let _activity = state.begin_project_activity(&project.id)?;
+    paper_conversation_id(&state.store, &project.id, fresh).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1157,6 +1199,51 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_paper_keeps_one_conversation_until_a_new_one_is_wanted() {
+        let (root, store) = fixture("conversation").await;
+        store.create_project("other", "Other", "").await.unwrap();
+        let first = paper_conversation_id(&store, "project", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            paper_conversation_id(&store, "project", false)
+                .await
+                .unwrap(),
+            first
+        );
+        assert_ne!(
+            paper_conversation_id(&store, "other", false).await.unwrap(),
+            first
+        );
+        let second = paper_conversation_id(&store, "project", true)
+            .await
+            .unwrap();
+        assert_ne!(second, first);
+        assert_eq!(
+            paper_conversation_id(&store, "project", false)
+                .await
+                .unwrap(),
+            second
+        );
+
+        // A deleted conversation is not brought back.
+        store.delete_session(&second, "project").await.unwrap();
+        let third = paper_conversation_id(&store, "project", false)
+            .await
+            .unwrap();
+        assert_ne!(third, second);
+        assert_eq!(
+            store
+                .live_frame_project_id(&third)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("project")
         );
         std::fs::remove_dir_all(root).unwrap();
     }
