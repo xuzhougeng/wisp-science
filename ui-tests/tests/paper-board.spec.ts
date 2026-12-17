@@ -230,6 +230,53 @@ test("a card leads to its file in the relationship view", async ({ page }) => {
   expect(await calls(page, "get_research_graph")).toContainEqual({ includeLineage: true });
 });
 
+test("the relationship view shows what the card found and leads back to it", async ({ page }) => {
+  await open(page, "mockPublication=draft&mockGraph=paper");
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  await expect(figure.getByTestId("paper-derivation")).toHaveAttribute("data-level", "last_step");
+  await figure.getByTestId("paper-derivation").locator("summary").click();
+  await figure.getByTestId("paper-derivation-relationships").click();
+
+  // The file is chosen, on the right and in the index beside it.
+  const journey = page.getByTestId("research-journey");
+  const focus = journey.getByTestId("graph-focus");
+  await expect(focus.locator("h2")).toHaveText("survival.png");
+  const list = journey.getByTestId("research-graph-list");
+  await expect(list.locator(".graph-node.selected")).toContainText("survival.png");
+  // The level the card has, in the index and on the record.
+  await expect(list.locator(".graph-node.selected .graph-level")).toHaveText("Last step verified");
+  const used = focus.getByTestId("graph-paper-use");
+  await expect(used).toContainText("Used by paper · T-cell treatment response");
+  await expect(used).toContainText("Last step verified");
+  await expect(used).toContainText("1 missing");
+  // What the scripts suggest is drawn apart and said not to count.
+  await expect(used).toContainText("Relationships inferred here do not count towards it.");
+  await expect(focus.locator('[data-direction="graph.up"] .graph-link-line'))
+    .toHaveAttribute("data-origin", "graph.origin.inferred");
+
+  // The questions the index answers at once.
+  const filters = journey.getByTestId("graph-filters");
+  await expect(filters.getByRole("button")).toHaveText(
+    ["All6", "Used by the paper2", "Derivation not closed2", "No source recorded1"]);
+  // The figure's two files, and nothing else.
+  await filters.getByRole("button", { name: /Derivation not closed/ }).click();
+  await expect(list.locator(".graph-node")).toHaveText(
+    ["survival.pngLast step verified", "survival.pdfLast step verified"]);
+  await filters.getByRole("button", { name: /No source recorded/ }).click();
+  await expect(list.locator(".graph-node")).toHaveText(["scratch.pngNo source"]);
+  // A filter leaves the chosen record where it is.
+  await expect(focus.locator("h2")).toHaveText("survival.png");
+
+  // Back to the card, with its derivation unfolded.
+  await used.getByTestId("graph-open-derivation").click();
+  await expect(journey).toHaveCount(0);
+  await expect(page.getByTestId("paper-board")).toBeVisible();
+  await expect(card(page, "Figure 2").getByTestId("paper-derivation")).toHaveJSProperty("open", true);
+  expect((await calls(page, "get_publication_workspace")).at(-1))
+    .toEqual({ publicationId: "publication-paper-1", revisionId: "publication-revision-1" });
+});
+
 test("a check that comes back does not interrupt a title being typed", async ({ page }) => {
   await open(page);
   await page.evaluate(() => {

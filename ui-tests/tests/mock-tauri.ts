@@ -2117,6 +2117,47 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
       reproduction_state: "not_run", visibility: "private", source_snapshot_json: "{}", mock_path: path,
     }];
   };
+  // `?mockGraph=paper`: the relationship view of the files the paper has now,
+  // each with what its card last found, and one script that writes them.
+  const paperGraph = new URL(location.href).searchParams.get("mockGraph") === "paper";
+  const paperResearchGraph = () => {
+    const used = publicationBindings.filter((binding: any) =>
+      binding.selection_state === "selected" && binding.mock_path && binding.item_id);
+    const item = (binding: any) => publicationItems.find((found) => found.id === binding.item_id);
+    return {
+      nodes: [
+        { id: "publication:publication-paper-1", kind: "paper", title: "T-cell treatment response", ref_id: "publication-paper-1", metadata_json: '{"projection":"publication"}' },
+        { id: "script:scripts/plot.py", kind: "script", title: "plot.py", ref_id: "scripts/plot.py", metadata_json: "{}" },
+        { id: "workspace:data/counts.csv", kind: "data_asset", title: "counts.csv", ref_id: "data/counts.csv", metadata_json: "{}" },
+        { id: "artifact:loose", kind: "artifact", title: "scratch.png", ref_id: "loose", metadata_json: "{}" },
+        ...used.map((binding: any) => ({
+          id: `artifact:${binding.mock_path}`, kind: "artifact", title: String(binding.mock_path).split("/").pop(),
+          ref_id: binding.source_id, metadata_json: "{}",
+        })),
+      ],
+      edges: [
+        { source_id: "workspace:data/counts.csv", target_id: "script:scripts/plot.py", relation: "script_reads", metadata_json: '{"origin":"inferred","script":"scripts/plot.py","line":3}' },
+        ...used.flatMap((binding: any) => {
+          const derivation = paperDerivations.get(item(binding)?.title ?? "");
+          return [
+            { source_id: "script:scripts/plot.py", target_id: `artifact:${binding.mock_path}`, relation: "script_writes",
+              metadata_json: JSON.stringify({ origin: "inferred", path: binding.mock_path, script: "scripts/plot.py", line: 12 }) },
+            { source_id: "publication:publication-paper-1", target_id: `artifact:${binding.mock_path}`, relation: "uses_evidence",
+              metadata_json: JSON.stringify({
+                origin: "recorded", binding_id: binding.id, selection: "selected", revision_id: binding.revision_id,
+                revision_number: 1, item_id: binding.item_id, item: item(binding)?.title ?? null,
+                source_kind: binding.source_kind, source_id: binding.source_id,
+                ...(derivation ? {
+                  derivation_level: derivation.level,
+                  derivation_gaps: (derivation.gaps ?? []).filter((gap: any) => gap.by !== "assistant").length,
+                  derivation_of_this_file: !derivation.stale,
+                } : {}),
+              }) },
+          ];
+        }),
+      ],
+    };
+  };
   let publicationCapsuleBuilds: any[] = [];
   let publicationReproductionRuns: any[] = [];
   let publicationReproductionResults: any[] = [];
@@ -2513,7 +2554,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             return {run_id: "run-local-002", run_title: journeyText("Normalization comparison", "归一化方法比较"), run_status: "succeeded", context_id: "local", generated_at: journeyTime(0,14,35), inputs: [{title: "counts_matrix.csv", role: "counts", version_id: "journey-input-v1", confidence: "exact"}]};
           }
           case "get_research_graph":
-            return researchGraph;
+            return paperGraph ? paperResearchGraph() : researchGraph;
           // Recovery outcomes live in the application database, so they
           // outlast a reload; sessionStorage stands in for it here.
           case "list_project_database_recoveries": {

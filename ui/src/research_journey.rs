@@ -169,7 +169,15 @@ pub(super) fn ResearchJourneyView(
         },
     );
     let graph_query = create_rw_signal(String::new());
+    let graph_filter = create_rw_signal(crate::research::relationships::Filter::default());
     let nav = crate::research::relationships::Navigation::new();
+    // A record reached from its neighbour or from another page is brought into
+    // sight in the index, once the index has been drawn with it.
+    create_effect(move |_| {
+        if nav.trail.with(|trail| !trail.is_empty()) {
+            request_animation_frame(crate::research::relationships::reveal_selected);
+        }
+    });
     // Once the relationships are read, the file that was asked for is opened.
     // When the view has no node for it, its name is searched for instead.
     let asked_for = store_value(initial_focus);
@@ -301,7 +309,7 @@ pub(super) fn ResearchJourneyView(
                         prop:value=move || if graph_tab.get(){graph_query.get()}else{query.get()}
                         on:input=move |ev| if graph_tab.get_untracked(){nav.reset();graph_query.set(event_target_value(&ev))}else{query.set(event_target_value(&ev))} /></div>
                     <button type="button" class="journey-icon" title=move || crate::i18n::tr(locale.get(), "codex.refresh") aria-label=move || crate::i18n::tr(locale.get(), "journey.refresh_research_records") on:click=move |_| {
-                        if graph_tab.get_untracked() {nav.reset();graph_refresh.update(|n|*n+=1);}
+                        if graph_tab.get_untracked() {nav.reset();graph_filter.set(Default::default());graph_refresh.update(|n|*n+=1);}
                         else {refresh.update(|v|*v+=1);}
                     }>{compose_icon("refresh")}</button>
                 </div>
@@ -315,32 +323,57 @@ pub(super) fn ResearchJourneyView(
                         <h2>{t(loc,"journey.could_not_load_research_records")}</h2><p>{error}</p>
                         <button class="btn-ghost" on:click=move |_|graph_refresh.update(|v|*v+=1)>{t(loc,"journey.try_again")}</button>
                     </div>}.into_view(),
-                    Some(Ok(graph))=>graph,
+                    Some(Ok(graph))=>std::rc::Rc::new(graph),
                 };
-                let q=graph_query.get();
-                let focus=nav.trail.with(|trail|trail.last().and_then(|id|current.nodes.iter().find(|n|n.id==*id)));
-                let body=if let Some(node)=focus {
-                    relationships::focus(loc,&current,node,nav,on_session,on_archive)
-                } else if graph_canvas.get() {
-                    let filtered=relationships::filtered_canvas(&current,&q);
-                    if filtered.nodes.is_empty(){
-                        view!{<p class="graph-note">{t(loc,"graph.empty_search")}</p>}.into_view()
-                    }else{crate::research::research_graph_canvas(Some(nav),loc,&filtered,nav.edge)}
-                }else{relationships::list(loc,&current,nav,&q)};
+                let canvas=graph_canvas.get();
+                // Drawn again when another record is chosen. The index beside it is
+                // not, so it keeps its place while a chain is followed.
+                let chosen={
+                    let current=current.clone();
+                    move || nav.trail.with(|trail|trail.last().and_then(|id|current.nodes.iter().find(|n|n.id==*id)))
+                        .map(|node|relationships::focus(loc,&current,node,nav,on_session,on_archive))
+                };
+                let detail={
+                    let current=current.clone();
+                    move || nav.edge.get().map(|e|crate::research::research_edge_detail(loc,&current,e,nav.edge))
+                };
+                let body=if canvas {
+                    let current=current.clone();
+                    view!{
+                        {move || chosen().unwrap_or_else(|| {
+                            let filtered=relationships::filtered_canvas(&current,&graph_query.get());
+                            if filtered.nodes.is_empty(){
+                                view!{<p class="graph-note">{t(loc,"graph.empty_search")}</p>}.into_view()
+                            }else{crate::research::research_graph_canvas(Some(nav),loc,&filtered,nav.edge)}
+                        })}
+                        {detail}
+                    }.into_view()
+                } else {
+                    let current=current.clone();
+                    view!{
+                        <div class="graph-split" class:has-focus=move || nav.trail.with(|trail|!trail.is_empty())>
+                            {move || relationships::list(loc,&current,nav,&graph_query.get(),graph_filter.get())}
+                            <div class="graph-detail">
+                                {move || chosen().unwrap_or_else(|| relationships::pick(loc))}
+                                {detail}
+                            </div>
+                        </div>
+                    }.into_view()
+                };
                 view! { <div class="journey-graph" data-testid="journey-relationships">
                     <div class="journey-graph-tools">
-                        <span>{format!("{} {} · {} {}",current.nodes.len(),crate::i18n::tr(loc, "journey.nodes"),current.edges.len(),crate::i18n::tr(loc, "journey.relationships_2"))}</span>
-                        {if focus.is_some() {
-                            view!{<div class="graph-back">
-                                <button class="btn-ghost" on:click=move |_|{nav.edge.set(None);nav.back();}>{compose_icon("arrow-left")}{t(loc,"graph.back")}</button>
-                                <button class="btn-ghost" on:click=move |_|{nav.reset();graph_query.set(String::new());}>{t(loc,"graph.all")}</button>
-                            </div>}.into_view()
-                        }else{
-                            view!{<button class="btn-ghost" on:click=move |_|{nav.edge.set(None);graph_canvas.update(|v|*v=!*v);}>{move || if graph_canvas.get(){crate::i18n::tr(locale.get(), "graph.view.list")}else{crate::i18n::tr(locale.get(), "graph.view.graph")}}</button>}.into_view()
+                        {if canvas {
+                            view!{<span>{format!("{} {} · {} {}",current.nodes.len(),crate::i18n::tr(loc, "journey.nodes"),current.edges.len(),crate::i18n::tr(loc, "journey.relationships_2"))}</span>}.into_view()
+                        } else {
+                            relationships::filters(loc,&current,graph_filter)
                         }}
+                        <div class="graph-view-switch" role="group" aria-label=t(loc,"graph.view.label")>
+                            <button type="button" aria-pressed=(!canvas).to_string() on:click=move |_|{nav.edge.set(None);graph_canvas.set(false);}>{t(loc,"graph.view.list")}</button>
+                            // The canvas has no side for a chosen record: start it clear.
+                            <button type="button" aria-pressed=canvas.to_string() on:click=move |_|{nav.reset();graph_canvas.set(true);}>{t(loc,"graph.view.graph")}</button>
+                        </div>
                     </div>
                     {body}
-                    {move ||nav.edge.get().map(|e|crate::research::research_edge_detail(loc,&current,e,nav.edge))}
                 </div> }.into_view()
             } else {
                 view! { <div class="journey-body">

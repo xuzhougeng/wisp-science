@@ -225,14 +225,21 @@ fn evidence_for_item(
 pub(super) fn PublicationWorkspacePage(
     locale: ReadSignal<Locale>,
     binding_source: RwSignal<Option<PublicationEvidenceSource>>,
+    /// A figure or table to open the page on, with its derivation unfolded.
+    #[prop(optional_no_strip)]
+    initial_item: Option<crate::research::relationships::PaperItem>,
     on_preview: OpenPreview,
     /// A file is shown large, over the page.
     previewing: Signal<bool>,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let workspace = create_rw_signal::<Option<PublicationWorkspaceInfo>>(None);
-    let publication_id = create_rw_signal(String::new());
-    let revision_id = create_rw_signal(String::new());
+    // The version the item is in: another may be the one shown by default.
+    let asked = |part: fn(&crate::research::relationships::PaperItem) -> &String| {
+        initial_item.as_ref().map(part).cloned().unwrap_or_default()
+    };
+    let publication_id = create_rw_signal(asked(|item| &item.publication_id));
+    let revision_id = create_rw_signal(asked(|item| &item.revision_id));
     let selected_item_id = create_rw_signal::<Option<String>>(None);
     let loading = create_rw_signal(false);
     let busy = create_rw_signal(false);
@@ -251,6 +258,9 @@ pub(super) fn PublicationWorkspacePage(
     board.watch_offered();
     board.watch_derivations();
     board.watch_hints();
+    if let Some(item) = initial_item {
+        board.show_derivation(item.item_id);
+    }
     let chat = expect_context::<PaperChat>();
     create_effect(move |_| {
         let shown = revision_id.get();

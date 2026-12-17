@@ -323,6 +323,29 @@ impl BoardState {
         });
     }
 
+    /// Opens the board on one figure or table: its derivation is unfolded, and
+    /// its card is brought into sight once the board has it. An item the shown
+    /// version does not have changes nothing.
+    pub(crate) fn show_derivation(self, item: String) {
+        self.derivation_open
+            .update_untracked(|open| open.push(item.clone()));
+        let asked = store_value(Some(item));
+        create_effect(move |_| {
+            if self.workspace.with(|workspace| workspace.is_none()) {
+                return;
+            }
+            let Some(item) = asked.get_value() else {
+                return;
+            };
+            asked.set_value(None);
+            request_animation_frame(move || {
+                if let Some(card) = document().get_element_by_id(&card_id(&item)) {
+                    card.scroll_into_view();
+                }
+            });
+        });
+    }
+
     /// Asks what the project's scripts suggest about the gaps on the board,
     /// whenever those change. The scripts are read as they are now, so the
     /// answer is a hint beside a gap and nothing more. A failure shows
@@ -1035,7 +1058,7 @@ fn paper_card(
     let input_id = unique_dom_id("paper-title");
     let label_for = input_id.clone();
     view! {
-        <article class="paper-card" data-testid="paper-card" data-item-id=item.id.clone()
+        <article class="paper-card" data-testid="paper-card" id=card_id(&item.id) data-item-id=item.id.clone()
             data-standing=standing.name()>
             <button type="button" class="paper-card-face" data-testid="paper-card-face"
                 title=face_label.clone() aria-label=face_label
@@ -1160,6 +1183,11 @@ fn paper_card(
         </article>
     }
     .into_view()
+}
+
+/// The page-wide name of an item's card, for a jump from another page.
+fn card_id(item: &str) -> String {
+    format!("paper-card-{item}")
 }
 
 /// How far the records carry a figure back to its starting data, with what
