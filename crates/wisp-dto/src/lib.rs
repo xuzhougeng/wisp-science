@@ -5259,6 +5259,26 @@ pub struct PaperDerivationStepInfo {
     pub memory: bool,
 }
 
+/// What the project's scripts, as their source reads now, suggest about one
+/// gap of a derivation. No record: it never counts toward a level.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperDerivationHintInfo {
+    pub item_id: String,
+    /// The code and subject of the gap it is about.
+    pub code: String,
+    pub subject: String,
+    /// `written_by` (one script writes the file) or `script_reads` (the files
+    /// the script opens).
+    pub kind: String,
+    pub script: String,
+    /// Where the script writes the file; zero for what a script reads.
+    #[serde(default)]
+    pub line: u64,
+    /// What the script read before it wrote the file, or what it reads.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
 /// What a derivation starts from and does not explain further.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct PaperDerivationPremiseInfo {

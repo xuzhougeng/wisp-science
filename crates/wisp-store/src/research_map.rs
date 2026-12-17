@@ -1,6 +1,6 @@
 //! Read-time relationships. Keep the editable graph, checkpoint contents and
 //! sync generation untouched. Only connect endpoints visible in this scope.
-mod scripts;
+pub(crate) mod scripts;
 
 use crate::{
     artifact_node_id, publications::source_node_id, run_node_id, workspace_path_of,
@@ -720,7 +720,7 @@ impl Store {
         // Re-read selection and purpose: they can change without rewriting
         // the compatibility edge. A rejected candidate is not paper evidence.
         let rows = sqlx::query("SELECT b.id,b.source_kind,b.source_id,b.revision_id,b.item_id,
-            b.selection_state,b.purpose,b.created_at,p.id AS paper,p.title,i.title AS item,c.id AS claim_id,c.title AS claim_title
+            b.selection_state,b.purpose,b.created_at,p.id AS paper,p.title,i.title AS item,i.metadata_json AS item_meta,c.id AS claim_id,c.title AS claim_title
             FROM evidence_bindings b JOIN publication_revisions r ON r.id=b.revision_id
             JOIN publications p ON p.id=r.publication_id LEFT JOIN publication_items i ON i.id=b.item_id
             LEFT JOIN publication_items c ON c.id=b.supported_claim_item_id AND c.revision_id=r.id AND c.kind='claim'
@@ -760,10 +760,38 @@ impl Store {
             } else {
                 "candidate_evidence"
             };
-            let data = json!({"origin":"recorded","binding_id":binding,"selection":selection,
+            let mut data = json!({"origin":"recorded","binding_id":binding,"selection":selection,
                 "revision_id":row.try_get::<String,_>("revision_id")?,"item_id":row.try_get::<Option<String>,_>("item_id")?,
                 "item":row.try_get::<Option<String>,_>("item")?,"purpose":row.try_get::<String,_>("purpose")?,
                 "source_kind":kind,"source_id":source});
+            // How far the figure's derivation went when the paper's page
+            // last checked it. Read here as it was kept, never graded: a file
+            // that is only a candidate was not what was checked.
+            let derivation = row
+                .try_get::<Option<String>, _>("item_meta")?
+                .filter(|_| selection == "selected" && kind == "artifact_version")
+                .and_then(|meta| serde_json::from_str::<Value>(&meta).ok())
+                .map(|meta| meta["derivation"].clone());
+            if let Some((derivation, level)) = derivation
+                .as_ref()
+                .and_then(|derivation| Some((derivation, derivation["level"].as_str()?)))
+            {
+                let listed = |key: &str| {
+                    derivation[key]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                };
+                data["derivation_level"] = json!(level);
+                data["derivation_gaps"] = json!(listed("gaps")
+                    .iter()
+                    .filter(|gap| gap["by"] != "assistant")
+                    .count());
+                // Checked for other files once the figure was made again.
+                data["derivation_of_this_file"] = json!(listed("targets")
+                    .iter()
+                    .any(|target| target["version_id"] == source.as_str()));
+            }
             let target = if let Some(&index) = existing.get(&edge_id) {
                 let edge = &mut map.graph.edges[index];
                 edge.metadata_json = data.to_string();
@@ -1147,6 +1175,110 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.relation == "uses_evidence"));
+    }
+
+    #[tokio::test]
+    async fn a_figure_the_paper_uses_says_how_far_its_derivation_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = fixture(dir.path()).await;
+        let old = file(&store, "fig", "figures/a.png", "a").await;
+        let figure = file(&store, "fig", "figures/a.png", "b").await;
+        let other = file(&store, "tab", "results/t.csv", "c").await;
+        store
+            .create_publication("paper", "p", "Results", "")
+            .await
+            .unwrap();
+        store
+            .create_publication_revision("rev", "paper", None, "v1")
+            .await
+            .unwrap();
+        let item = |id: &str, title: &str, ordinal: i64, metadata: Value| PublicationItem {
+            id: id.into(),
+            revision_id: "rev".into(),
+            parent_item_id: None,
+            kind: PublicationItemKind::Figure,
+            title: title.into(),
+            content: String::new(),
+            ordinal,
+            metadata_json: metadata.to_string(),
+            created_at: 1,
+            updated_at: 1,
+        };
+        // Checked for the file the paper has, with one gap of the records and
+        // one doubt of the assistant, which is not counted.
+        let checked = json!({ "derivation": {
+            "schema": 1, "level": "last_step", "checked_at": 5,
+            "targets": [{ "version_id": figure, "path": "figures/a.png" }],
+            "gaps": [
+                { "code": "input_unexplained", "subject": "data/a.csv", "by": "checker" },
+                { "code": "open_point", "subject": "n per group?", "by": "assistant" },
+            ],
+        }});
+        // Checked before the figure was made again.
+        let stale = json!({ "derivation": {
+            "schema": 1, "level": "closed", "checked_at": 5, "gaps": [],
+            "targets": [{ "version_id": "an earlier version", "path": "results/t.csv" }],
+        }});
+        for item in [
+            item("f1", "Figure 1", 0, checked),
+            item("t1", "Table 1", 1, stale),
+            item("f2", "Figure 2", 2, json!({})),
+        ] {
+            store.save_publication_item(&item).await.unwrap();
+        }
+        let bind = |id: &str, item: &str, source: &str, selection| EvidenceBindingDraft {
+            id: id.into(),
+            revision_id: "rev".into(),
+            item_id: Some(item.into()),
+            source_kind: EvidenceSourceKind::ArtifactVersion,
+            source_id: source.into(),
+            purpose: String::new(),
+            supported_claim_item_id: None,
+            selection_state: selection,
+            visibility: EvidenceVisibility::Private,
+        };
+        for binding in [
+            bind("used", "f1", &figure, EvidenceSelectionState::Selected),
+            // Only a candidate: it is not what was checked.
+            bind("maybe", "f1", &old, EvidenceSelectionState::Candidate),
+            bind("table", "t1", &other, EvidenceSelectionState::Selected),
+            bind("unchecked", "f2", &other, EvidenceSelectionState::Selected),
+        ] {
+            store.save_evidence_binding(&binding).await.unwrap();
+        }
+
+        let view = store
+            .research_map_in_scope(&StateScope::mainline("p"))
+            .await
+            .unwrap();
+        let of = |binding: &str| {
+            let edge = view
+                .edges
+                .iter()
+                .find(|edge| metadata(&edge.metadata_json)["binding_id"] == binding)
+                .unwrap_or_else(|| panic!("no relation for {binding}"));
+            metadata(&edge.metadata_json)
+        };
+        let used = of("used");
+        assert_eq!(used["derivation_level"], "last_step");
+        assert_eq!(used["derivation_gaps"], 1);
+        assert_eq!(used["derivation_of_this_file"], true);
+        assert_eq!(used["origin"], "recorded");
+        let table = of("table");
+        assert_eq!(table["derivation_level"], "closed");
+        assert_eq!(table["derivation_gaps"], 0);
+        assert_eq!(table["derivation_of_this_file"], false);
+        for binding in ["maybe", "unchecked"] {
+            assert!(of(binding).get("derivation_level").is_none(), "{binding}");
+        }
+        // Read as it was kept: nothing of it enters the saved graph.
+        assert!(store
+            .research_graph("p")
+            .await
+            .unwrap()
+            .edges
+            .iter()
+            .all(|edge| !edge.metadata_json.contains("derivation_")));
     }
 
     #[tokio::test]

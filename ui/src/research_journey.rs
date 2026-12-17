@@ -137,6 +137,9 @@ pub(super) fn ResearchJourneyView(
     locale: RwSignal<Locale>,
     project_name: String,
     #[prop(optional_no_strip)] initial_day: Option<i64>,
+    /// A file to open the relationship view on, asked for from another page.
+    #[prop(optional_no_strip)]
+    initial_focus: Option<crate::research::relationships::Focus>,
     left: Signal<f64>,
     artifact_open: Signal<bool>,
     on_close: Callback<()>,
@@ -148,7 +151,7 @@ pub(super) fn ResearchJourneyView(
     let refresh = create_rw_signal(0u32);
     let focus_day = create_rw_signal(initial_day);
     let query = create_rw_signal(String::new());
-    let graph_tab = create_rw_signal(false);
+    let graph_tab = create_rw_signal(initial_focus.is_some());
     let graph_canvas = create_rw_signal(false);
     let graph_refresh = create_rw_signal(0u32);
     let graph = create_local_resource(
@@ -167,6 +170,22 @@ pub(super) fn ResearchJourneyView(
     );
     let graph_query = create_rw_signal(String::new());
     let nav = crate::research::relationships::Navigation::new();
+    // Once the relationships are read, the file that was asked for is opened.
+    // When the view has no node for it, its name is searched for instead.
+    let asked_for = store_value(initial_focus);
+    create_effect(move |_| {
+        let Some(Ok(current)) = graph.get() else {
+            return;
+        };
+        let Some(focus) = asked_for.get_value() else {
+            return;
+        };
+        asked_for.set_value(None);
+        match crate::research::relationships::node_of(&current, &focus) {
+            Some(id) => nav.visit(&id),
+            None => graph_query.set(focus.name),
+        }
+    });
     let selected = create_rw_signal::<Option<ResearchJourneyEntry>>(None);
     let selected_date = create_rw_signal(day_key(initial_day.unwrap_or_else(now)));
     let note_open = create_rw_signal(false);

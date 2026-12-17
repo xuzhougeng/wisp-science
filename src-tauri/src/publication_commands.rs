@@ -927,6 +927,47 @@ pub(super) async fn check_paper_derivations(
     .map_err(|error| error.to_string())
 }
 
+/// A hint with the figure or table whose gap it is about.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ItemHint {
+    pub item_id: String,
+    #[serde(flatten)]
+    pub hint: paper_derivation::GapHint,
+}
+
+/// What the project's scripts, as they read now, suggest about the gaps of a
+/// version's derivations. Nothing is written, and no level changes.
+pub(crate) async fn derivation_hints(
+    store: &Store,
+    root: &std::path::Path,
+    revision_id: &str,
+) -> anyhow::Result<Vec<ItemHint>> {
+    let items = store.list_publication_items(revision_id).await?;
+    Ok(paper_derivation::hints_of_items(root, &items)
+        .await
+        .into_iter()
+        .flat_map(|(item_id, hints)| {
+            hints.into_iter().map(move |hint| ItemHint {
+                item_id: item_id.clone(),
+                hint,
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub(super) async fn paper_derivation_hints(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    revision_id: String,
+) -> Result<Vec<ItemHint>, String> {
+    let project = publication_mainline_project(&state, window.label()).await?;
+    own_revision(&state.store, &revision_id, &project.id).await?;
+    derivation_hints(&state.store, &project.root, &revision_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Writes the paper's figures and tables, with their source data and code,
 /// into a folder the person picks, and shows it. `None` when none was picked.
 #[tauri::command]

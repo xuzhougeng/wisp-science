@@ -2096,6 +2096,9 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   // How a figure or table was derived, as the host checked it, by the item's title.
   const paperDerivations = new Map<string, any>();
   (window as any).__derivePaperItem = (title: string, derivation: any) => paperDerivations.set(title, derivation);
+  // What the project's scripts suggest about a gap of an item, by the item's title.
+  const paperHints: { title: string; hint: any }[] = [];
+  (window as any).__hintPaperItem = (title: string, hint: any) => paperHints.push({ title, hint });
   const addPaperItem = (kind: string, title?: string | null) => {
     const label = kind === "table" ? "Table " : kind === "supplement" ? "Figure S" : "Figure ";
     const id = `publication-item-${publicationItems.length + 1}-${Date.now()}`;
@@ -2622,6 +2625,11 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             else publicationBindings = publicationBindings.filter((other) => other !== binding);
             return publicationWorkspace();
           }
+          case "paper_derivation_hints":
+            return paperHints.flatMap(({ title, hint }) => {
+              const item = publicationItems.find((item) => item.title === title);
+              return item ? [{ item_id: item.id, ...hint }] : [];
+            });
           case "check_paper_derivations": {
             // A check reads files and can take a while; a spec holds it back to act meanwhile.
             await (window as any).__holdPaperDerivationCheck;

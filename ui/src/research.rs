@@ -328,6 +328,10 @@ pub(super) fn research_edge_detail(
         .unwrap_or(edge.target_id.as_str())
         .to_string();
     let mut metadata = metadata_pairs(&edge.metadata_json);
+    if let Some(derivation) = relationships::derivation(locale, &edge) {
+        metadata.retain(|(key, _)| !key.starts_with("derivation_"));
+        metadata.push((t(locale, "graph.derivation").to_string(), derivation));
+    }
     if edge.relation == "script_writes" {
         for (key, value) in &mut metadata {
             if key == "input_ids" {

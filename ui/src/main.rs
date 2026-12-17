@@ -2549,6 +2549,8 @@ fn App() -> impl IntoView {
     let home_dialog_open = create_rw_signal(false);
     let calendar_journey_request = create_rw_signal(None::<(String, i64)>);
     let journey_initial_day = create_rw_signal(None::<i64>);
+    // A file the journey's relationship view opens on, asked for by a paper's card.
+    let journey_initial_focus = create_rw_signal(None::<research::relationships::Focus>);
     // Every home navigation path must dispose the project journey. Also watch
     // its open flag while at home: a delayed calendar drill-down can set it
     // after the user has already left the project.
@@ -2558,9 +2560,18 @@ fn App() -> impl IntoView {
                 show_research_graph.set(false);
             }
             journey_initial_day.set(None);
+            journey_initial_focus.set(None);
         }
     });
     let show_publication_workspace = create_rw_signal(false);
+    provide_context(research::relationships::OpenRelationships(Callback::new(
+        move |focus| {
+            journey_initial_day.set(None);
+            journey_initial_focus.set(Some(focus));
+            show_publication_workspace.set(false);
+            show_research_graph.set(true);
+        },
+    )));
     let publication_binding_source = create_rw_signal::<Option<PublicationEvidenceSource>>(None);
     // The ordinary conversation, docked beside the publication page.
     let paper_chat = paper_chat::PaperChat::new();
@@ -13778,6 +13789,12 @@ fn App() -> impl IntoView {
                 locale=locale
                 project_name=project_info.get().map(|p|p.name.clone()).unwrap_or_default()
                 initial_day=journey_initial_day.get_untracked()
+                // Asked for once: the next opening starts where it always did.
+                initial_focus={
+                    let focus = journey_initial_focus.get_untracked();
+                    journey_initial_focus.set_untracked(None);
+                    focus
+                }
                 left=Signal::derive(move || if show_sidebar.get() { sidebar_w.get() } else { 0.0 })
                 artifact_open=Signal::derive(move || modal_artifact.get().is_some()
                     || (archive_frame.get().is_some() && !archive_minimized.get())
@@ -13838,6 +13855,7 @@ fn App() -> impl IntoView {
             open_research_graph=Callback::new(move |_| {
                 show_publication_workspace.set(false);
                 journey_initial_day.set(None);
+                journey_initial_focus.set(None);
                 show_research_graph.set(true);
             })
             // Lit only while the pane is on screen: a project page hides it.

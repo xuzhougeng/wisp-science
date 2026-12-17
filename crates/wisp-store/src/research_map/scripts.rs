@@ -188,6 +188,71 @@ fn inspect(root: PathBuf) -> Evidence {
     Evidence { traces, names }
 }
 
+/// One place where a script of the project opens a file, as its source reads
+/// now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptFile {
+    pub path: String,
+    /// The file that holds the call: the script itself or one it sources.
+    pub file: String,
+    pub line: usize,
+    /// The line of the script that leads there, when the call is in another
+    /// file.
+    pub call_line: Option<usize>,
+}
+
+/// What one script of the project reads and writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptFiles {
+    pub script: String,
+    pub reads: Vec<ScriptFile>,
+    /// Each with the files read before it in the same flow of the script.
+    pub writes: Vec<(ScriptFile, Vec<String>)>,
+}
+
+/// What the project's Python and R scripts read and write, taken from their
+/// source as it is now and without running them: what the relationship view
+/// draws its inferred lines from. Nothing here says that a script ran, or ran
+/// as it reads now.
+///
+/// A script that writes no file is left out, and so is everything when the
+/// project has more or larger scripts than are read: half an index could make
+/// a file look as if only one script wrote it. Reads files; call it off the
+/// async runtime.
+pub fn script_files(root: &Path) -> Vec<ScriptFiles> {
+    let place = |path: &str, site: &Site| ScriptFile {
+        path: path.to_owned(),
+        file: site.file.clone(),
+        line: site.line,
+        call_line: site.call_line,
+    };
+    inspect(root.to_path_buf())
+        .traces
+        .into_iter()
+        .map(|trace| ScriptFiles {
+            reads: trace
+                .reads
+                .iter()
+                .map(|(path, site)| place(path, site))
+                .collect(),
+            writes: trace
+                .writes
+                .iter()
+                .map(|(path, site)| {
+                    let before = trace
+                        .reads
+                        .iter()
+                        .filter(|(_, read)| read.inputs & site.inputs != 0)
+                        .map(|(input, _)| input.clone())
+                        .collect();
+                    (place(path, site), before)
+                })
+                .collect(),
+            script: trace.script,
+        })
+        .collect()
+}
+
 fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -413,5 +478,76 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scripts_of_a_project_say_what_they_read_and_write() {
+        let root = std::env::temp_dir().join(format!("wisp_script_files_{}", uuid::Uuid::new_v4()));
+        for folder in ["scripts", "data", "results", "figures"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        // Only a file that is there counts, as in the relationship view.
+        for file in [
+            "data/counts.csv",
+            "data/groups.csv",
+            "results/fit.csv",
+            "figures/a.png",
+        ] {
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        std::fs::write(
+            root.join("scripts/fit.py"),
+            "import pandas as pd\n\
+             counts = pd.read_csv('data/counts.csv')\n\
+             counts.to_csv('results/fit.csv')\n\
+             groups = pd.read_csv('data/groups.csv')\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("scripts/plot.R"),
+            "fit <- read.csv('results/fit.csv')\n\
+             ggsave('figures/a.png')\n\
+             ggsave('figures/missing.png')\n",
+        )
+        .unwrap();
+        // It writes nothing, so it says nothing.
+        std::fs::write(
+            root.join("scripts/look.py"),
+            "pd.read_csv('data/counts.csv')\n",
+        )
+        .unwrap();
+
+        let mut files = script_files(&root);
+        files.sort_by(|a, b| a.script.cmp(&b.script));
+        assert_eq!(files.len(), 2, "{files:?}");
+
+        let fit = &files[0];
+        assert_eq!(fit.script, "scripts/fit.py");
+        let read: Vec<(&str, usize)> = fit
+            .reads
+            .iter()
+            .map(|file| (file.path.as_str(), file.line))
+            .collect();
+        assert_eq!(read, [("data/counts.csv", 2), ("data/groups.csv", 4)]);
+        // The table was written before the groups were read.
+        let (written, before) = &fit.writes[0];
+        assert_eq!(
+            (written.path.as_str(), written.line),
+            ("results/fit.csv", 3)
+        );
+        assert_eq!(written.file, "scripts/fit.py");
+        assert_eq!(before, &["data/counts.csv"]);
+
+        let plot = &files[1];
+        assert_eq!(plot.script, "scripts/plot.R");
+        assert_eq!(plot.writes.len(), 1);
+        assert_eq!(plot.writes[0].0.path, "figures/a.png");
+        assert_eq!(plot.writes[0].1, ["results/fit.csv"]);
+        std::fs::remove_dir_all(&root).ok();
     }
 }
