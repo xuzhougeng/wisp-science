@@ -813,6 +813,26 @@ impl Provider for MandateModel {
     }
 }
 
+/// Close a host so that its data directory can be opened again. `shutdown`
+/// waits for the turns, but the task that ran the last one gives up its place
+/// before it lets go of the host, and the directory stays locked until then.
+async fn close(server: Server) {
+    server.shutdown().await;
+    let path = server.0.config.data.join("server.lock");
+    drop(server);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let lock = std::fs::File::open(&path).unwrap();
+            if lock.try_lock().is_ok() {
+                return lock.unlock().unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("something still holds the closed host");
+}
+
 pub(crate) fn config(root: &Path) -> Config {
     Config {
         data: root.join("data"),
@@ -2221,8 +2241,7 @@ async fn mobile_turn_approval_persistence_and_restart_reuse_the_same_runtime() {
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), count);
-    server.shutdown().await;
-    drop(server);
+    close(server).await;
     let reopened = Server::open_with_models(cfg, models(calls.clone(), false))
         .await
         .unwrap();
@@ -3383,8 +3402,7 @@ async fn desktop_model_profiles_are_validated_saved_and_chosen_per_conversation(
         .unwrap();
     assert!(other.model_settings().await.unwrap().profiles.is_empty());
     other.shutdown().await;
-    server.shutdown().await;
-    drop(server);
+    close(server).await;
 
     // Profiles survive a restart; a lost key is reported, not fatal.
     let reopened = Server::open_with(cfg.clone(), factory(used.clone()), secrets)
@@ -3394,8 +3412,7 @@ async fn desktop_model_profiles_are_validated_saved_and_chosen_per_conversation(
     assert_eq!(restored.source, ModelSource::Saved);
     assert_eq!(restored.profiles[0].name, "Lab");
     assert_eq!(restored.profiles[0].fields.model, "lab-model-2");
-    reopened.shutdown().await;
-    drop(reopened);
+    close(reopened).await;
     let without_key = Server::open_with(
         cfg.clone(),
         factory(used.clone()),
@@ -3413,8 +3430,7 @@ async fn desktop_model_profiles_are_validated_saved_and_chosen_per_conversation(
         .unwrap()
         .contains("API key is missing"));
     assert_eq!(profile.fields.model, "lab-model-2");
-    without_key.shutdown().await;
-    drop(without_key);
+    close(without_key).await;
 
     // WISP_* variables win and are not editable from the desktop.
     let from_env = Server::open_with_models(config(temp.path()), models(Arc::default(), false))
@@ -4434,8 +4450,7 @@ async fn service_keys_live_in_the_secret_store_and_are_never_read_back() {
         .as_deref(),
         Some("abc123")
     );
-    server.shutdown().await;
-    drop(server);
+    close(server).await;
     for entry in std::fs::read_dir(temp.path().join("data")).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap_or_default();
         assert!(!bytes.windows(6).any(|window| window == b"abc123"));
@@ -7570,8 +7585,7 @@ async fn network_routes_reach_the_model_and_mcp_servers_and_mirrors_reach_the_pr
     assert!(!prompt().contains("<wisp-package-mirrors>"), "{}", prompt());
 
     // The routes are kept and apply again when the host next opens.
-    server.shutdown().await;
-    drop(server);
+    close(server).await;
     let server = Server::open_with_models(config(temp.path()), factory(&routes, &shown))
         .await
         .unwrap();
@@ -8079,8 +8093,7 @@ async fn project_settings_name_the_project_and_give_the_model_its_rules() {
         .contains("No user-defined rules."));
 
     // The name is the user's: opening the host again does not put it back.
-    server.shutdown().await;
-    drop(server);
+    close(server).await;
     let server = Server::open_with_models(config(temp.path()), models(&shown))
         .await
         .unwrap();
@@ -8443,12 +8456,11 @@ async fn the_journey_reads_the_research_graph_and_where_an_output_came_from() {
         ResearchNode::new("d1", PROJECT, ResearchNodeKind::Decision, "Use DESeq2").unwrap();
     decision.metadata_json = r#"{"why":"counts"}"#.into();
     store.save_research_node(&decision).await.unwrap();
-    store
-        .save_research_node(
-            &ResearchNode::new("a1", PROJECT, ResearchNodeKind::DataAsset, "counts.tsv").unwrap(),
-        )
-        .await
-        .unwrap();
+    let mut asset =
+        ResearchNode::new("a1", PROJECT, ResearchNodeKind::DataAsset, "counts.tsv").unwrap();
+    // The same second as the decision, so that the id decides.
+    asset.created_at = decision.created_at;
+    store.save_research_node(&asset).await.unwrap();
     store
         .save_research_edge(&ResearchEdge::new("e1", PROJECT, "d1", "a1", "uses").unwrap())
         .await
@@ -10721,8 +10733,7 @@ async fn a_project_is_exported_as_an_archive_and_imported_elsewhere() {
     std::fs::create_dir(&parent).unwrap();
     let again = source.import_project(&archive, &parent).await.unwrap_err();
     assert!(again.to_string().contains("already present"), "{again}");
-    source.shutdown().await;
-    drop(source);
+    close(source).await;
 
     // Another host, with a database of its own, reads it back whole.
     let other = tempfile::tempdir().unwrap();
@@ -10794,8 +10805,7 @@ async fn a_project_is_exported_as_a_folder_package_and_opened_elsewhere() {
     assert_ne!(second, package);
     // It is this host's own project already.
     assert!(source.import_project_folder(&package).await.is_err());
-    source.shutdown().await;
-    drop(source);
+    close(source).await;
 
     let other = tempfile::tempdir().unwrap();
     let target = Server::open_with_models(config(other.path()), models(Arc::default(), false))
@@ -16723,8 +16733,7 @@ async fn a_timer_turn_a_closed_app_left_open_is_sealed_by_the_next_turn() {
         .append_message(&session, seq + 2, &Message::assistant("half an answer"))
         .await
         .unwrap();
-    server.shutdown().await;
-    drop(server);
+    close(server).await;
 
     let server = Server::open_with_models(config(temp.path()), held_turns(gate.clone()))
         .await
@@ -18564,8 +18573,7 @@ async fn a_new_project_can_keep_its_own_database_and_such_a_folder_opens_in_plac
     std::fs::create_dir(&plain).unwrap();
     server.register_local_project(&plain).await.unwrap();
     assert!(!plain.join(".wisp/project.sqlite").exists());
-    server.shutdown().await;
-    drop(server);
+    close(server).await;
 
     // Another host opens the folder where it is, its conversation with it.
     let other = tempfile::tempdir().unwrap();

@@ -1284,7 +1284,7 @@ mod tests {
                 .unwrap(),
             0
         );
-        pool.close().await;
+        Store::close_pool(&pool).await;
     }
 
     #[tokio::test]
@@ -1299,21 +1299,21 @@ mod tests {
                 sqlx::query("CREATE TABLE project_locations (project_id TEXT PRIMARY KEY, database_path TEXT NOT NULL UNIQUE)")
                     .execute(&legacy.pool).await.unwrap();
             }
-            legacy.pool.close().await;
+            Store::close_pool(&legacy.pool).await;
             for _ in 0..2 {
                 let store = Store::open_application(&path).await.unwrap();
                 assert_eq!(
                     store.decentralized_project_storage().await.unwrap(),
                     from_v115
                 );
-                store.pool.close().await;
+                Store::close_pool(&store.pool).await;
             }
             let store = Store::open_application(&path).await.unwrap();
             store
                 .set_setting("decentralized_project_storage", &(!from_v115).to_string())
                 .await
                 .unwrap();
-            store.pool.close().await;
+            Store::close_pool(&store.pool).await;
             let reopened = Store::open_application(&path).await.unwrap();
             assert_eq!(
                 reopened.decentralized_project_storage().await.unwrap(),
@@ -1440,7 +1440,7 @@ mod tests {
             .append_message("f", 1, &wisp_llm::Message::user("before upgrade"))
             .await
             .unwrap();
-        legacy.pool.close().await;
+        Store::close_pool(&legacy.pool).await;
 
         for seq in 2..=3 {
             let store = Store::open_application(&path).await.unwrap();
@@ -1469,7 +1469,7 @@ mod tests {
                 .file_name()
                 .to_string_lossy()
                 .starts_with("project-migration-")));
-            store.pool.close().await;
+            Store::close_pool(&store.pool).await;
         }
     }
 
@@ -1518,7 +1518,7 @@ mod tests {
             .execute(&legacy.pool)
             .await
             .unwrap();
-        legacy.pool.close().await;
+        Store::close_pool(&legacy.pool).await;
 
         let store = open_portable_application(&path).await.unwrap();
         let workspace = root.path().join("new");
@@ -1602,7 +1602,7 @@ mod tests {
             .execute(&store.pool)
             .await
             .unwrap();
-        store.pool.close().await;
+        Store::close_pool(&store.pool).await;
 
         let reopened = open_portable_application(&path).await.unwrap();
         assert!(reopened.list_projects().await.unwrap().is_empty());
@@ -1692,7 +1692,7 @@ mod tests {
             .append_message("f", 1, &wisp_llm::Message::user("legacy question"))
             .await
             .unwrap();
-        legacy.pool.close().await;
+        Store::close_pool(&legacy.pool).await;
         let store = Store::open_application(&path).await.unwrap();
         assert!(!workspace.join(PROJECT_DATABASE).exists());
         store.enable_folder_snapshots("p", "device").await.unwrap();
@@ -1830,7 +1830,7 @@ mod tests {
             .create_agent_workflow_plan(&workflow, &[])
             .await
             .unwrap();
-        legacy.pool.close().await;
+        Store::close_pool(&legacy.pool).await;
         let migrated = open_portable_application(&path).await.unwrap();
         migrated.migrate_project_storage("p").await.unwrap();
         migrated.set_project_starred("p", false).await.unwrap();
@@ -2230,9 +2230,9 @@ mod tests {
             .await
             .unwrap();
         for pool in store.registry.as_ref().unwrap().pools.lock().await.values() {
-            pool.close().await;
+            Store::close_pool(&pool).await;
         }
-        store.pool.close().await;
+        Store::close_pool(&store.pool).await;
         let missing = root.path().join("offline").join(PROJECT_DATABASE);
         std::fs::rename(&missing, root.path().join("saved.sqlite")).unwrap();
         let store = Store::open_application(&path).await.unwrap();
@@ -2281,9 +2281,9 @@ mod tests {
         }
         // Close every handle before moving the database, including on Windows.
         for pool in store.registry.as_ref().unwrap().pools.lock().await.values() {
-            pool.close().await;
+            Store::close_pool(&pool).await;
         }
-        store.pool.close().await;
+        Store::close_pool(&store.pool).await;
         let missing = root.path().join("offline").join(PROJECT_DATABASE);
         std::fs::rename(&missing, root.path().join("saved.sqlite")).unwrap();
         let reopened = Store::open_application(&path).await.unwrap();
@@ -2381,7 +2381,7 @@ mod tests {
             .create_project("p", "P", workspace.to_str().unwrap())
             .await
             .unwrap();
-        authoritative.pool.close().await;
+        Store::close_pool(&authoritative.pool).await;
         sqlx::query("INSERT INTO project_locations(project_id,database_path) VALUES(?,?)")
             .bind("p")
             .bind(database.to_str().unwrap())
@@ -2396,9 +2396,9 @@ mod tests {
             .unwrap()
             .is_empty());
         for pool in store.registry.as_ref().unwrap().pools.lock().await.values() {
-            pool.close().await;
+            Store::close_pool(&pool).await;
         }
-        store.pool.close().await;
+        Store::close_pool(&store.pool).await;
         std::fs::rename(&database, root.path().join("saved.sqlite")).unwrap();
         let reopened = Store::open_application(&path).await.unwrap();
         assert!(reopened
