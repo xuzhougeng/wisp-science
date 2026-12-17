@@ -1969,6 +1969,9 @@ struct ScriptedRunRunner {
     // so a test can observe pre-confirmation state without racing the
     // background lifecycle task.
     rpc_gate: StdMutex<Option<Arc<tokio::sync::Semaphore>>>,
+    // What the host answers when the reports of a finished Run's interpreters
+    // are asked for. Unset, the answer is one that cannot be read.
+    interpreter_reports: StdMutex<Option<String>>,
 }
 
 impl ScriptedRunRunner {
@@ -1979,6 +1982,7 @@ impl ScriptedRunRunner {
             synthesize_launch_ack: std::sync::atomic::AtomicBool::new(false),
             token: StdMutex::new(None),
             rpc_gate: StdMutex::new(None),
+            interpreter_reports: StdMutex::new(None),
         }
     }
 
@@ -1994,6 +1998,12 @@ impl RunCommandRunner for ScriptedRunRunner {
         command: RunCommand,
         _timeout: Duration,
     ) -> Result<RunCommandOutput, String> {
+        // Asked of every Run that ends. It is neither one of the scripted
+        // answers nor one of the calls the lifecycle tests count.
+        if command.script == "collect interpreter reports" {
+            let answer = self.interpreter_reports.lock().unwrap().clone();
+            return ok_output(&answer.unwrap_or_default());
+        }
         let is_poll_or_cancel =
             command.script.starts_with("poll ") || command.script.starts_with("cancel ");
         if is_poll_or_cancel {
@@ -2876,6 +2886,179 @@ fn handle_ack_preserves_identities_containing_colons_and_spaces() {
     };
     assert_eq!(pgid, Some(4242));
     assert_eq!(start_identity.as_deref(), Some("Mon Aug  3 10:55:00 2026"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_run_keeps_what_its_interpreters_said() {
+    use base64::Engine as _;
+    let tmp = std::env::temp_dir().join(format!("wisp_run_reports_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let store = wisp_store::Store::open(&tmp.join("wisp.sqlite"))
+        .await
+        .unwrap();
+    store
+        .create_project("p", "proj", &tmp.to_string_lossy())
+        .await
+        .unwrap();
+    store
+        .upsert_execution_context(&wisp_store::ExecutionContext::new("local", "Local").unwrap())
+        .await
+        .unwrap();
+    let runner = Arc::new(ScriptedRunRunner::new(vec![
+        ok_output("__WISP_PREPARED__\n"),
+        ok_output("__WISP_HANDLE__:token-will-be-replaced"),
+    ]));
+    runner
+        .synthesize_launch_ack
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // The job fails: what it ran with is kept all the same.
+    runner.push(ok_output(&poll_response("finished:3", "", "boom")));
+    let report = "wisp-interpreter-report\t1\nlanguage\tpython\nversion\t3.11.6\n\
+        platform\tlinux-x86_64\nexecutable\t/env/bin/python\npackage\tscanpy\t1.9.6\n";
+    *runner.interpreter_reports.lock().unwrap() = Some(format!(
+        "__WISP_ENVREPORT__:plain\n{}\n__WISP_ENVREPORT__:end\n__WISP_ENVREPORT__:done\n",
+        base64::engine::general_purpose::STANDARD.encode(report)
+    ));
+    let manager = RunManager::with_runner(runner.clone());
+    let submit = |command: &str| {
+        manager.submit(
+            store.clone(),
+            "p".into(),
+            None,
+            SubmitRunRequest {
+                context_id: "local".into(),
+                command: command.into(),
+                title: None,
+                timeout_secs: Some(60),
+                input_paths: None,
+                output_specs: None,
+            },
+            Some(tmp.clone()),
+        )
+    };
+    let submitted = submit("conda activate sc && python fit.py").await.unwrap();
+    let finished = wait_for_terminal(&store, &submitted.run_id).await;
+    assert_eq!(finished.status, wisp_store::RunStatus::Failed);
+
+    // The job's script puts the startup files in front of what it starts.
+    let prepare = runner.commands.lock().unwrap()[0].stdin.clone().unwrap();
+    assert!(prepare.contains(r#"cat > "$workdir/.wisp-env/python/sitecustomize.py""#));
+    assert!(prepare.contains(r#"export R_PROFILE_USER="$__wisp_env/profile.R""#));
+    let exported = prepare.find("export WISP_RUN_REPORT_DIR").unwrap();
+    assert!(exported < prepare.find("conda activate sc && python fit.py").unwrap());
+
+    let snapshot: serde_json::Value = serde_json::from_str(&finished.env_snapshot_json).unwrap();
+    // Beside the settings the Run was launched with, which stay.
+    assert_eq!(snapshot["context"]["id"], "local");
+    let told = &snapshot["interpreters"];
+    assert_eq!(told["complete"], true);
+    assert_eq!(told["unreported"], serde_json::json!([]));
+    assert_eq!(told["reports"][0]["version"], "3.11.6");
+    assert_eq!(told["reports"][0]["packages"][0]["name"], "scanpy");
+    assert!(wisp_store::publication_lineage::environment_captured(
+        &finished.env_snapshot_json
+    ));
+
+    // R was started too and left nothing, as with `--vanilla`: the Run's
+    // environment is not on record.
+    runner.push(ok_output("__WISP_PREPARED__\n"));
+    runner.push(ok_output("__WISP_HANDLE__:token-will-be-replaced"));
+    runner.push(ok_output(&poll_response("finished:0", "", "")));
+    let submitted = submit("python fit.py && Rscript --vanilla plot.R")
+        .await
+        .unwrap();
+    let finished = wait_for_terminal(&store, &submitted.run_id).await;
+    let snapshot: serde_json::Value = serde_json::from_str(&finished.env_snapshot_json).unwrap();
+    assert_eq!(
+        snapshot["interpreters"]["unreported"],
+        serde_json::json!(["r"])
+    );
+    assert!(!wisp_store::publication_lineage::environment_captured(
+        &finished.env_snapshot_json
+    ));
+
+    // An answer that cannot be read leaves the Run as it was.
+    *runner.interpreter_reports.lock().unwrap() = None;
+    runner.push(ok_output("__WISP_PREPARED__\n"));
+    runner.push(ok_output("__WISP_HANDLE__:token-will-be-replaced"));
+    runner.push(ok_output(&poll_response("finished:0", "", "")));
+    let submitted = submit("python fit.py").await.unwrap();
+    let finished = wait_for_terminal(&store, &submitted.run_id).await;
+    assert_eq!(finished.status, wisp_store::RunStatus::Succeeded);
+    let snapshot: serde_json::Value = serde_json::from_str(&finished.env_snapshot_json).unwrap();
+    assert!(snapshot.get("interpreters").is_none());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_real_job_is_started_with_the_startup_files_and_its_report_is_read() {
+    let tmp = std::env::temp_dir().join(format!("wisp_local_report_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let store = wisp_store::Store::open(&tmp.join("wisp.sqlite"))
+        .await
+        .unwrap();
+    store
+        .create_project("p", "proj", &tmp.to_string_lossy())
+        .await
+        .unwrap();
+    store
+        .upsert_execution_context(&wisp_store::ExecutionContext::new("local", "Local").unwrap())
+        .await
+        .unwrap();
+    let manager = RunManager::new();
+    // Stands in for an interpreter, which may not be installed here: it
+    // checks that both startup files are in place and writes what one of them
+    // would have written.
+    let command = r#"test -f "$R_PROFILE_USER" && test -f "${PYTHONPATH%%:*}/sitecustomize.py" && printf 'wisp-interpreter-report\t1\nlanguage\tpython\nversion\t3.12.1\nplatform\ttest\nexecutable\t/x/python\npackage\tnumpy\t2.0.0\n' > "$WISP_RUN_REPORT_DIR/python-test.report" && printf 'files-in-place\n'"#;
+    let submitted = manager
+        .submit(
+            store.clone(),
+            "p".into(),
+            None,
+            SubmitRunRequest {
+                context_id: "local".into(),
+                command: command.into(),
+                title: Some("Reported".into()),
+                timeout_secs: Some(60),
+                input_paths: None,
+                output_specs: None,
+            },
+            Some(tmp.clone()),
+        )
+        .await
+        .unwrap();
+    let finished = wait_for_terminal(&store, &submitted.run_id).await;
+    assert_eq!(
+        finished.status,
+        wisp_store::RunStatus::Succeeded,
+        "stderr={:?} poll_error={:?}",
+        finished.stderr_tail,
+        finished.last_poll_error
+    );
+    assert!(finished
+        .stdout_tail
+        .as_deref()
+        .unwrap_or_default()
+        .contains("files-in-place"));
+    let snapshot: serde_json::Value = serde_json::from_str(&finished.env_snapshot_json).unwrap();
+    let reports = snapshot["interpreters"]["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1, "{snapshot}");
+    assert_eq!(reports[0]["version"], "3.12.1");
+    assert_eq!(
+        reports[0]["packages"],
+        serde_json::json!([{ "name": "numpy", "version": "2.0.0" }])
+    );
+    assert!(wisp_store::publication_lineage::environment_captured(
+        &finished.env_snapshot_json
+    ));
+    if let Some(workdir) = finished.remote_workdir.as_deref() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let path = workdir.replacen("~", &home, 1);
+        let _ = std::fs::remove_dir_all(path);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(unix)]

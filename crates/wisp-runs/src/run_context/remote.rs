@@ -243,6 +243,8 @@ pub(super) fn prepare_payload(remote: &RemoteRun) -> String {
 fn ssh_prepare_payload(remote: &RemoteRun) -> String {
     let (_, workdir, token, _, _) = ssh_parts(&remote.handle).expect("ssh prepare");
     let delimiter = command_delimiter(token, &remote.command);
+    let report_files = super::interpreter_report::install_lines();
+    let report_lines = super::interpreter_report::COMMAND_LINES;
     format!(
         r#"set -eu
 umask 077
@@ -260,10 +262,11 @@ if [ -f "$workdir/_submitted" ]; then
   cat "$workdir/_submitted"
   exit 0
 fi
+{report_files}
 cat > "$workdir/command.sh" <<'{delimiter}'
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/inputs"
+{report_lines}cd "$(dirname "$0")/inputs"
 {command}
 {delimiter}
 cat > "$workdir/supervisor.sh" <<'__WISP_SUPERVISOR__'

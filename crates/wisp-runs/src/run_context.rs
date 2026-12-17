@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 
 mod cleanup;
 mod harvest_remote;
+mod interpreter_report;
 mod local_detached;
 mod prior_runs;
 mod remote;
@@ -3059,6 +3060,9 @@ async fn finish_remote_run(
     exit_code: Option<i64>,
 ) -> Result<(), String> {
     with_run_lifecycle_lease(store, &remote.run_id, owner_id, async {
+        // Before the outputs are registered, and for a Run that failed too:
+        // what it ran with is part of why.
+        interpreter_report::keep(store, runner, owner_id, remote).await;
         if status == wisp_store::RunStatus::Succeeded && !remote.output_specs.is_empty() {
             if let Some(frame_id) = remote.frame_id.as_deref() {
                 match harvest_finished_remote(store, runner, owner_id, remote, frame_id).await {

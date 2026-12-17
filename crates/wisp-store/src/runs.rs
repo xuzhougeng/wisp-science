@@ -944,6 +944,41 @@ impl Store {
     /// Record that this Run's declared outputs were registered (and, for
     /// remote Runs, downloaded and checksum-verified), clearing any earlier
     /// poll/harvest error. Idempotent.
+    /// Keeps what the Python and R a Run started said about themselves, in
+    /// the Run's snapshot beside the settings it was launched with. The
+    /// snapshot that a finalized paper and its reproduction compare stays as
+    /// it was at launch.
+    pub async fn record_run_interpreters(
+        &self,
+        id: &str,
+        interpreters: &serde_json::Value,
+    ) -> Result<bool> {
+        if let Some(store) = self.route_entity("runs", "id", id).await? {
+            return Box::pin(store.record_run_interpreters(id, interpreters)).await;
+        }
+        let mut tx = self.begin_write().await?;
+        let Some(kept): Option<String> =
+            sqlx::query_scalar("SELECT env_snapshot_json FROM runs WHERE id=?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            return Ok(false);
+        };
+        let mut snapshot = serde_json::from_str::<serde_json::Value>(&kept)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}));
+        snapshot["interpreters"] = interpreters.clone();
+        sqlx::query("UPDATE runs SET env_snapshot_json=? WHERE id=?")
+            .bind(canonical_json(&snapshot))
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     pub async fn mark_run_harvested(&self, id: &str) -> Result<bool> {
         if let Some(store) = self.route_entity("runs", "id", id).await? {
             return Box::pin(store.mark_run_harvested(id)).await;

@@ -247,8 +247,12 @@ impl GapCode {
             Self::CodeMissing => "The code of the step that made this file was not kept.",
             Self::EnvironmentMissing => {
                 "The environment of the step that made this file was not recorded. A \
-                 command or a run never has it: only a Python or R session reports the \
-                 interpreter and packages it runs with."
+                 command in a conversation never has it. A Python or R session reports the \
+                 interpreter and packages it runs with, and so do the Python and R that a \
+                 run starts, unless they could not be reached: `Rscript --vanilla`, \
+                 `python -I`, a container, a scheduler job that does not pass the \
+                 environment on, a run on Windows, or a run from before this was kept. A \
+                 run that started both Python and R needs both."
             }
             Self::PremiseChanged => {
                 "This starting file differs from when it was declared. Declare it again \
@@ -2068,7 +2072,21 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        for (environment, level) in [(settings, Level::LastStep), (reported, Level::Closed)] {
+        // What the interpreters of the job said, kept beside its settings.
+        let told = |unreported: Value| {
+            let mut snapshot = settings.clone();
+            snapshot["interpreters"] = json!({
+                "complete": true, "unreported": unreported, "reports": [reported.clone()],
+            });
+            snapshot
+        };
+        for (environment, level) in [
+            (settings.clone(), Level::LastStep),
+            (reported.clone(), Level::Closed),
+            (told(json!([])), Level::Closed),
+            // The job started R as well, and R left no report.
+            (told(json!(["r"])), Level::LastStep),
+        ] {
             let project = Project::new().await;
             project.write("figures/a.png", b"png");
             let (checksum, _) = hash_file(&project.root.join("figures/a.png"), 3)

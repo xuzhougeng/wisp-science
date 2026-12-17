@@ -117,6 +117,8 @@ pub(super) fn posix_prepare_payload(remote: &RemoteRun) -> String {
         Some(cwd) => format!("cd {} || exit 125\n", shell_single_quote(cwd)),
         None => String::new(),
     };
+    let report_files = super::interpreter_report::install_lines();
+    let report_lines = super::interpreter_report::COMMAND_LINES;
     format!(
         r#"set -eu
 umask 077
@@ -133,10 +135,11 @@ if [ -f "$workdir/_submitted" ]; then
   cat "$workdir/_submitted"
   exit 0
 fi
+{report_files}
 cat > "$workdir/command.sh" <<'{delimiter}'
 #!/usr/bin/env bash
 set -euo pipefail
-{cd_line}{command}
+{report_lines}{cd_line}{command}
 {delimiter}
 cat > "$workdir/supervisor.sh" <<'__WISP_SUPERVISOR__'
 #!/bin/sh

@@ -132,15 +132,54 @@ which interpreter `Rscript plot.R` or `python plot.py` started, so its
 environment counts as not recorded, and its figure is at most "likely". To have
 it on record, have the script run in the Python or R session.
 
-**A Run is like a command here.** It keeps the settings of the context it ran in
-and of the host. The Python or R version among them, from checking the context
-or from the Run's own preflight, is that of the context's default interpreter,
-which need not be the one the command started, and the packages are not listed.
-So the environment of a Run counts as not recorded, its figures are at most
-"likely", and a derivation through a Run does not close.
+**A Run has the Python and R it starts report themselves.** The settings of the
+context and of the host that a Run is launched with do not count: the Python or
+R version among them, from checking the context or from the Run's own preflight,
+is that of the context's default interpreter, which need not be the one the
+command started, and the packages are not listed. So the job's script puts a
+startup file in front of every Python and R that the command starts, on this
+computer, in WSL and over SSH:
+
+- `PYTHONPATH` begins with a folder of the Run that holds a `sitecustomize.py`.
+  What you set before stays after it, and a `sitecustomize` of your own still
+  runs. Each Python writes its version, platform and installed packages once.
+- `R_PROFILE_USER` names a profile of the Run. It first reads the profile R
+  would have read (the one you named, else `.Rprofile` in the working folder,
+  else the one in your home folder) and writes the version, platform and loaded
+  packages when the session ends.
+- `WISP_RUN_REPORT_DIR` names the folder the reports go to, in the Run's own
+  folder. Nothing of the environment variables is written into a report.
+
+When the Run ends, whether it succeeded or not, Wisp reads the reports back and
+keeps them with the Run. Its environment then counts as recorded, and a
+derivation through it can close, when every language the Run started left a
+report. A Run whose command or scripts name both Python and R needs both.
+
+An interpreter that cannot be reached leaves nothing, and the environment then
+counts as not recorded, as before. A report that is missing shows as a gap; one
+taken from another interpreter than the one that ran would not. This holds for:
+
+- `Rscript --vanilla` or `--no-init-file`, and `python -I`, `-E` or `-S`;
+- a container that does not pass the environment or the Run's folder on;
+- a PBS or SGE job submitted without `-V`, and a compute node that does not see
+  the Run's folder;
+- Python before 3.8;
+- a Run on Windows outside WSL, which is started from PowerShell;
+- a Run from before this was kept;
+- more than 16 different interpreters, or reports of more than 128 KiB together.
+
+A language counts once for a Run. When one `Rscript` of the job left a report
+and another was started with `--vanilla`, the Run counts as recorded with what
+the first one loaded; Wisp cannot tell that a second one ran.
+
+The reports name Python and R only. An aligner or another program the command
+starts is not in them, in a Run as little as in a session whose code calls one,
+so note its version yourself where it matters. After a project is exported and
+imported, a Run's environment is not carried along and counts as not recorded.
 
 Figures that R, a command or a Run made, some of which earlier versions showed
-as "Source complete", are "likely" now. Nothing they kept was changed or lost.
+as "Source complete", are "likely" until they are made again. Nothing they kept
+was changed or lost.
 
 ### When a figure may need redoing
 
@@ -258,7 +297,7 @@ Gaps found on record:
 | What the step that made it read is not on record | Conversation code made the file and its record names no input at all. The data may have been in the memory of the session, outside the project or online, or, in an older record, in the same file before the step rewrote it. A script that was written down is not reported, as it holds no data |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
-| The code was not kept / the environment was not recorded | The step's record is incomplete. The environment of a command or a Run is never recorded (see How a file is traced to a conversation) |
+| The code was not kept / the environment was not recorded | The step's record is incomplete. The environment of a command is never recorded, and that of a Run only when the Python and R it started could report themselves (see How a file is traced to a conversation) |
 | Changed since it was declared / no longer in the project | A starting file differs from, or is missing since, its declaration |
 
 What the assistant itself could not confirm, such as a threshold or sample size

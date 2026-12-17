@@ -42,17 +42,29 @@ pub struct PublicationLineageSummary {
 /// Whether a run's environment snapshot names the interpreter that ran the
 /// code and its packages, the way a Python or R session reports them.
 ///
-/// What runs keep today never does: it holds the settings of the context and
-/// of the host. The versions in there, from probing the context or checking it
+/// The settings of the context and of the host that a run is launched with
+/// never do: the versions in there, from probing the context or checking it
 /// before the run, are of the context's default interpreter, and nobody knows
-/// whether the command started that one.
+/// whether the command started that one. What counts is what the Python and R
+/// that the job started said about themselves (`interpreters`), and only when
+/// every language the run started is among them and none was left out.
 pub fn environment_captured(snapshot: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(snapshot).is_ok_and(|snapshot| {
-        snapshot["version"]
+    let Ok(snapshot) = serde_json::from_str::<serde_json::Value>(snapshot) else {
+        return false;
+    };
+    let named = |report: &serde_json::Value| {
+        report["version"]
             .as_str()
             .is_some_and(|version| !version.trim().is_empty())
-            && snapshot["packages"].is_array()
-    })
+            && report["packages"].is_array()
+    };
+    let told = &snapshot["interpreters"];
+    named(&snapshot)
+        || (told["complete"] == true
+            && told["unreported"].as_array().is_some_and(Vec::is_empty)
+            && told["reports"]
+                .as_array()
+                .is_some_and(|reports| !reports.is_empty() && reports.iter().all(named)))
 }
 
 /// The execution in a conversation that made a result no run claims.
@@ -291,6 +303,37 @@ mod tests {
                 r#"{"language":"r","version":"4.5.1","platform":"",
                     "packages":[{"name":"ggplot2","version":"3.5.2"}]}"#,
                 true,
+            ),
+            // What the interpreters of a run said, beside its settings.
+            (
+                r#"{"schema_version":2,"context":{"id":"hpc"},
+                    "interpreters":{"complete":true,"unreported":[],"reports":[
+                      {"language":"python","version":"3.11.6","packages":[]},
+                      {"language":"r","version":"4.3.2",
+                       "packages":[{"name":"Seurat","version":"5.0.1"}]}]}}"#,
+                true,
+            ),
+            // The run started R as well, and R said nothing.
+            (
+                r#"{"interpreters":{"complete":true,"unreported":["r"],"reports":[
+                      {"language":"python","version":"3.11.6","packages":[]}]}}"#,
+                false,
+            ),
+            // More interpreters than were read back.
+            (
+                r#"{"interpreters":{"complete":false,"unreported":[],"reports":[
+                      {"language":"python","version":"3.11.6","packages":[]}]}}"#,
+                false,
+            ),
+            // No interpreter said anything, as for a run of other programs.
+            (
+                r#"{"interpreters":{"complete":true,"unreported":[],"reports":[]}}"#,
+                false,
+            ),
+            (
+                r#"{"interpreters":{"complete":true,"unreported":[],"reports":[
+                      {"language":"python","version":"3.11.6"}]}}"#,
+                false,
             ),
         ] {
             assert_eq!(environment_captured(snapshot), captured, "{snapshot}");
