@@ -232,7 +232,9 @@ impl GapCode {
             }
             Self::CodeMissing => "The code of the step that made this file was not kept.",
             Self::EnvironmentMissing => {
-                "The environment of the step that made this file was not recorded."
+                "The environment of the step that made this file was not recorded. A \
+                 command or a run never has it: only a Python or R session reports the \
+                 interpreter and packages it runs with."
             }
             Self::PremiseChanged => {
                 "This starting file differs from when it was declared. Declare it again \
@@ -505,6 +507,13 @@ fn file_path(found: &ArtifactVersionContext) -> String {
         .unwrap_or_else(|| found.filename.clone())
 }
 
+/// Whether the run's record holds the checksum of what it left. An output
+/// registered by its address alone has none.
+fn kept_as_left(found: &ArtifactVersionContext) -> bool {
+    found.version.capture_timing == ArtifactCaptureTiming::AtCreation
+        && found.version.checksum.is_some()
+}
+
 /// The checksum of a project file as it is now.
 async fn pin(root: &Path, path: &str) -> Option<String> {
     let file = wisp_tools::safety::resolve_under_root(root, path).ok()?;
@@ -652,10 +661,8 @@ impl<'a> Trace<'a> {
         }
         let version = &found.version;
         if let Some(run_id) = version.producing_run_id.as_deref() {
-            let exact = version.capture_timing == ArtifactCaptureTiming::AtCreation;
-            let environment = version.env_snapshot_hash.is_some();
             if self
-                .run_step(&path, run_id, exact, false, environment)
+                .run_step(&path, run_id, kept_as_left(found), false)
                 .await?
             {
                 return Ok(());
@@ -735,12 +742,8 @@ impl<'a> Trace<'a> {
             if other {
                 self.gap(GapCode::ChangedAfterCode, path);
             }
-            let exact = !other && version.capture_timing == ArtifactCaptureTiming::AtCreation;
-            let environment = version.env_snapshot_hash.is_some();
-            if self
-                .run_step(path, &run_id, exact, other, environment)
-                .await?
-            {
+            let exact = !other && kept_as_left(&found);
+            if self.run_step(path, &run_id, exact, other).await? {
                 return Ok(());
             }
         } else if let Some(writer) = writer {
@@ -872,7 +875,6 @@ impl<'a> Trace<'a> {
         exact: bool,
         // Something else was read than the run left; the caller says so.
         other: bool,
-        environment: bool,
     ) -> Result<bool> {
         let Some(run) = self.store.get_run(run_id).await? else {
             return Ok(false);
@@ -891,7 +893,7 @@ impl<'a> Trace<'a> {
             {
                 self.gap(GapCode::CodeMissing, path);
             }
-            if !environment && !environment_captured(&run.env_snapshot_json) {
+            if !environment_captured(&run.env_snapshot_json) {
                 self.gap(GapCode::EnvironmentMissing, path);
             }
         }
@@ -1427,7 +1429,20 @@ mod tests {
         for (path, content) in files {
             project.write(path, content);
         }
-        let written: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+        let written: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+        record(project, id, (language, environment), source, read, &written).await;
+    }
+
+    /// Records code that wrote `written`, as those files are now.
+    async fn record(
+        project: &Project,
+        id: &str,
+        (language, environment): (&str, Option<&str>),
+        source: &str,
+        read: &[&str],
+        written: &[&str],
+    ) {
+        let written: Vec<String> = written.iter().map(|path| (*path).to_owned()).collect();
         project
             .store
             .insert_execution_log(&ExecLog {
@@ -1725,6 +1740,115 @@ mod tests {
         }
     }
 
+    /// What a run leaves when one of its outputs is harvested.
+    async fn run_output(
+        project: &Project,
+        environment: Value,
+        path: &str,
+        checksum: Option<String>,
+    ) {
+        let mut run = wisp_store::RunRecord::new("run", "p", "local", "Fit", "command");
+        run.command = Some("python plot.py".into());
+        run.env_snapshot_json = environment.to_string();
+        project.store.create_run(&run).await.unwrap();
+        let hash = project
+            .store
+            .record_run_environment_snapshot("run", Some("local"), &environment)
+            .await
+            .unwrap();
+        project
+            .store
+            .save_run_code_snapshot(&wisp_store::RunCodeSnapshot {
+                id: "run-code".into(),
+                run_id: "run".into(),
+                source_kind: "command".into(),
+                source_path: None,
+                source_text: "python plot.py".into(),
+                checksum: "c".repeat(64),
+                storage_path: None,
+                git_commit: None,
+                dirty_patch: None,
+                created_at: 1,
+            })
+            .await
+            .unwrap();
+        project
+            .store
+            .save_artifact_version(&wisp_store::ArtifactVersionDraft {
+                version_id: None,
+                artifact_id: logical_artifact_id("p", &format!("path:{path}")),
+                project_id: "p".into(),
+                root_frame_id: "f".into(),
+                filename: path.rsplit('/').next().unwrap().into(),
+                content_type: "file".into(),
+                storage_path: path.into(),
+                logical_key: Some(format!("path:{path}")),
+                size_bytes: Some(3),
+                checksum,
+                producing_run_id: Some("run".into()),
+                env_snapshot_hash: Some(hash),
+                materialization: wisp_store::ArtifactMaterialization::Snapshot,
+                capture_timing: ArtifactCaptureTiming::AtCreation,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chain_through_a_run_closes_only_with_its_interpreter_and_packages() {
+        let mut context = wisp_store::ExecutionContext::new("local", "Local").unwrap();
+        // The context's own interpreter, whatever the command started.
+        context.capabilities_json = r#"{"python_version":"Python 3.12.2"}"#.into();
+        let settings = crate::run_context::run_environment_snapshot(&context);
+        let reported = serde_json::to_value(wisp_tools::RuntimeEnvironment {
+            language: "python".into(),
+            version: "3.12.2".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        for (environment, level) in [(settings, Level::LastStep), (reported, Level::Closed)] {
+            let project = Project::new().await;
+            project.write("figures/a.png", b"png");
+            let (checksum, _) = hash_file(&project.root.join("figures/a.png"), 3)
+                .unwrap()
+                .unwrap();
+            run_output(&project, environment, "figures/a.png", Some(checksum)).await;
+            let figure = project.place(&["figures/a.png"], Place::default()).await;
+            let outcome = derived(&project, &figure, json!({})).await;
+            assert_eq!(outcome.derivation.level, level);
+            assert_eq!(outcome.derivation.steps[0].run_id.as_deref(), Some("run"));
+            let gaps: &[(GapCode, &str)] = if level == Level::Closed {
+                &[]
+            } else {
+                &[(GapCode::EnvironmentMissing, "figures/a.png")]
+            };
+            assert_eq!(found(&outcome), gaps);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_run_left_without_a_checksum_is_not_verified() {
+        let project = Project::new().await;
+        let reported = json!({ "language": "r", "version": "4.5.1", "packages": [] });
+        run_output(&project, reported, "results/fit.rds", None).await;
+        execute(
+            &project,
+            "plot",
+            "plot(readRDS('results/fit.rds'))",
+            &["results/fit.rds"],
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(outcome.derivation.level, Level::LastStep);
+        assert_eq!(outcome.derivation.steps[1].proof, Proof::Recorded);
+        assert_eq!(
+            found(&outcome),
+            [(GapCode::ContentNotKept, "results/fit.rds")]
+        );
+    }
+
     #[tokio::test]
     async fn a_figure_of_a_saved_script_closes_like_one_of_inline_code() {
         let project = Project::new().await;
@@ -1763,6 +1887,99 @@ mod tests {
         });
         let closed = derived(&project, &figure, origins).await;
         assert_eq!(closed.derivation.level, Level::Closed);
+    }
+
+    #[tokio::test]
+    async fn a_chain_closes_through_a_file_that_is_no_figure_or_table() {
+        // The same steps, with a model that is small enough to be hashed and
+        // with one that is not.
+        for too_large in [false, true] {
+            let project = Project::new().await;
+            project.write("data/counts.csv", b"gene,n\nA,1\n");
+            project.write("results/fit.rds", b"model");
+            if too_large {
+                // Takes no space on disk.
+                std::fs::File::create(project.root.join("results/fit.rds"))
+                    .unwrap()
+                    .set_len(64 * 1024 * 1024 + 1)
+                    .unwrap();
+            }
+            record(
+                &project,
+                "fit",
+                ("r", Some("environment")),
+                "saveRDS(fit(read.csv('data/counts.csv')), 'results/fit.rds')",
+                &["data/counts.csv"],
+                &["results/fit.rds"],
+            )
+            .await;
+            execute(
+                &project,
+                "plot",
+                "plot(readRDS('results/fit.rds'))",
+                &["results/fit.rds"],
+                &[("figures/a.png", b"png")],
+            )
+            .await;
+            let figure = project.place(&["figures/a.png"], Place::default()).await;
+            let origins = json!({
+                "origins": [{ "path": "data/counts.csv", "what": "From the core" }],
+            });
+            let outcome = derived(&project, &figure, origins).await;
+            let model = &outcome.derivation.steps[1];
+            assert_eq!(model.produces, "results/fit.rds");
+            if too_large {
+                assert_eq!(outcome.derivation.level, Level::LastStep);
+                assert_eq!(model.proof, Proof::Recorded);
+                assert_eq!(
+                    found(&outcome),
+                    [(GapCode::ContentNotKept, "results/fit.rds")]
+                );
+            } else {
+                assert_eq!(outcome.derivation.level, Level::Closed);
+                assert_eq!(model.proof, Proof::Verified);
+                assert_eq!(found(&outcome), []);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_script_the_assistant_wrote_is_a_step_until_it_is_edited_by_hand() {
+        for edited in [false, true] {
+            let project = Project::new().await;
+            execute_in(
+                &project,
+                "write",
+                ("text", None),
+                "plot.R",
+                &[],
+                &[("plot.R", b"png('figures/a.png')")],
+            )
+            .await;
+            if edited {
+                project.write("plot.R", b"png('figures/a.png', 800)");
+            }
+            project.write("data/counts.csv", b"gene,n\nA,1\n");
+            execute(
+                &project,
+                "plot",
+                "png('figures/a.png')",
+                &["plot.R", "data/counts.csv"],
+                &[("figures/a.png", b"png")],
+            )
+            .await;
+            let figure = project.place(&["figures/a.png"], Place::default()).await;
+            let origins = json!({
+                "origins": [{ "path": "data/counts.csv", "what": "From the core" }],
+            });
+            let outcome = derived(&project, &figure, origins).await;
+            let gaps: &[(GapCode, &str)] = if edited {
+                &[(GapCode::ChangedAfterCode, "plot.R")]
+            } else {
+                &[]
+            };
+            assert_eq!(found(&outcome), gaps);
+        }
     }
 
     #[tokio::test]

@@ -1445,28 +1445,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn only_calls_that_leave_a_result_keep_what_they_read() {
-        let root = std::env::temp_dir().join(format!("wisp_inputs_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        for name in ["a.png", "counts.csv", "model.rds"] {
-            std::fs::write(root.join(name), name).unwrap();
-        }
-        let paths = |names: &[&str]| -> Vec<String> {
-            names.iter().map(|name| (*name).to_owned()).collect()
-        };
-        let names = |files: &[ExecutionFile]| -> Vec<String> {
-            files.iter().map(|file| file.path.clone()).collect()
-        };
-        let read = paths(&["counts.csv", "gone.csv", "a.png"]);
-        let drawn = execution_outputs::measure(&root, &paths(&["a.png"]), &read);
-        assert_eq!(names(&drawn.outputs), ["a.png"]);
-        assert_eq!(names(&drawn.inputs), ["counts.csv"]);
-        let fitted = execution_outputs::measure(&root, &paths(&["model.rds"]), &read);
-        assert!(fitted.outputs.is_empty() && fitted.inputs.is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
     #[tokio::test]
     async fn one_file_registered_under_two_keys_is_one_result() {
         let project = Project::new().await;

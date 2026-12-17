@@ -97,8 +97,12 @@ but not change the paper or check a derivation.
 
 ### How a file is traced to a conversation
 
-When conversation code writes a figure or table, Wisp keeps the SHA-256 of each
-such file (up to 64 MiB, and 100 files per call) beside the execution record.
+Wisp keeps the SHA-256 of each file that a conversation's code, command or file
+tool writes beside the execution record: figures and tables, and as well what
+lies between two steps, such as an `.rds` or `.h5ad` object or a script. Files
+are only read for this, never copied. The limits are 64 MiB for a file, and 100
+files and 1 GiB for a call, figures and tables first. A file beyond them has no
+checksum, is traced by path and time, and never counts as verified.
 A file in the paper is then traced, in this order:
 
 1. to the Run that registered it;
@@ -120,15 +124,22 @@ loaded ones for R. This holds for any interpreter the session uses, in WSL or
 your own installation as well. **A command is different:** Wisp does not know
 which interpreter `Rscript plot.R` or `python plot.py` started, so its
 environment counts as not recorded, and its figure is at most "likely". To have
-it on record, have the script run in the Python or R session. A Run keeps the
-settings of the context it ran in, not the packages.
-Figures that R or a command made before this was recorded, some of which were
-shown as "Source complete", are "likely" now.
+it on record, have the script run in the Python or R session.
+
+**A Run is like a command here.** It keeps the settings of the context it ran in
+and of the host. The Python or R version among them, from checking the context
+or from the Run's own preflight, is that of the context's default interpreter,
+which need not be the one the command started, and the packages are not listed.
+So the environment of a Run counts as not recorded, its figures are at most
+"likely", and a derivation through a Run does not close.
+
+Figures that R, a command or a Run made, some of which earlier versions showed
+as "Source complete", are "likely" now. Nothing they kept was changed or lost.
 
 ### When a figure may need redoing
 
-A call that writes a figure or table also keeps the SHA-256 of the project files
-it read (with the same limits), and a Run is bound to the exact content of its
+A call that writes a file also keeps the SHA-256 of the project files it read
+(with the same limits, counted apart), and a Run is bound to the exact content of its
 declared inputs. A draft compares these with the project folder. When one has
 other content, the card says **May need redoing** (**可能需要重做**) and names
 it; hover for the full list. `paper_evidence` tells the assistant the same, and
@@ -208,11 +219,11 @@ Gaps found on record:
 | Nothing on record made it | The paper's file has no recorded code and no stated step |
 | Changed after the recorded code wrote it | Code wrote this path but left other content than the paper has, or than the next step read: the file was edited afterwards |
 | The step is only stated | The assistant describes the step; no record backs it |
-| Its content was not kept | The record was matched by path and time alone |
+| Its content was not kept | The record was matched by path and time alone, because the file is over the limits or the record is older than its checksums, or a Run registered the output by its address without a checksum |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
-| The code was not kept / the environment was not recorded | The step's record is incomplete. A command's environment is never recorded (see How a file is traced to a conversation) |
+| The code was not kept / the environment was not recorded | The step's record is incomplete. The environment of a command or a Run is never recorded (see How a file is traced to a conversation) |
 | Changed since it was declared / no longer in the project | A starting file differs from, or is missing since, its declaration |
 
 What the assistant itself could not confirm, such as a threshold or sample size
@@ -225,14 +236,21 @@ earlier files until the assistant checks again. A new version of the paper
 starts with its figures' derivations, and a finalized version keeps them in its
 manifest.
 
+A level is the one of the last check. A chain through a Run that an earlier
+version of Wisp called closed keeps that level until the assistant checks it
+again; then it is "last step verified", with the environment as a gap.
+
 A starting file that changed after a recorded step read it does not change the
 derivation of the figure the paper has; the card's own status says that the
 figure may need redoing.
 
-Limits: a conversation keeps the checksums of the figures and tables its code
-wrote and, when it wrote one, of the files that code names. An intermediate file
-of another type (for example `.rds` or `.h5ad`) is therefore matched by path and
-time, and a chain through it cannot close. What a script opened is on record
+Limits: an intermediate file over 64 MiB, which many `.h5ad` files are, has no
+checksum, so a chain through it cannot close. Neither can one through an `.rds`,
+`.h5ad` or other file that is no figure or table and was written before Wisp kept
+checksums of those: run the steps again to have them on record. The chain follows
+files: data that a step took from the memory of the session, where an earlier
+call had loaded it, or that it read from the same path it then wrote, is not seen
+as an input and is not reported as a gap. What a script opened is on record
 only where Wisp could read it from the script (see How a file is traced to a
 conversation); the rest is what the assistant states, checked against the
 script's text. A chain is followed for at most 40 steps. Rerunning the chain in
