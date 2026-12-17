@@ -139,6 +139,8 @@ pub enum PremiseKind {
     Code,
     /// A registered external resource a run read.
     External,
+    /// A file whose step reads no data, as the assistant declared.
+    NoInput,
 }
 
 impl PremiseKind {
@@ -147,6 +149,7 @@ impl PremiseKind {
             Self::Data => "data",
             Self::Code => "code",
             Self::External => "external",
+            Self::NoInput => "no_input",
         }
     }
 }
@@ -174,6 +177,7 @@ pub enum GapCode {
     StepAsserted,
     ContentNotKept,
     InputUnexplained,
+    InputsUnrecorded,
     ScriptInputsUnknown,
     ReadUnconfirmed,
     CodeMissing,
@@ -194,6 +198,7 @@ impl GapCode {
             Self::StepAsserted => "step_asserted",
             Self::ContentNotKept => "content_not_kept",
             Self::InputUnexplained => "input_unexplained",
+            Self::InputsUnrecorded => "inputs_unrecorded",
             Self::ScriptInputsUnknown => "script_inputs_unknown",
             Self::ReadUnconfirmed => "read_unconfirmed",
             Self::CodeMissing => "code_missing",
@@ -222,9 +227,17 @@ impl GapCode {
                 "A step read this file, nothing on record made it, and it is not declared \
                  as starting data."
             }
+            Self::InputsUnrecorded => {
+                "The step that made this file has no input on record. State in `reads` what \
+                 its code names, such as a file outside the project. If it used data an \
+                 earlier call had loaded, or rewrote the file it read, make the result again \
+                 in one call that reads the data from its file and writes another. Only if \
+                 it reads no data at all, say in `no_inputs` where the content comes from."
+            }
             Self::ScriptInputsUnknown => {
                 "The step ran this script, and no data file the script opens is on record. \
-                 Read the script and state the step's `reads`."
+                 Read the script and state the step's `reads`, or `no_inputs` when it opens \
+                 no data."
             }
             Self::ReadUnconfirmed => {
                 "The step is said to read this file, but neither its code nor the scripts \
@@ -292,6 +305,9 @@ pub struct StepNote {
     pub does: String,
     #[serde(default)]
     pub reads: Vec<String>,
+    /// Where the content comes from, when the step is said to read no data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_inputs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,10 +433,25 @@ impl Notes {
                             reads.push(read);
                         }
                     }
+                    let no_inputs = match value.get("no_inputs") {
+                        None | Some(Value::Null) => None,
+                        Some(_) => Some(text(value, "no_inputs")?),
+                    };
+                    if let Some(source) = &no_inputs {
+                        ensure!(
+                            !source.is_empty(),
+                            "Say in `no_inputs` where the content of “{file}” comes from"
+                        );
+                        ensure!(
+                            reads.iter().all(|read| is_code(read)),
+                            "“{file}” is said both to read data and to have `no_inputs`"
+                        );
+                    }
                     steps.push(StepNote {
                         file,
                         does: text(value, "does")?,
                         reads,
+                        no_inputs,
                     });
                 }
                 Some(steps)
@@ -563,6 +594,13 @@ struct Declared {
     used: bool,
 }
 
+/// A step that an earlier check took to read no data, as declared.
+struct InputFree {
+    path: String,
+    execution_id: String,
+    declared_at: i64,
+}
+
 enum Next {
     /// An exact registered content.
     Version(Box<ArtifactVersionContext>),
@@ -582,8 +620,11 @@ struct Trace<'a> {
     root: &'a Path,
     now: i64,
     said: &'a [StepNote],
+    /// Whether `said` was stated for this check, not kept from an earlier one.
+    said_now: bool,
     /// What an earlier check started from.
     earlier: &'a [Premise],
+    input_free: Vec<InputFree>,
     declared: Vec<Declared>,
     steps: Vec<Step>,
     premises: Vec<Premise>,
@@ -804,6 +845,31 @@ impl<'a> Trace<'a> {
         extra
     }
 
+    /// Whether the step that made `path` is declared to read no data, which
+    /// is then a starting point. Said for an earlier check, it holds only for
+    /// the execution it was said about: later code may well read something.
+    fn declared_input_free(&mut self, path: &str, execution_id: &str) -> bool {
+        let Some(what) = self.note(path).and_then(|note| note.no_inputs.clone()) else {
+            return false;
+        };
+        let earlier = self
+            .input_free
+            .iter()
+            .find(|step| step.execution_id == execution_id && same_workspace_path(&step.path, path))
+            .map(|step| step.declared_at);
+        if earlier.is_none() && !self.said_now {
+            return false;
+        }
+        self.premises.push(Premise {
+            path: path.to_owned(),
+            kind: PremiseKind::NoInput,
+            what,
+            sha256: None,
+            declared_at: earlier.unwrap_or(self.now),
+        });
+        true
+    }
+
     async fn execution_step(
         &mut self,
         path: &str,
@@ -825,14 +891,15 @@ impl<'a> Trace<'a> {
         let mut reads: Vec<String> = log.files_read.iter().map(|read| tidy(read)).collect();
         self.said_reads(path, &mut reads, vec![log.source.clone()])
             .await;
-        let ran: Vec<&str> = reads
-            .iter()
-            .filter(|read| is_code(read))
-            .map(String::as_str)
-            .collect();
-        if !ran.is_empty() && ran.len() == reads.len() {
-            let subject = ran.join(", ");
-            self.gap(GapCode::ScriptInputsUnknown, &subject);
+        // Whatever the step used beyond its code is not on record.
+        if reads.iter().all(|read| is_code(read)) && !self.declared_input_free(path, &log.id) {
+            if !reads.is_empty() {
+                let subject = reads.join(", ");
+                self.gap(GapCode::ScriptInputsUnknown, &subject);
+            } else if !is_code(path) {
+                // A script that was written down holds no data.
+                self.gap(GapCode::InputsUnrecorded, path);
+            }
         }
         let kept = self.store.inputs_of_execution(&log.id).await?;
         for read in &reads {
@@ -1200,7 +1267,8 @@ impl Outcome {
              true: read the scripts and state `reads`, declare data that entered the project \
              from outside in `origins` saying from where, or make the file again in a \
              conversation so its code is recorded. Never declare a file the project's own code \
-             made as starting data, and never state a step you did not find in the code."
+             made as starting data, never state a step you did not find in the code, and \
+             never say `no_inputs` of code that uses a variable it does not set itself."
         };
         json!({
             "level": derivation.level.as_str(),
@@ -1216,7 +1284,9 @@ impl Outcome {
                 "path": premise.path,
                 "kind": premise.kind.as_str(),
                 "what": premise.what,
-                "content_kept": premise.sha256.is_some(),
+                // Nothing was read whose content could be kept.
+                "content_kept": (premise.kind != PremiseKind::NoInput)
+                    .then_some(premise.sha256.is_some()),
             })).collect::<Vec<_>>(),
             "gaps": found.iter().map(|gap| json!({
                 "code": gap.code.as_str(),
@@ -1245,6 +1315,26 @@ pub async fn check(
     now: i64,
 ) -> Result<Outcome> {
     let earlier = read(item);
+    let input_free: Vec<InputFree> = earlier
+        .iter()
+        .flat_map(|earlier| {
+            earlier
+                .premises
+                .iter()
+                .filter(|premise| premise.kind == PremiseKind::NoInput)
+                .filter_map(|premise| {
+                    let step = earlier
+                        .steps
+                        .iter()
+                        .find(|step| same_workspace_path(&step.produces, &premise.path))?;
+                    Some(InputFree {
+                        path: premise.path.clone(),
+                        execution_id: step.execution_id.clone()?,
+                        declared_at: premise.declared_at,
+                    })
+                })
+        })
+        .collect();
     let (said, premises, open) = match earlier {
         Some(earlier) => (
             earlier.said,
@@ -1258,13 +1348,15 @@ pub async fn check(
         ),
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
+    let said_now = notes.steps.is_some();
     let said = notes.steps.unwrap_or(said);
     let open: Vec<String> = notes.open.unwrap_or(open);
     let kept = |path: &str| {
         premises
             .iter()
             .find(|premise| {
-                premise.kind != PremiseKind::External && same_workspace_path(&premise.path, path)
+                matches!(premise.kind, PremiseKind::Data | PremiseKind::Code)
+                    && same_workspace_path(&premise.path, path)
             })
             .map(|premise| (premise.sha256.clone(), premise.declared_at))
     };
@@ -1300,7 +1392,9 @@ pub async fn check(
         root,
         now,
         said: &said,
+        said_now,
         earlier: &premises,
+        input_free,
         declared,
         steps: Vec::new(),
         premises: Vec::new(),
@@ -1585,6 +1679,7 @@ mod tests {
                 file: "results/de.csv".into(),
                 does: "DESeq2".into(),
                 reads: vec!["data/counts.csv".into()],
+                no_inputs: None,
             }]
         );
         let origins = notes.origins.unwrap();
@@ -1596,6 +1691,9 @@ mod tests {
             json!({ "steps": "plot" }),
             json!({ "steps": [{ "does": "plot" }] }),
             json!({ "steps": [{ "file": "a.png" }, { "file": "a.png" }] }),
+            json!({ "steps": [{ "file": "a.png", "no_inputs": " " }] }),
+            json!({ "steps": [{ "file": "a.png", "no_inputs": true }] }),
+            json!({ "steps": [{ "file": "a.png", "no_inputs": "Drawn", "reads": ["a.csv"] }] }),
             json!({ "origins": [{ "path": "data/counts.csv" }] }),
             json!({ "open": [3] }),
         ] {
@@ -2007,7 +2105,10 @@ mod tests {
             .place(&["figures/volcano.png"], Place::default())
             .await;
 
-        let outcome = derived(&project, &figure, json!({})).await;
+        let simulated = json!({
+            "steps": [{ "file": "results/de.csv", "no_inputs": "Simulated with seed 1" }],
+        });
+        let outcome = derived(&project, &figure, simulated).await;
         assert_eq!(outcome.derivation.level, Level::LastStep);
         assert_eq!(
             found(&outcome),
@@ -2229,12 +2330,235 @@ mod tests {
         );
     }
 
+    /// Runs `source` in the Python session as a conversation does. False when
+    /// the call left nothing to record.
+    async fn call_session(
+        project: &Project,
+        id: &str,
+        source: &str,
+        files: &[(&str, &[u8])],
+    ) -> bool {
+        let capture = wisp_core::provenance::Capture::begin(&project.root, Some("f"), source).await;
+        for (path, content) in files {
+            project.write(path, content);
+        }
+        // The session reports what it wrote, whatever the clock of the disk.
+        let reported: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+        let Some(record) = capture.finish("python", "", true, &reported).await else {
+            return false;
+        };
+        let read: Vec<&str> = record.files_read.iter().map(String::as_str).collect();
+        execute(project, id, &record.source, &read, files).await;
+        true
+    }
+
+    #[tokio::test]
+    async fn data_from_the_memory_of_the_session_leaves_the_chain_open() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        let load = "df = pd.read_csv('data/counts.csv')";
+        let draw = "df.plot().figure.savefig('figures/a.png')";
+        assert!(!call_session(&project, "load", load, &[]).await);
+        assert!(call_session(&project, "draw", draw, &[("figures/a.png", b"png")]).await);
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        let origins = json!([{ "path": "data/counts.csv", "what": "From the core" }]);
+        let outcome = derived(&project, &figure, json!({ "origins": origins })).await;
+        assert_eq!(outcome.derivation.level, Level::LastStep);
+        assert_eq!(
+            found(&outcome),
+            [(GapCode::InputsUnrecorded, "figures/a.png")]
+        );
+        assert_eq!(outcome.report()["gaps"][0]["code"], "inputs_unrecorded");
+
+        // Saying so does not close it: the code on record never loads the data.
+        let stated = derived(
+            &project,
+            &figure,
+            json!({
+                "steps": [{ "file": "figures/a.png", "reads": ["data/counts.csv"] }],
+                "origins": origins,
+            }),
+        )
+        .await;
+        assert_eq!(stated.derivation.level, Level::LastStep);
+        assert_eq!(
+            found(&stated),
+            [(GapCode::ReadUnconfirmed, "data/counts.csv")]
+        );
+
+        // One call that loads and draws does.
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        let whole = format!("{load}\n{draw}");
+        assert!(call_session(&project, "whole", &whole, &[("figures/a.png", b"png")]).await);
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let closed = derived(&project, &figure, json!({ "origins": origins })).await;
+        assert_eq!(closed.derivation.level, Level::Closed);
+    }
+
+    #[tokio::test]
+    async fn a_file_rewritten_in_place_leaves_the_chain_open() {
+        let project = Project::new().await;
+        project.write("cells.h5ad", b"raw cells");
+        call_session(
+            &project,
+            "filter",
+            "a = ad.read_h5ad('cells.h5ad')\na[a.obs.n > 200].write('cells.h5ad')",
+            &[("cells.h5ad", b"kept cells")],
+        )
+        .await;
+        call_session(
+            &project,
+            "draw",
+            "sc.pl.umap(ad.read_h5ad('cells.h5ad'))\nplt.savefig('figures/a.png')",
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(outcome.derivation.level, Level::LastStep);
+        assert_eq!(outcome.derivation.steps[0].reads, ["cells.h5ad"]);
+        assert_eq!(found(&outcome), [(GapCode::InputsUnrecorded, "cells.h5ad")]);
+    }
+
+    #[tokio::test]
+    async fn a_step_without_inputs_closes_as_declared_for_that_execution_only() {
+        let project = Project::new().await;
+        execute(&project, "one", "draw()", &[], &[("figures/a.png", b"one")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let drawn = json!({
+            "steps": [{ "file": "figures/a.png", "no_inputs": "Study design drawn by the code" }],
+        });
+
+        let closed = derived(&project, &figure, drawn.clone()).await;
+        assert_eq!(closed.derivation.level, Level::Closed);
+        let premise = &closed.derivation.premises[0];
+        assert_eq!(
+            (premise.path.as_str(), premise.kind, premise.what.as_str()),
+            (
+                "figures/a.png",
+                PremiseKind::NoInput,
+                "Study design drawn by the code"
+            )
+        );
+        // It shows as said, not as something whose content was checked.
+        let point = &closed.report()["starting_points"][0];
+        assert_eq!(point["kind"], "no_input");
+        assert!(point["content_kept"].is_null());
+        // It stays said for the next check.
+        let again = derived(&project, &figure, json!({})).await;
+        assert_eq!(again.derivation.level, Level::Closed);
+        assert_eq!(again.derivation.premises, closed.derivation.premises);
+
+        // Other code made the figure since, and may have read something.
+        execute(
+            &project,
+            "two",
+            "df.plot()",
+            &[],
+            &[("figures/a.png", b"two")],
+        )
+        .await;
+        project
+            .place(
+                &["figures/a.png"],
+                Place {
+                    item_id: Some(figure.clone()),
+                    ..Place::default()
+                },
+            )
+            .await;
+        for _ in 0..2 {
+            let open = derived(&project, &figure, json!({})).await;
+            assert_eq!(open.derivation.level, Level::LastStep);
+            assert_eq!(found(&open), [(GapCode::InputsUnrecorded, "figures/a.png")]);
+            assert!(open.derivation.premises.is_empty());
+        }
+        let restated = derived(&project, &figure, drawn).await;
+        assert_eq!(restated.derivation.level, Level::Closed);
+    }
+
+    #[tokio::test]
+    async fn a_script_that_opens_no_data_closes_once_that_is_declared() {
+        for (read, level) in [
+            (&["scheme.py"][..], Level::Closed),
+            // What is on record counts, whatever is declared.
+            (&["scheme.py", "data/counts.csv"][..], Level::LastStep),
+        ] {
+            let project = Project::new().await;
+            project.write("scheme.py", b"draw()\n");
+            project.write("data/counts.csv", b"gene,n\n");
+            execute(
+                &project,
+                "draw",
+                "python scheme.py",
+                read,
+                &[("figures/a.png", b"png")],
+            )
+            .await;
+            let figure = project.place(&["figures/a.png"], Place::default()).await;
+            let drawn = json!({
+                "steps": [{ "file": "figures/a.png", "no_inputs": "Drawn by the script" }],
+            });
+            let outcome = derived(&project, &figure, drawn).await;
+            assert_eq!(outcome.derivation.level, level);
+            let gaps: &[(GapCode, &str)] = if level == Level::Closed {
+                &[]
+            } else {
+                &[(GapCode::InputUnexplained, "data/counts.csv")]
+            };
+            assert_eq!(found(&outcome), gaps);
+            assert_eq!(
+                outcome
+                    .derivation
+                    .premises
+                    .iter()
+                    .any(|premise| premise.kind == PremiseKind::NoInput),
+                level == Level::Closed
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn data_outside_the_project_closes_once_it_is_stated_and_declared() {
+        let project = Project::new().await;
+        let outside = "/wisp-no-such-folder/counts.csv";
+        execute(
+            &project,
+            "draw",
+            &format!("plot(read_csv('{outside}'))"),
+            &[],
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let unknown = derived(&project, &figure, json!({})).await;
+        assert_eq!(
+            found(&unknown),
+            [(GapCode::InputsUnrecorded, "figures/a.png")]
+        );
+
+        let stated = json!({
+            "steps": [{ "file": "figures/a.png", "reads": [outside] }],
+            "origins": [{ "path": outside, "what": "Shared folder of the core" }],
+        });
+        let closed = derived(&project, &figure, stated).await;
+        assert_eq!(found(&closed), []);
+        assert_eq!(closed.derivation.level, Level::Closed);
+        // Named, but without its content.
+        assert_eq!(closed.derivation.premises[0].sha256, None);
+    }
+
     #[tokio::test]
     async fn a_derivation_is_stale_once_the_figure_was_made_again() {
         let project = Project::new().await;
         execute(&project, "one", "plot()", &[], &[("figures/a.png", b"one")]).await;
         let figure = project.place(&["figures/a.png"], Place::default()).await;
-        let outcome = derived(&project, &figure, json!({})).await;
+        let drawn = json!({
+            "steps": [{ "file": "figures/a.png", "no_inputs": "Drawn by the code" }],
+        });
+        let outcome = derived(&project, &figure, drawn).await;
         assert_eq!(outcome.derivation.level, Level::Closed);
 
         execute(&project, "two", "plot()", &[], &[("figures/a.png", b"two")]).await;

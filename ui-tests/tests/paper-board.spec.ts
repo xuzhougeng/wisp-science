@@ -147,12 +147,17 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   await expect(figure.getByTestId("paper-derivation-stale")).toHaveCount(0);
 
   // Once the figure was made again, the check is for other files.
-  await page.evaluate((checked) => (window as any).__derivePaperItem("Figure 2", { ...checked, level: "closed", stale: true, gaps: [] }), checked);
+  await page.evaluate((checked) => (window as any).__derivePaperItem("Figure 2", {
+    ...checked, level: "closed", stale: true, gaps: [],
+    premises: [{ path: "figures/survival.png", kind: "no_input", what: "Simulated with seed 1" }],
+  }), checked);
   await refresh.click();
   await expect(derivation).toHaveAttribute("data-stale", "true");
   await expect(figure.getByTestId("paper-derivation-count")).toHaveText("Nothing missing");
   await derivation.locator("summary").click();
   await expect(figure.getByTestId("paper-derivation-stale")).toBeVisible();
+  // A step without inputs is shown as declared, with the reason given.
+  await expect(figure.getByTestId("paper-derivation-premises")).toContainText("declared to read no data · Simulated with seed 1");
 });
 
 test("Escape right after opening closes renaming or removal alone", async ({ page }) => {
