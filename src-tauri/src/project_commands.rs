@@ -29,13 +29,17 @@ pub(crate) fn same_workspace_path(left: &Path, right: &Path) -> bool {
 pub(super) async fn get_research_graph(
     state: State<'_, AppState>,
     window: crate::workspace_surface::WorkspaceSurface,
+    include_lineage: Option<bool>,
 ) -> Result<wisp_store::ResearchGraph, String> {
     let scope = exploration_commands::active_frame_scope(&state, window.label()).await?;
-    state
-        .store
-        .research_graph_in_scope(&scope)
-        .await
-        .map_err(|e| e.to_string())
+    // The Runs panel needs only explicit output links. Scan execution
+    // records only when the project relationship view is actually open.
+    if include_lineage.unwrap_or(false) {
+        state.store.research_map_in_scope(&scope).await
+    } else {
+        state.store.research_graph_in_scope(&scope).await
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

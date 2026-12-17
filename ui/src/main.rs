@@ -89,7 +89,6 @@ use overlays::{
 use pet::{PetDesktop, PetOverlay};
 use project_landing::{ProjectLanding, ProjectLandingState};
 use publication::{PublicationEvidenceSource, PublicationWorkspacePage};
-use research::refresh_research_graph;
 use research_journey::ResearchJourneyView;
 use serde_wasm_bindgen::{from_value, to_value};
 use session_modals::{
@@ -12315,7 +12314,6 @@ fn App() -> impl IntoView {
                         if let Some(day) = calendar_day {
                             journey_initial_day.set(Some(day));
                             show_research_graph.set(true);
-                            refresh_research_graph(research_graph);
                         }
                         if let Some(session_id) = session_id {
                             load_session.call(session_id);
@@ -13781,7 +13779,6 @@ fn App() -> impl IntoView {
                 project_name=project_info.get().map(|p|p.name.clone()).unwrap_or_default()
                 initial_day=journey_initial_day.get_untracked()
                 left=Signal::derive(move || if show_sidebar.get() { sidebar_w.get() } else { 0.0 })
-                graph=research_graph.read_only()
                 artifact_open=Signal::derive(move || modal_artifact.get().is_some()
                     || (archive_frame.get().is_some() && !archive_minimized.get())
                     || show_settings.get() || show_library.get() || show_publication_workspace.get()
@@ -13842,7 +13839,6 @@ fn App() -> impl IntoView {
                 show_publication_workspace.set(false);
                 journey_initial_day.set(None);
                 show_research_graph.set(true);
-                refresh_research_graph(research_graph);
             })
             // Lit only while the pane is on screen: a project page hides it.
             memos_open=Signal::derive(move || {

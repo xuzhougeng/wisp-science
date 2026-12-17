@@ -1749,7 +1749,7 @@ impl Server {
         let graph = self
             .0
             .store
-            .research_graph_in_scope(&wisp_store::StateScope::mainline(project))
+            .research_map_in_scope(&wisp_store::StateScope::mainline(project))
             .await?;
         Ok(wisp_dto::ResearchGraph {
             nodes: graph
@@ -5441,6 +5441,10 @@ impl Server {
             title: draft.title,
             report: draft.report,
             scripts: draft.scripts,
+            knowledge: wisp_store::research_archive_files::knowledge_suggestions(
+                &draft.knowledge,
+                &files,
+            ),
             files,
             created_at: chrono::Utc::now().timestamp(),
             frozen_at: None,

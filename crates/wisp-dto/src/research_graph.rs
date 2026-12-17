@@ -9,7 +9,20 @@ use std::collections::HashMap;
 
 /// Node kinds in display order. Closed set: it mirrors
 /// `wisp_store::ResearchNodeKind`, so every stored node lands in a column.
-pub const KINDS: [&str; 5] = ["decision", "paper", "data_asset", "run", "artifact"];
+pub const KINDS: [&str; 12] = [
+    "question",
+    "hypothesis",
+    "finding",
+    "claim",
+    "decision",
+    "paper",
+    "data_asset",
+    "session",
+    "execution",
+    "script",
+    "run",
+    "artifact",
+];
 
 pub const NODE_WIDTH: i32 = 176;
 pub const NODE_HEIGHT: i32 = 58;
@@ -106,7 +119,16 @@ pub fn group_by_kind(graph: &ResearchGraph) -> Vec<(&'static str, Vec<NodeRow<'_
 /// `source —relation→ target`, with the edge's metadata after a dot when it
 /// has any: what an edge says when pointed at.
 pub fn edge_title(graph: &ResearchGraph, edge: &ResearchEdge) -> String {
+    edge_label(&titles(graph), edge)
+}
+
+/// Build the title index just once when painting every edge of a project.
+pub fn edge_titles(graph: &ResearchGraph) -> Vec<String> {
     let titles = titles(graph);
+    graph.edges.iter().map(|e| edge_label(&titles, e)).collect()
+}
+
+fn edge_label(titles: &HashMap<&str, &str>, edge: &ResearchEdge) -> String {
     let name = |id: &str| titles.get(id).copied().unwrap_or(id).to_owned();
     let line = format!(
         "{} —{}→ {}",
@@ -499,6 +521,14 @@ mod tests {
             ],
         };
         let laid = layout(&graph);
+        assert_eq!(
+            edge_titles(&graph),
+            graph
+                .edges
+                .iter()
+                .map(|e| edge_title(&graph, e))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(laid.edges.len(), 3);
         let place = |id: &str| {
             let index = graph.nodes.iter().position(|n| n.id == id).unwrap();

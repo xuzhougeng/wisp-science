@@ -159,3 +159,21 @@ test('minimized archive finishes confirmation in the background and locks the ar
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading',{name:'Archived milestone',exact:true})).toBeVisible();
 });
+
+test("research knowledge needs a separate opt-in for each finding", async ({ page }) => {
+  await open(page);
+  await page.getByTestId("archive-topbar").click();
+  const dialog = page.getByTestId("archive-review");
+  const entries = dialog.getByTestId("archive-knowledge");
+  await expect(entries).toHaveCount(2);
+  await expect(entries.first()).toContainText("results/final.csv");
+  await expect(entries.locator("input:checked")).toHaveCount(0);
+  await dialog.getByTestId("archive-consent").check();
+  await entries.first().getByRole("checkbox").check();
+  await expect(dialog.getByTestId("archive-confirm")).toBeDisabled();
+  await dialog.getByTestId("archive-consent").check();
+  await dialog.getByTestId("archive-confirm").click();
+  await expect(entries).toHaveCount(1);
+  await expect(entries.first()).toContainText("Markers distinguish groups");
+  await expect(entries.getByRole("checkbox")).toHaveCount(0);
+});

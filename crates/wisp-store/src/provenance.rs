@@ -136,10 +136,6 @@ pub struct WrittenFile {
     pub written_at: i64,
 }
 
-/// An execution is recorded a little after it finished (its environment may
-/// be captured first), so a file it made can be registered before it.
-const RECORDING_DELAY_SECS: i64 = 180;
-
 /// The project-relative path a logical key names. The same file is
 /// registered as `path:…` by a run or the paper tools and as `source:…` when
 /// a reply links it; both name one file.
@@ -306,10 +302,13 @@ impl Store {
         let (found, content_matched) = match exact {
             Some(found) => (found, true),
             None => {
-                let Some(found) = candidates.iter().find(|found| {
-                    found.left.is_none()
-                        && found.created_at <= registered_at.saturating_add(RECORDING_DELAY_SECS)
-                }) else {
+                // Never let a later edit claim an earlier version. A known
+                // conflicting write also invalidates older unmeasured guesses.
+                let Some(found) = candidates
+                    .iter()
+                    .find(|w| w.created_at <= registered_at)
+                    .filter(|w| w.left.is_none() || checksum.is_none())
+                else {
                     return Ok(None);
                 };
                 (found, false)
@@ -851,7 +850,7 @@ mod output_tests {
         let store = store().await;
         let path = "figures/a.png";
         record(&store, cell("old", "f", 1, &[path]), 1_000, &[]).await;
-        record(&store, cell("later", "f", 2, &[path]), 9_000, &[]).await;
+        record(&store, cell("later", "f", 2, &[path]), 1_020, &[]).await;
         let found = store
             .producing_execution("p", path, Some("one"), 1_010)
             .await

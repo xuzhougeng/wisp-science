@@ -45,6 +45,7 @@ pub mod research_archive_files;
 mod research_archives;
 mod research_checklist;
 mod research_journey;
+mod research_map;
 mod resources;
 mod run_code_retention;
 mod runs;

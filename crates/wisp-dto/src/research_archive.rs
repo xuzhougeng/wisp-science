@@ -21,6 +21,18 @@ pub struct ArchiveFile {
     pub cleanup_status: String,
 }
 
+/// One proposition and its context, reviewed as a unit. Only the finding
+/// is required. An empty field never implies an additional relationship.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArchiveKnowledge {
+    pub question: String,
+    pub hypothesis: String,
+    pub finding: String,
+    pub claim: String,
+    pub evidence_path: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResearchArchive {
     pub id: String,
@@ -35,6 +47,9 @@ pub struct ResearchArchive {
     pub created_at: i64,
     pub frozen_at: Option<i64>,
     pub warnings: Vec<String>,
+    /// Suggestions in a draft, only the explicitly selected ones after freeze.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge: Vec<ArchiveKnowledge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,4 +65,7 @@ pub struct ConfirmResearchArchive {
     pub report: String,
     pub scripts: Vec<ArchiveScript>,
     pub files: Vec<ArchiveFileChoice>,
+    /// Indices into this exact draft. Older clients opt in to nothing.
+    #[serde(default)]
+    pub accepted_knowledge: Vec<usize>,
 }

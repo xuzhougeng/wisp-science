@@ -1908,6 +1908,8 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   });
   const libraryVersions: Record<string, any[]> = {};
   const denseGraph = new URL(location.href).searchParams.get("mockGraph") === "dense";
+  const scriptGraph = new URL(location.href).searchParams.get("mockGraph") === "scripts";
+  const linkedGraph = new URL(location.href).searchParams.get("mockGraph") === "linked";
   const researchGraph = {
     nodes: [
       { id: "d1", kind: "decision", title: "Use DESeq2 over edgeR", ref_id: null, metadata_json: JSON.stringify({ rationale: "Better fit for the replicate design" }) },
@@ -1915,6 +1917,21 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
       { id: "a1", kind: "data_asset", title: "counts.tsv", ref_id: "data/counts.tsv", metadata_json: JSON.stringify({ rows: 24567 }) },
       { id: "run:r1", kind: "run", title: "DESeq2 differential expression", ref_id: "r1", metadata_json: "{}" },
       { id: "artifact:h1", kind: "artifact", title: "deseq2_results.tsv", ref_id: "h1", metadata_json: "{}" },
+      ...(scriptGraph ? [
+        { id: "script:export", kind: "script", title: "export.R", ref_id: "scripts/export.R", metadata_json: '{"language":"R"}' },
+        ...["A", "B"].flatMap((sample) => [
+          { id: sample, kind: "data_asset", title: sample + ".rds", ref_id: "raw/" + sample + ".rds", metadata_json: "{}" },
+          { id: sample + "-table", kind: "data_asset", title: sample + ".csv", ref_id: "results/" + sample + ".csv", metadata_json: "{}" },
+        ]),
+        { id: "script:analysis/scripts/plot.py", kind: "script", title: "plot.py", ref_id: "analysis/scripts/plot.py", metadata_json: "{}" },
+        { id: "workspace:data/values.npz", kind: "data_asset", title: "values.npz", ref_id: "data/values.npz", metadata_json: "{}" },
+        { id: "artifact:panel", kind: "artifact", title: "panel.png", ref_id: "panel", metadata_json: "{}" },
+      ] : []),
+      ...(linkedGraph ? [
+        { id: "session:s", kind: "session", title: "External work", ref_id: "s", metadata_json: '{"imported":true}' },
+        { id: "run:x", kind: "run", title: "Download data", ref_id: "x", metadata_json: "{}" },
+        { id: "run:y", kind: "run", title: "Download script", ref_id: "y", metadata_json: "{}" },
+      ] : []),
       ...(denseGraph ? Array.from({ length: 36 }, (_, i) => ({
         id: `run:extra-${i}`, kind: "run", title: `Europe PMC harvest ${i + 1}`,
         ref_id: `extra-run-${i}`, metadata_json: "{}",
@@ -1925,6 +1942,21 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
       })) : []),
     ],
     edges: [
+      ...(scriptGraph ? [
+        ...["A", "B"].flatMap((sample) => [
+          { source_id: sample, target_id: "script:export", relation: "script_reads", metadata_json: '{"origin":"inferred","script":"scripts/export.R","line":3,"call_line":9}' },
+          { source_id: "script:export", target_id: sample + "-table", relation: "script_writes", metadata_json: JSON.stringify({ origin: "inferred", script: "scripts/common.R", line: 5, call_line: 10, input_ids: [sample] }) },
+        ]),
+        { source_id: "script:analysis/scripts/plot.py", target_id: "artifact:panel", relation: "script_writes", metadata_json: '{"origin":"inferred","script":"analysis/scripts/plot.py","line":9,"call_line":18}' },
+        { source_id: "workspace:data/values.npz", target_id: "script:analysis/scripts/plot.py", relation: "script_reads", metadata_json: '{"origin":"inferred","script":"analysis/scripts/plot.py","line":4}' },
+      ] : []),
+      ...(linkedGraph ? [
+        { source_id: "session:s", target_id: "run:x", relation: "ran", metadata_json: "{}" },
+        { source_id: "session:s", target_id: "run:y", relation: "ran", metadata_json: "{}" },
+        { source_id: "session:s", target_id: "artifact:h1", relation: "registered", metadata_json: "{}" },
+        { source_id: "p1", target_id: "artifact:h1", relation: "uses_evidence", metadata_json: '{"purpose":"Main panel"}' },
+        { source_id: "a1", target_id: "run:r1", relation: "input_to", metadata_json: '{"origin":"inferred"}' },
+      ] : []),
       { source_id: "d1", target_id: "p1", relation: "cites", metadata_json: JSON.stringify({ confidence: "high", evidence: "Methods section" }) },
       { source_id: "d1", target_id: "a1", relation: "applies to", metadata_json: "{}" },
       { source_id: "run:r1", target_id: "artifact:h1", relation: "produced", metadata_json: "{}" },
@@ -2274,6 +2306,10 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             const frame = String(arg("frameId"));
             return researchArchives[frame] = {
               id: "archive-" + frame, project_id: "default", frame_id: frame, source_hash: "source",
+              knowledge: [
+                { question: "Which resolution?", finding: "Markers distinguish groups", hypothesis: "", claim: "Use 0.8 for this sample", evidence_path: "results/final.csv" },
+                { finding: "Unselected observation" },
+              ],
               title: "Root cell annotation", report: "## Finding\nSelected resolution 0.8.\n\n## Decisions\nCompared 0.5, 0.8 and 1.2; retained marker evidence.",
               scripts: [{filename:"analysis.R",content:"# Recorded operations\nprint(0.8)"}],
               files: [
@@ -2287,7 +2323,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             if (confirmDelay > 0) await new Promise((resolve) => setTimeout(resolve, confirmDelay));
             if ((window as any).__archiveFailure) throw new Error("File changed since review: scratch/trial.rds");
             const frame=String(arg("frameId")), input=plain(arg("input")), old=researchArchives[frame];
-            const saved=researchArchives[frame]={...old,...input,frozen_at:Math.floor(Date.now()/1000),files:old.files.map((f:any)=>({...f,...input.files.find((v:any)=>v.path===f.path),cleanup_status:input.files.find((v:any)=>v.path===f.path)?.action==="delete"?"deleted":"",snapshot_path:f.path==="results/final.csv"?".wisp/research-archives/a/final.csv":null}))};
+            const saved=researchArchives[frame]={...old,...input,knowledge:old.knowledge.filter((_:unknown,i:number)=>input.accepted_knowledge.includes(i)),frozen_at:Math.floor(Date.now()/1000),files:old.files.map((f:any)=>({...f,...input.files.find((v:any)=>v.path===f.path),cleanup_status:input.files.find((v:any)=>v.path===f.path)?.action==="delete"?"deleted":"",snapshot_path:f.path==="results/final.csv"?".wisp/research-archives/a/final.csv":null}))};
             journeyEntries.unshift(journeyEntry(saved.id,"archive",saved.title,0,{source_id:saved.id,frame_id:frame,summary:saved.report,status:"archived"}));
             emit("research-archived",{frame_id:frame,project_id:"default"});
             return saved;
