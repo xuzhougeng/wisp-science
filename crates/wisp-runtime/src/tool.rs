@@ -498,6 +498,13 @@ async fn run_runtime(
                     if let Some(environment) = &response.environment {
                         env.report_environment(environment);
                     }
+                    // Kept with a record of this computer's files, which a
+                    // session on another one does not have.
+                    if key.context_id == LOCAL_CONTEXT_ID || key.context_id.starts_with("wsl:") {
+                        if let Some(session) = &response.session {
+                            env.report_session(session);
+                        }
+                    }
                     let success = response.error.is_none();
                     return ToolResult {
                         success,

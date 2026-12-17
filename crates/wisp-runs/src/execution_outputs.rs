@@ -84,6 +84,26 @@ pub async fn measure_in_background(
     files
 }
 
+/// Keeps what a call took from the memory of its session with its execution
+/// record, so that a figure made from what an earlier call loaded can be
+/// followed back to that call.
+pub async fn keep_session(
+    store: &Store,
+    execution_id: &str,
+    session: Option<&wisp_tools::SessionNames>,
+) {
+    let Some(session) = session else {
+        return;
+    };
+    let kept = async {
+        let session = serde_json::to_value(session)?;
+        store.record_execution_session(execution_id, &session).await
+    };
+    if let Err(error) = kept.await {
+        tracing::warn!("what {execution_id} took from its session was not kept: {error}");
+    }
+}
+
 /// Keeps the environment an interpreter reported for its code and names it for
 /// the execution record.
 pub async fn keep_environment(

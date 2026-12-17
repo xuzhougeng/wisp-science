@@ -298,6 +298,9 @@ pub struct ToolEnvAdapter<'a> {
     /// The interpreter that ran the in-flight tool call; drained with
     /// `reported_writes`, for the same reason.
     reported_environment: std::sync::Mutex<Option<wisp_tools::RuntimeEnvironment>>,
+    /// What the in-flight tool call took from its session's memory; drained
+    /// with the two above.
+    reported_session: std::sync::Mutex<Option<wisp_tools::SessionNames>>,
     /// A PreToolUse hook asked for approval of the in-flight call.
     hook_ask: std::sync::atomic::AtomicBool,
 }
@@ -311,6 +314,7 @@ impl<'a> ToolEnvAdapter<'a> {
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
             reported_environment: Default::default(),
+            reported_session: Default::default(),
             hook_ask: Default::default(),
         }
     }
@@ -327,6 +331,7 @@ impl<'a> ToolEnvAdapter<'a> {
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
             reported_environment: Default::default(),
+            reported_session: Default::default(),
             hook_ask: Default::default(),
         }
     }
@@ -348,6 +353,13 @@ impl<'a> ToolEnvAdapter<'a> {
     /// Drain the environment reported for the current tool call.
     pub(crate) fn take_reported_environment(&self) -> Option<wisp_tools::RuntimeEnvironment> {
         self.reported_environment
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+    /// Drain what the current tool call took from its session.
+    pub(crate) fn take_reported_session(&self) -> Option<wisp_tools::SessionNames> {
+        self.reported_session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
@@ -450,6 +462,12 @@ impl<'a> wisp_tools::ToolEnv for ToolEnvAdapter<'a> {
             .reported_environment
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(environment.clone());
+    }
+    fn report_session(&self, session: &wisp_tools::SessionNames) {
+        *self
+            .reported_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.clone());
     }
     fn turn_id(&self) -> Option<&str> {
         self.out.turn_id()

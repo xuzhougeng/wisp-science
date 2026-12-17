@@ -181,6 +181,20 @@ Figures that R, a command or a Run made, some of which earlier versions showed
 as "Source complete", are "likely" until they are made again. Nothing they kept
 was changed or lost.
 
+**What a call takes from the session's memory.** Loading a large object once
+and drawing many figures from it leaves the figures' calls without a file they
+read. The Python session therefore says, with each call, which names the code
+read without binding them itself, and for each of them the earlier call that
+bound it and every later call that had the object in hand: a call such as
+`sc.pp.normalize_total(adata)` binds nothing and changes everything, and one
+that only looked cannot be told from it. Modules and what is imported from them
+are left out. Wisp keeps this with the call, and also keeps a call that wrote
+no file when it bound or used such a name, with the files its code names and
+their content. A derivation follows these links from the call that drew the
+figure to the calls behind the object and on to the files they read (see How a
+figure was derived). The R session does not report this yet, and neither does a
+session on another computer over SSH.
+
 ### When a figure may need redoing
 
 A call that writes a file also keeps the SHA-256 of the project files it read
@@ -295,6 +309,7 @@ Gaps found on record:
 | Its content was not kept | The record was matched by path and time alone, because the file is over the limits or the record is older than its checksums, or a Run registered the output by its address without a checksum. Also when a step rewrote the file and what it held before was not kept |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
 | What the step that made it read is not on record | Conversation code made the file and its record names no input at all. The data may have been in the memory of the session, outside the project or online, or, in an older record, in the same file before the step rewrote it. A script that was written down is not reported, as it holds no data |
+| Taken from the session's memory, and its calls are not all on record | The step used an object that the Python session held, and a call that made it or had it in hand left no record: it ran before Wisp kept this, the session was started before, or more than 32 calls had the object in hand |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
 | The code was not kept / the environment was not recorded | The step's record is incomplete. The environment of a command is never recorded, and that of a Run only when the Python and R it started could report themselves (see How a file is traced to a conversation) |
@@ -324,9 +339,11 @@ To close a chain at such a step:
 
 - When its code names what it read, for example a file outside the project, the
   assistant states that file and you say where it came from.
-- When it used data an earlier call had loaded, have the result made again in one
-  call that reads the data from its file. The record of the old step lacks the
-  code that loaded the data, so nothing said about it can close the chain.
+- When it used data an earlier call had loaded, and the gap says the calls
+  behind the object are not all on record, have the result made again in a Python
+  session started for it, or in one call that reads the data from its file.
+  Nothing said about the old calls can close the chain. In a session whose
+  calls are all on record the chain goes through the object by itself.
 - When it is an older record of a step that rewrote the file it read, run that
   step again from the original file.
 - When it reads no data at all, the assistant declares that, as above.
@@ -338,13 +355,27 @@ figure may need redoing.
 Limits: an intermediate file over 64 MiB, which many `.h5ad` files are, has no
 checksum, so a chain through it cannot close. Neither can one through an `.rds`,
 `.h5ad` or other file that is no figure or table and was written before Wisp kept
-checksums of those: run the steps again to have them on record. The chain follows
-files: data that a step took from the memory of the session, where an earlier
-call had loaded it, is not seen as an input. That is reported as a gap only when
-the step has no input on record at all. **A step that also read another data file
-can still count as closed**, for example one that joins a table in memory with
-`groups.csv`, so have each figure made by code that reads all of its data from
-files. The same holds for a step that read a file and wrote it again **before Wisp
+checksums of those: run the steps again to have them on record.
+
+A chain goes through an object in the memory of a Python session: the step that
+drew the figure names the objects it took, and each call that made such an
+object or had it in hand since is a step of its own, marked as in the session's
+memory, with the files it read. This is what the session reported, so it holds
+for calls made since Wisp kept it. Every call that had the object in hand is
+listed, because one that changed it in place cannot be told from one that only
+looked: a session in which the object was drawn many times has many such steps,
+and a file one of them read counts as an input. A copy under another name is
+followed as the same object; a part of it kept under another name, such as
+`obs = adata.obs`, is not, so a change made through the part is missed. A step
+of this kind that reads no file, such as a threshold set in code, is not asked
+for inputs: its code is on record. A file it opened under a path its code does
+not spell out is not seen.
+
+For an R session, a session over SSH, and calls from before this was kept, data
+taken from memory is still not seen as an input. That is reported as a gap only
+when the step has no input on record at all. **Such a step that also read
+another data file can still count as closed**, for example one that joins a
+table in memory with `groups.csv`. The same holds for a step that read a file and wrote it again **before Wisp
 kept what such a file held**: its record does not name the file as an input, so
 run those steps again from the original file. Code that only adds to a file, such
 as `to_csv(mode="a")`, or that hands it to a function Wisp does not know, does not

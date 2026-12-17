@@ -14,8 +14,16 @@ Response: {"type": "result", "id": "<uuid>", "stdout": "...", "stderr": "...",
            "files_written_base": "project",  # present for configured relative reports
            "plots": ["<base64 png>", ...],  # omitted when the cell drew nothing
            "environment": {"language": "python", "version": "...", "platform": "...",
-                           "packages": [{"name": "...", "version": "..."}]}}
+                           "packages": [{"name": "...", "version": "..."}]},
                                             # omitted if it could not be listed
+           "session": {"call": "<id of this call>", "complete": true,
+                       "uses": [{"name": "adata", "calls": ["<id>", ...],
+                                 "complete": true}],
+                       "sets": ["<name>", ...]}}
+                                            # omitted if it could not be told
+
+`session` names what the cell took from the session's memory and which
+earlier calls made it or may have changed it; see `_SessionNames`.
 
 `files_written` lists the files this cell actually changed, not the ones it
 opened for writing; see `_WriteObserver`.
@@ -27,6 +35,7 @@ installed (else 0). Per-cell interrupt is not supported in this MVP —
 long-running cells block until they return.
 """
 
+import ast
 import base64
 import builtins
 from collections import deque
@@ -38,6 +47,7 @@ import sys
 import time
 import traceback
 import types
+import uuid
 
 MAX_OUTPUT_SIZE = 1024 * 1024  # 1 MB head cap on stdout/stderr
 MAX_OBJECTS = 200
@@ -56,6 +66,10 @@ MAX_REPORTED_WRITES = 512
 MAX_OBSERVED_WRITE_CANDIDATES = 4096
 MAX_OBSERVED_WRITE_PATH_BYTES = 4 * 1024 * 1024
 MAX_PLOTS_PER_CELL = 8
+# Names a call is said to use or set, and earlier calls named for one of them.
+# Past either, the report says it is not complete.
+MAX_SESSION_NAMES = 64
+MAX_SESSION_CALLS = 32
 _WRITE_FLAGS = (
     os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
 )
@@ -390,6 +404,264 @@ class _StreamingStdout(_CappedStream):
             except Exception:
                 pass
         return super().write(s)
+
+
+_SCOPES = (
+    ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
+    ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+)
+
+
+def _bound_by_import(node):
+    return [
+        alias.asname or alias.name.split(".")[0]
+        for alias in node.names
+        if alias.name != "*"
+    ]
+
+
+def _taken_from_outside(scope):
+    """Names a function, lambda, class body or comprehension reads without
+    binding them itself, in the order it reads them.
+
+    A name a function assigns anywhere is its own for the whole function,
+    unless it declares the name global.
+    """
+    own, declared, read = set(), set(), []
+    arguments = getattr(scope, "args", None)
+    if isinstance(arguments, ast.arguments):
+        for argument in (
+            arguments.posonlyargs + arguments.args + arguments.kwonlyargs
+            + [arguments.vararg, arguments.kwarg]
+        ):
+            if argument is not None:
+                own.add(argument.arg)
+
+    def walk(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _SCOPES):
+                if hasattr(child, "name"):
+                    own.add(child.name)
+                read.extend(_taken_from_outside(child))
+            elif isinstance(child, (ast.Global, ast.Nonlocal)):
+                declared.update(child.names)
+            elif isinstance(child, ast.Name):
+                if isinstance(child.ctx, ast.Load):
+                    read.append(child.id)
+                else:
+                    own.add(child.id)
+            elif isinstance(child, (ast.Import, ast.ImportFrom)):
+                own.update(_bound_by_import(child))
+            else:
+                if isinstance(child, ast.ExceptHandler) and child.name:
+                    own.add(child.name)
+                walk(child)
+
+    walk(scope)
+    own -= declared
+    return [name for name in read if name not in own]
+
+
+class _CellNames(ast.NodeVisitor):
+    """Names a cell reads before it binds them itself: what it takes from the
+    session. Statements are followed in the order they run, so `x = x + 1`
+    reads `x` and `x = 1; print(x)` does not.
+
+    A name is rather listed once too often than missed: a call that is named
+    for an object it did not need is only one step more to look at.
+    """
+
+    def __init__(self):
+        self.bound = set()
+        self.read = []
+
+    def _read(self, name):
+        if name not in self.bound and name not in self.read:
+            self.read.append(name)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load):
+            self._read(node.id)
+        elif isinstance(node.ctx, ast.Store):
+            self.bound.add(node.id)
+        else:
+            self.bound.discard(node.id)
+
+    def visit_Assign(self, node):
+        self.visit(node.value)
+        for target in node.targets:
+            self.visit(target)
+
+    def visit_AugAssign(self, node):
+        if isinstance(node.target, ast.Name):
+            self._read(node.target.id)
+        self.visit(node.value)
+        self.visit(node.target)
+
+    def visit_AnnAssign(self, node):
+        if node.value is not None:
+            self.visit(node.value)
+            self.visit(node.target)
+
+    def visit_NamedExpr(self, node):
+        self.visit(node.value)
+        self.visit(node.target)
+
+    def visit_For(self, node):
+        self.visit(node.iter)
+        self.visit(node.target)
+        for statement in node.body + node.orelse:
+            self.visit(statement)
+
+    visit_AsyncFor = visit_For
+
+    def visit_With(self, node):
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self.visit(item.optional_vars)
+        for statement in node.body:
+            self.visit(statement)
+
+    visit_AsyncWith = visit_With
+
+    def visit_Import(self, node):
+        self.bound.update(_bound_by_import(node))
+
+    visit_ImportFrom = visit_Import
+
+    def visit_ExceptHandler(self, node):
+        if node.type is not None:
+            self.visit(node.type)
+        if node.name:
+            self.bound.add(node.name)
+        for statement in node.body:
+            self.visit(statement)
+
+    def _scope(self, node):
+        # What runs where the scope is written: decorators, defaults, bases.
+        for outside in getattr(node, "decorator_list", []):
+            self.visit(outside)
+        arguments = getattr(node, "args", None)
+        if isinstance(arguments, ast.arguments):
+            for default in arguments.defaults + arguments.kw_defaults:
+                if default is not None:
+                    self.visit(default)
+        for outside in getattr(node, "bases", []):
+            self.visit(outside)
+        for keyword in getattr(node, "keywords", []):
+            self.visit(keyword.value)
+        for name in _taken_from_outside(node):
+            self._read(name)
+        if hasattr(node, "name"):
+            self.bound.add(node.name)
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_Lambda = visit_ClassDef = _scope
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _scope
+
+    def visit_Global(self, node):
+        pass
+
+    visit_Nonlocal = visit_Global
+
+
+_VALUES = (
+    int, float, complex, str, bytes, bool, type(None), range, frozenset,
+    types.FunctionType, types.BuiltinFunctionType, type,
+)
+_CODE = (types.FunctionType, types.BuiltinFunctionType, type)
+
+
+class _SessionNames:
+    """Which earlier calls made what a call takes from the session's memory.
+
+    The files a call opens say nothing of `adata` that another call loaded.
+    For every name a cell reads before binding it itself, this names the call
+    that bound the name last and, for an object that can be changed in place,
+    every later call that had it in hand: `sc.pp.normalize_total(adata)` binds
+    nothing and changes everything. A call that only looked is named with
+    them, because the two cannot be told apart from here.
+
+    Modules and what was imported from them are left out; the interpreter's
+    report names the packages.
+    """
+
+    def __init__(self):
+        self.boot = uuid.uuid4().hex[:12]
+        self.count = 0
+        self.call = None
+        # name -> the call that bound it last
+        self.bound_by = {}
+        # id(object) -> the calls that had it in hand since it was made
+        self.held_by = {}
+        self.before = {}
+        self.uses = None
+        self.held = []
+
+    def begin(self, code, namespace):
+        self.count += 1
+        self.call = "%s:%d" % (self.boot, self.count)
+        self.before = {name: id(value) for name, value in namespace.items()}
+        self.uses, self.held = None, []
+        try:
+            names = _CellNames()
+            names.visit(ast.parse(code))
+        except Exception:
+            # A cell that cannot be parsed fails when it runs.
+            return
+        uses = []
+        for name in names.read:
+            if name.startswith("__") or name not in namespace:
+                continue
+            value = namespace[name]
+            if isinstance(value, types.ModuleType):
+                continue
+            if isinstance(value, _CODE) and getattr(value, "__module__", None) != "__main__":
+                continue
+            made = self.bound_by.get(name)
+            calls = [made] if made else []
+            if not isinstance(value, _VALUES):
+                self.held.append(id(value))
+                for call in self.held_by.get(id(value), ()):
+                    if call not in calls:
+                        calls.append(call)
+            uses.append({
+                "name": name,
+                "calls": calls[:MAX_SESSION_CALLS],
+                # Bound by the worker's own start, or by more calls than are named.
+                "complete": made is not None and len(calls) <= MAX_SESSION_CALLS,
+            })
+        self.uses = uses
+
+    def finish(self, namespace):
+        sets = sorted(
+            name for name, value in namespace.items()
+            if not name.startswith("__") and self.before.get(name) != id(value)
+        )
+        for name in sets:
+            self.bound_by[name] = self.call
+        for name in self.before:
+            if name not in namespace:
+                self.bound_by.pop(name, None)
+        for held in self.held:
+            calls = self.held_by.setdefault(held, [])
+            if self.call not in calls:
+                calls.append(self.call)
+        # An object nothing names any more is gone, and its id may be given
+        # to another.
+        alive = {id(value) for value in namespace.values()}
+        self.held_by = {held: calls for held, calls in self.held_by.items() if held in alive}
+        if self.uses is None:
+            return None
+        return {
+            "call": self.call,
+            "uses": self.uses[:MAX_SESSION_NAMES],
+            "sets": sets[:MAX_SESSION_NAMES],
+            "complete": len(self.uses) <= MAX_SESSION_NAMES and len(sets) <= MAX_SESSION_NAMES,
+        }
+
+
+_SESSION_NAMES = _SessionNames()
 
 
 def _truncate(text, max_size=MAX_OUTPUT_SIZE):
@@ -789,6 +1061,11 @@ def main():
         cpu0 = time.process_time()
         old_out, old_err = sys.stdout, sys.stderr
         files_written = None
+        session = None
+        try:
+            _SESSION_NAMES.begin(code, namespace)
+        except Exception:
+            pass
         _WRITE_OBSERVER.begin()
         try:
             sys.stdout = stdout_cap
@@ -806,6 +1083,10 @@ def main():
             sys.stdout = old_out
             sys.stderr = old_err
             files_written = _WRITE_OBSERVER.finish()
+            try:
+                session = _SESSION_NAMES.finish(namespace)
+            except Exception:
+                session = None
         plots = _collect_plots()
 
         usage = {
@@ -834,6 +1115,8 @@ def main():
         environment = _environment()
         if environment is not None:
             resp["environment"] = environment
+        if session is not None:
+            resp["session"] = session
         with protocol_lock:
             protocol_out.write(json.dumps(resp) + "\n")
             protocol_out.flush()

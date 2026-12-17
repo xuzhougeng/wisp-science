@@ -150,6 +150,7 @@
 .paper-derivation-body code { font-size: calc(11px * var(--ui-font-scale, 1)); }
 .paper-derivation-body li > span { display: block; }
 .paper-derivation-proof { color: var(--text-faint); }
+.paper-derivation-memory { color: var(--text-faint); font-style: italic; }
 .paper-derivation-proof.is-verified { color: var(--ok); }
 .paper-derivation-proof.is-asserted { color: var(--warn); }
 .paper-derivation-stale { color: var(--warn); }

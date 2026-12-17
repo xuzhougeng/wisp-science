@@ -33,6 +33,8 @@ pub struct ProvenanceRecord {
     /// The interpreter that ran the code, as it reported itself. `None` for a
     /// command, whose interpreter nobody asked.
     pub environment: Option<wisp_tools::RuntimeEnvironment>,
+    /// What the call took from its session's memory, as the session said.
+    pub session: Option<wisp_tools::SessionNames>,
 }
 
 /// A bounded preimage for undoing one local text-file change.
@@ -989,6 +991,32 @@ impl Capture {
         success: bool,
         reported: &[String],
     ) -> Option<ProvenanceRecord> {
+        self.finish_or_keep(tool, output, success, reported, false)
+            .await
+    }
+
+    /// As `finish`, for a call that changed or used what its session holds in
+    /// memory: it is recorded although it wrote no file, because a later call
+    /// may make a figure from what this one loaded.
+    pub async fn finish_in_session(
+        self,
+        tool: &str,
+        output: &str,
+        success: bool,
+        reported: &[String],
+    ) -> Option<ProvenanceRecord> {
+        self.finish_or_keep(tool, output, success, reported, true)
+            .await
+    }
+
+    async fn finish_or_keep(
+        self,
+        tool: &str,
+        output: &str,
+        success: bool,
+        reported: &[String],
+        keep_unwritten: bool,
+    ) -> Option<ProvenanceRecord> {
         let Self {
             root,
             source,
@@ -1013,7 +1041,7 @@ impl Capture {
         retain_unambiguous_writes(&mut written, &after, &root, &source, &finished);
         augment_written_paths(tool, &root, &source, success, &preimages, &mut written);
         union_reported_writes(&mut written, reported);
-        if written.is_empty() {
+        if written.is_empty() && !keep_unwritten {
             return None;
         }
         let uploads = unchanged(&uploads, &uploads_after, &root);
@@ -1078,6 +1106,7 @@ impl Capture {
             files_before,
             file_changes,
             environment: None,
+            session: None,
         })
     }
 }

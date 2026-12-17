@@ -26,7 +26,7 @@ pub mod write;
 
 pub use env::{
     Approval, ConfirmDecision, ImageData, McpAppServer, RuntimeEnvironment, RuntimePackage,
-    ToolControl, ToolEnv, ToolEvent, ToolResourceLease, ToolResult,
+    SessionName, SessionNames, ToolControl, ToolEnv, ToolEvent, ToolResourceLease, ToolResult,
 };
 pub use tool::Tool;
 

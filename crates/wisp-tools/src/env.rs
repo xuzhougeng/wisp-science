@@ -23,6 +23,36 @@ pub struct RuntimePackage {
     pub version: String,
 }
 
+/// What a call took from its session's memory, as the session said right
+/// after: the names it read before binding them itself, each with the earlier
+/// calls that bound it or had the object in hand since.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionNames {
+    /// What the session calls this call. Unique across sessions.
+    pub call: String,
+    #[serde(default)]
+    pub uses: Vec<SessionName>,
+    /// The names the call bound.
+    #[serde(default)]
+    pub sets: Vec<String>,
+    /// False when more names were used or bound than are listed.
+    #[serde(default)]
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionName {
+    pub name: String,
+    /// The call that bound the name last, then every later call that had the
+    /// object in hand and may have changed it.
+    #[serde(default)]
+    pub calls: Vec<String>,
+    /// False when the session does not know who bound it, or more calls had
+    /// it in hand than are listed.
+    #[serde(default)]
+    pub complete: bool,
+}
+
 /// A host-side bridge that lets a just-presented MCP App call tools on the
 /// same MCP Server that produced it (MCP Apps `serverTools`). The desktop host
 /// registers the handle when a `Presentation { kind: "mcp_app" }` flows to the
@@ -349,6 +379,9 @@ pub trait ToolEnv: Send + Sync {
     /// The interpreter that ran the current tool call. Default: dropped, so a
     /// host never has to guess which environment some code ran in.
     fn report_environment(&self, _environment: &RuntimeEnvironment) {}
+    /// What the current tool call took from its session's memory. Default:
+    /// dropped.
+    fn report_session(&self, _session: &SessionNames) {}
     /// Host-owned id of the in-flight user-visible turn. Browser tools use it
     /// to attribute newly created tabs; CLI and tests leave this unset.
     fn turn_id(&self) -> Option<&str> {

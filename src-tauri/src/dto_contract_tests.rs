@@ -1897,5 +1897,25 @@ async fn publication_workspace_carries_checked_derivations_to_the_ui() {
     assert_eq!(ui[0].item_id, item_id);
     assert_eq!(ui[0].level, "stated");
     assert_eq!(ui[0].steps[0].does, "Drawn by hand");
+    // A file step says nothing of the session's memory, and the page reads that.
+    assert!(!ui[0].steps[0].memory && ui[0].steps[0].takes.is_empty());
+    let memory: wisp_dto::PaperDerivationStepInfo = serde_json::from_value(
+        serde_json::to_value(wisp_runs::paper_derivation::Step {
+            produces: "cells".into(),
+            proof: wisp_runs::paper_derivation::Proof::Session,
+            execution_id: Some("load".into()),
+            run_id: None,
+            made_by: Some("python #2".into()),
+            does: String::new(),
+            reads: vec!["data/cells.h5ad".into()],
+            takes: vec!["raw".into()],
+            memory: true,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(memory.proof, "session");
+    assert!(memory.memory);
+    assert_eq!(memory.takes, ["raw"]);
     let _ = std::fs::remove_dir_all(&root);
 }
