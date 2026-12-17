@@ -837,15 +837,25 @@ impl<'a> AgentLoop<'a> {
         // cannot leak into the next call's provenance record.
         let reported = env.take_reported_writes();
         let environment = env.take_reported_environment();
+        let session = env
+            .take_reported_session()
+            .filter(|session| !(session.uses.is_empty() && session.sets.is_empty()));
         let control = result.control;
         hash_tool_result(observation, &result);
         let duration_ms = t0.elapsed().as_millis() as u64;
         if let Some(capture) = capture {
-            if let Some(mut record) = capture
-                .finish(name, &result.content, result.success, &reported)
-                .await
-            {
+            let record = if session.is_some() {
+                capture
+                    .finish_in_session(name, &result.content, result.success, &reported)
+                    .await
+            } else {
+                capture
+                    .finish(name, &result.content, result.success, &reported)
+                    .await
+            };
+            if let Some(mut record) = record {
                 record.environment = environment;
+                record.session = session;
                 self.output.provenance(&record);
             }
         }
@@ -5390,6 +5400,93 @@ mod tests {
         assert_eq!(records.len(), 1, "the fold-in must produce one record");
         assert_eq!(records[0].tool, "python");
         assert_eq!(records[0].files_written, vec!["notes.txt".to_string()]);
+        drop(records);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Stands in for the `python` tool in a session: writes no file and says
+    /// what each call took from the session's memory.
+    struct SessionTool(std::sync::Mutex<std::collections::VecDeque<wisp_tools::SessionNames>>);
+
+    #[async_trait]
+    impl Tool for SessionTool {
+        fn name(&self) -> &str {
+            "python"
+        }
+
+        fn schema(&self) -> ToolSchema {
+            ToolSchema::new("python", "run code", serde_json::json!({"type": "object"}))
+        }
+
+        async fn run(&self, _args: &serde_json::Value, env: &dyn ToolEnv) -> ToolResult {
+            if let Some(session) = self.0.lock().unwrap().pop_front() {
+                env.report_session(&session);
+            }
+            ToolResult::ok("ran")
+        }
+    }
+
+    /// A call that loads data into the session writes no file, and a later
+    /// call makes the figure from it: the first has to be on record too. One
+    /// that neither bound nor used a name leaves none, as before.
+    #[tokio::test]
+    async fn a_call_that_only_changes_the_session_is_recorded_with_what_it_took() {
+        let root = reported_writes_root("session");
+        let provider = SequenceProvider::new([
+            tool_call_turn("call_1", "python"),
+            tool_call_turn("call_2", "python"),
+            tool_call_turn("call_3", "python"),
+            final_turn(),
+        ]);
+        let loaded = wisp_tools::SessionNames {
+            call: "boot:1".into(),
+            sets: vec!["adata".into()],
+            complete: true,
+            ..Default::default()
+        };
+        let looked = wisp_tools::SessionNames {
+            call: "boot:2".into(),
+            uses: vec![wisp_tools::SessionName {
+                name: "adata".into(),
+                calls: vec!["boot:1".into()],
+                complete: true,
+            }],
+            complete: true,
+            ..Default::default()
+        };
+        let printed = wisp_tools::SessionNames {
+            call: "boot:3".into(),
+            complete: true,
+            ..Default::default()
+        };
+        let mut tools = Registry::builtins();
+        tools.add(Box::new(SessionTool(std::sync::Mutex::new(
+            [loaded.clone(), looked.clone(), printed].into(),
+        ))));
+        let output = ProvenanceRecorder::default();
+        let mut ctx = ContextManager::new(100_000);
+
+        agent_loop(
+            &mut ctx,
+            &provider,
+            None,
+            &tools,
+            &root,
+            &output,
+            "load and look",
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let records = output.records.lock().unwrap();
+        let kept: Vec<_> = records
+            .iter()
+            .map(|record| record.session.clone())
+            .collect();
+        assert_eq!(kept, [Some(loaded), Some(looked)]);
+        assert!(records.iter().all(|record| record.files_written.is_empty()));
         drop(records);
         std::fs::remove_dir_all(&root).ok();
     }

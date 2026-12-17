@@ -20,7 +20,8 @@ use wisp_store::publication_lineage::{environment_captured, recorded_execution};
 use wisp_store::{
     logical_artifact_id, same_workspace_path, workspace_path_of, ArtifactCaptureTiming,
     ArtifactVersionContext, EvidenceBinding, EvidenceSelectionState, EvidenceSourceKind, ExecLog,
-    ExternalResource, PublicationItem, PublicationItemKind, PublicationRevisionState, Store,
+    ExternalResource, LastWriter, PublicationItem, PublicationItemKind, PublicationRevisionState,
+    Store,
 };
 
 use crate::execution_outputs::hash_file;
@@ -99,6 +100,9 @@ pub enum Proof {
     Recorded,
     /// Stated by the assistant; nothing on record made the file.
     Asserted,
+    /// The session named this call for an object in its memory. There is no
+    /// file whose content could be compared.
+    Session,
 }
 
 impl Proof {
@@ -107,6 +111,7 @@ impl Proof {
             Self::Verified => "verified",
             Self::Recorded => "recorded",
             Self::Asserted => "asserted",
+            Self::Session => "session",
         }
     }
 }
@@ -128,6 +133,13 @@ pub struct Step {
     pub does: String,
     #[serde(default)]
     pub reads: Vec<String>,
+    /// The names it took from the memory of its session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<String>,
+    /// What it made is an object in a session's memory, named in `produces`,
+    /// and no file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +190,7 @@ pub enum GapCode {
     ContentNotKept,
     InputUnexplained,
     InputsUnrecorded,
+    MemoryUnrecorded,
     ScriptInputsUnknown,
     ReadUnconfirmed,
     CodeMissing,
@@ -199,6 +212,7 @@ impl GapCode {
             Self::ContentNotKept => "content_not_kept",
             Self::InputUnexplained => "input_unexplained",
             Self::InputsUnrecorded => "inputs_unrecorded",
+            Self::MemoryUnrecorded => "memory_unrecorded",
             Self::ScriptInputsUnknown => "script_inputs_unknown",
             Self::ReadUnconfirmed => "read_unconfirmed",
             Self::CodeMissing => "code_missing",
@@ -234,6 +248,13 @@ impl GapCode {
                  data from its file. An older record does not tell when the step rewrote \
                  the file it read: run it again from the original file. Only if it reads no \
                  data at all, say in `no_inputs` where the content comes from."
+            }
+            Self::MemoryUnrecorded => {
+                "A step took this object from the memory of its session, and not every \
+                 call that made it or had it in hand since is on record: one of them \
+                 ran before Wisp kept this, left no record, or there were more than are \
+                 named. Make the result again in a session started for it, or in one \
+                 call that reads the data from its file."
             }
             Self::ScriptInputsUnknown => {
                 "The step ran this script, and no data file the script opens is on record. \
@@ -621,6 +642,13 @@ enum Next {
         /// The reader wrote the file again, so this is what it held before.
         rewritten: bool,
     },
+    /// An object in a session's memory, at a call that made it or had it in
+    /// hand before the step that used it.
+    Memory {
+        name: String,
+        call: Box<LastWriter>,
+        later: Vec<String>,
+    },
 }
 
 struct Trace<'a> {
@@ -693,6 +721,7 @@ impl<'a> Trace<'a> {
                     Next::Path {
                         path, rewritten, ..
                     } => (path.clone(), *rewritten),
+                    Next::Memory { name, .. } => (name.clone(), true),
                 };
                 if rewritten
                     || !self
@@ -714,6 +743,7 @@ impl<'a> Trace<'a> {
                     content,
                     rewritten,
                 } => self.path(&path, before, later, content, rewritten).await?,
+                Next::Memory { name, call, later } => self.memory_step(name, *call, later).await?,
             }
         }
         Ok(())
@@ -949,6 +979,8 @@ impl<'a> Trace<'a> {
                 .iter()
                 .any(|written| same_workspace_path(&tidy(written), read))
         };
+        later.push(log.id.clone());
+        let takes = self.taken_from_session(&log.id, &later).await?;
         // Whatever the step used beyond its code is not on record.
         if reads.iter().all(|read| is_code(read)) && !self.declared_input_free(path, &log.id) {
             // A script that the step changed is not one that it ran.
@@ -959,13 +991,13 @@ impl<'a> Trace<'a> {
                 .collect();
             if !ran.is_empty() {
                 self.gap(GapCode::ScriptInputsUnknown, &ran.join(", "));
-            } else if !is_code(path) {
-                // A script that was written down holds no data.
+            } else if !is_code(path) && takes.is_empty() {
+                // A script that was written down holds no data, and what came
+                // from the session's memory is followed there.
                 self.gap(GapCode::InputsUnrecorded, path);
             }
         }
         let kept = self.store.inputs_of_execution(&log.id).await?;
-        later.push(log.id.clone());
         for read in &reads {
             self.queue.push_back(Next::Path {
                 path: read.clone(),
@@ -995,6 +1027,136 @@ impl<'a> Trace<'a> {
                 .map(|note| note.does.clone())
                 .unwrap_or_default(),
             reads,
+            takes,
+            memory: false,
+        });
+        Ok(())
+    }
+
+    /// The names a call took from the memory of its session, as the session
+    /// said. Each is followed to the calls that made the object or had it in
+    /// hand; one of those that is not on record is a gap, because nobody
+    /// knows what it did. Nothing for a call from before this was kept.
+    async fn taken_from_session(
+        &mut self,
+        execution_id: &str,
+        later: &[String],
+    ) -> Result<Vec<String>> {
+        let Some(session) = self.store.session_of_execution(execution_id).await? else {
+            return Ok(Vec::new());
+        };
+        let mut names = Vec::new();
+        for used in session["uses"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let Some(name) = used["name"].as_str().filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            let calls: Vec<&str> = used["calls"]
+                .as_array()
+                .map(|calls| calls.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let mut known = used["complete"] == true && !calls.is_empty();
+            for call in calls {
+                match self
+                    .store
+                    .execution_of_session_call(self.project, call)
+                    .await?
+                {
+                    Some(found) => self.queue.push_back(Next::Memory {
+                        name: name.to_owned(),
+                        call: Box::new(found),
+                        later: later.to_vec(),
+                    }),
+                    None => known = false,
+                }
+            }
+            if !known {
+                self.gap(GapCode::MemoryUnrecorded, name);
+            }
+            names.push(name.to_owned());
+        }
+        if session["complete"] != true {
+            // More names than the session listed.
+            self.gap(GapCode::MemoryUnrecorded, "…");
+        }
+        Ok(names)
+    }
+
+    /// A call that made an object in its session's memory, or had it in hand
+    /// before the step that used it.
+    async fn memory_step(
+        &mut self,
+        name: String,
+        call: LastWriter,
+        mut later: Vec<String>,
+    ) -> Result<()> {
+        let LastWriter {
+            log,
+            conversation,
+            created_at: at,
+            ..
+        } = call;
+        // One call may have had several of the objects in hand.
+        if let Some(step) = self
+            .steps
+            .iter_mut()
+            .find(|step| step.memory && step.execution_id.as_ref() == Some(&log.id))
+        {
+            if !step.produces.split(", ").any(|known| known == name) {
+                step.produces = format!("{}, {name}", step.produces);
+            }
+            return Ok(());
+        }
+        if !self.executions.contains(&log.id) {
+            self.executions.push(log.id.clone());
+            if log.source.trim().is_empty() {
+                self.gap(GapCode::CodeMissing, &name);
+            }
+            if !log.environment_known() {
+                self.gap(GapCode::EnvironmentMissing, &name);
+            }
+        }
+        let reads: Vec<String> = log.files_read.iter().map(|read| tidy(read)).collect();
+        later.push(log.id.clone());
+        let takes = self.taken_from_session(&log.id, &later).await?;
+        let kept = self.store.inputs_of_execution(&log.id).await?;
+        for read in &reads {
+            self.queue.push_back(Next::Path {
+                path: read.clone(),
+                before: at,
+                later: later.clone(),
+                rewritten: log
+                    .files_written
+                    .iter()
+                    .any(|written| same_workspace_path(&tidy(written), read)),
+                content: kept
+                    .iter()
+                    .find(|file| same_workspace_path(&file.path, read))
+                    .map(|file| file.sha256.clone()),
+            });
+        }
+        let cell = format!("{} #{}", log.language, log.cell_index);
+        self.steps.push(Step {
+            does: self
+                .said_of(&name)
+                .map(|note| note.does.clone())
+                .unwrap_or_default(),
+            produces: name,
+            proof: Proof::Session,
+            execution_id: Some(log.id),
+            run_id: None,
+            made_by: Some(
+                match conversation.filter(|title| !title.trim().is_empty()) {
+                    Some(title) => format!("{title} · {cell}"),
+                    None => cell,
+                },
+            ),
+            reads,
+            takes,
+            memory: true,
         });
         Ok(())
     }
@@ -1091,6 +1253,8 @@ impl<'a> Trace<'a> {
                 .map(|note| note.does.clone())
                 .unwrap_or_default(),
             reads,
+            takes: Vec::new(),
+            memory: false,
         });
         Ok(true)
     }
@@ -1140,6 +1304,8 @@ impl<'a> Trace<'a> {
                 made_by: None,
                 does: note.does.clone(),
                 reads: note.reads.clone(),
+                takes: Vec::new(),
+                memory: false,
             });
             return Ok(());
         }
@@ -1367,6 +1533,8 @@ impl Outcome {
                 "made_by": step.made_by,
                 "does": step.does,
                 "reads": step.reads,
+                "takes_from_session_memory": step.takes,
+                "in_session_memory": step.memory,
             })).collect::<Vec<_>>(),
             "starting_points": derivation.premises.iter().map(|premise| json!({
                 "path": premise.path,
@@ -1796,6 +1964,8 @@ mod tests {
             made_by: None,
             does: String::new(),
             reads: Vec::new(),
+            takes: Vec::new(),
+            memory: false,
         };
         let gap = |by| Gap {
             code: GapCode::OpenPoint,
@@ -2592,6 +2762,192 @@ mod tests {
         let figure = project.place(&["figures/a.png"], Place::default()).await;
         let closed = derived(&project, &figure, json!({ "origins": origins })).await;
         assert_eq!(closed.derivation.level, Level::Closed);
+    }
+
+    /// As `call_session`, for a session that says what each call took from
+    /// its memory: the call is on record whether it wrote a file or not.
+    async fn call_named(
+        project: &Project,
+        id: &str,
+        source: &str,
+        files: &[(&str, &[u8])],
+        session: Value,
+    ) {
+        let source = wisp_core::provenance::CallSource::of(
+            &project.root,
+            "python",
+            &json!({ "code": source }),
+        );
+        let capture = wisp_core::provenance::Capture::begin(&project.root, Some("f"), source).await;
+        for (path, content) in files {
+            project.write(path, content);
+        }
+        let reported: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+        let record = capture
+            .finish_in_session("python", "", true, &reported)
+            .await
+            .unwrap();
+        let read: Vec<&str> = record.files_read.iter().map(String::as_str).collect();
+        let written: Vec<&str> = record.files_written.iter().map(String::as_str).collect();
+        let language = ("python", Some("environment"));
+        self::record(project, id, language, &record.source, &read, &written).await;
+        let kept = execution_outputs::measure_in_background(
+            &project.root,
+            &record.files_written,
+            &record.files_read,
+            &record.files_before,
+        )
+        .await;
+        execution_outputs::keep(&project.store, id, &kept).await;
+        project
+            .store
+            .record_execution_session(id, &session)
+            .await
+            .unwrap();
+    }
+
+    fn named(call: &str, uses: &[(&str, &[&str])], sets: &[&str]) -> Value {
+        json!({
+            "call": call, "complete": true, "sets": sets,
+            "uses": uses.iter().map(|(name, calls)| json!({
+                "name": name, "calls": calls, "complete": true,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    const LOAD: &str = "df = pd.read_csv('data/counts.csv')";
+    const DRAW_TABLE: &str = "df.plot().figure.savefig('figures/a.png')";
+
+    #[tokio::test]
+    async fn a_figure_from_the_sessions_memory_is_followed_to_the_call_that_loaded_the_data() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        call_named(&project, "load", LOAD, &[], named("s:1", &[], &["df"])).await;
+        call_named(
+            &project,
+            "set",
+            "factor = 10",
+            &[],
+            named("s:2", &[], &["factor"]),
+        )
+        .await;
+        // Binds nothing and changes the table in place.
+        let scale = named("s:3", &[("df", &["s:1"]), ("factor", &["s:2"])], &[]);
+        call_named(&project, "scale", "df['n'] *= factor", &[], scale).await;
+        let draw = named("s:4", &[("df", &["s:1", "s:3"])], &[]);
+        call_named(
+            &project,
+            "draw",
+            DRAW_TABLE,
+            &[("figures/a.png", b"png")],
+            draw,
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        // The data still has to be said to come from somewhere.
+        let first = derived(&project, &figure, json!({})).await;
+        assert_eq!(
+            found(&first),
+            [(GapCode::InputUnexplained, "data/counts.csv")]
+        );
+
+        let origins = json!([{ "path": "data/counts.csv", "what": "From the core" }]);
+        let outcome = derived(&project, &figure, json!({ "origins": origins })).await;
+        assert_eq!(found(&outcome), []);
+        assert_eq!(outcome.derivation.level, Level::Closed);
+        let steps: Vec<(&str, Option<&str>, Proof, bool)> = outcome
+            .derivation
+            .steps
+            .iter()
+            .map(|step| {
+                (
+                    step.produces.as_str(),
+                    step.execution_id.as_deref(),
+                    step.proof,
+                    step.memory,
+                )
+            })
+            .collect();
+        // The figure, the calls that had the table in hand, and what the one
+        // that changed it took besides.
+        assert_eq!(
+            steps,
+            [
+                ("figures/a.png", Some("draw"), Proof::Verified, false),
+                ("df", Some("load"), Proof::Session, true),
+                ("df", Some("scale"), Proof::Session, true),
+                ("factor", Some("set"), Proof::Session, true),
+            ]
+        );
+        assert_eq!(outcome.derivation.steps[0].takes, ["df"]);
+        assert!(outcome.derivation.steps[0].reads.is_empty());
+        assert_eq!(outcome.derivation.steps[1].reads, ["data/counts.csv"]);
+        assert_eq!(outcome.derivation.steps[2].takes, ["df", "factor"]);
+        // The table is held at what the loading call read.
+        let data = &outcome.derivation.premises[0];
+        assert_eq!(data.path, "data/counts.csv");
+        assert_eq!(
+            data.sha256.as_deref(),
+            Some(sha256(b"gene,n\nA,1\n").as_str())
+        );
+        let report = outcome.report();
+        assert_eq!(report["steps"][1]["in_session_memory"], true);
+        assert_eq!(
+            report["steps"][0]["takes_from_session_memory"],
+            json!(["df"])
+        );
+
+        // Kept and read again, as the paper's page does.
+        let kept = read(&item(&project, &figure).await).unwrap();
+        assert_eq!(kept.steps, outcome.derivation.steps);
+    }
+
+    #[tokio::test]
+    async fn an_object_whose_calls_are_not_all_on_record_is_a_gap() {
+        let origins = json!([
+            { "path": "data/counts.csv", "what": "From the core" },
+            { "path": "data/groups.csv", "what": "From the core" },
+        ]);
+        let draw =
+            "df.merge(pd.read_csv('data/groups.csv')).plot().figure.savefig('figures/a.png')";
+        // The session named a call that left no record, was started before
+        // this was kept, or had the table in more hands than it names. The
+        // figure's call read another file, which closed the chain before.
+        for session in [
+            named("s:4", &[("df", &["s:1", "s:9"])], &[]),
+            json!({ "call": "s:4", "complete": true, "sets": [],
+                    "uses": [{ "name": "df", "calls": [], "complete": false }] }),
+            json!({ "call": "s:4", "complete": true, "sets": [],
+                    "uses": [{ "name": "df", "calls": ["s:1"], "complete": false }] }),
+        ] {
+            let project = Project::new().await;
+            project.write("data/counts.csv", b"gene,n\nA,1\n");
+            project.write("data/groups.csv", b"gene,group\nA,x\n");
+            call_named(&project, "load", LOAD, &[], named("s:1", &[], &["df"])).await;
+            call_named(
+                &project,
+                "draw",
+                draw,
+                &[("figures/a.png", b"png")],
+                session,
+            )
+            .await;
+            let figure = project.place(&["figures/a.png"], Place::default()).await;
+            let outcome = derived(&project, &figure, json!({ "origins": origins })).await;
+            assert_eq!(found(&outcome), [(GapCode::MemoryUnrecorded, "df")]);
+            assert_eq!(outcome.derivation.level, Level::LastStep);
+            assert_eq!(outcome.report()["gaps"][0]["code"], "memory_unrecorded");
+        }
+
+        // A call from before the session said anything is judged as it was:
+        // nobody knows that it took the table from memory.
+        let project = Project::new().await;
+        project.write("data/groups.csv", b"gene,group\nA,x\n");
+        assert!(call_session(&project, "draw", draw, &[("figures/a.png", b"png")]).await);
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let outcome = derived(&project, &figure, json!({ "origins": origins })).await;
+        assert_eq!(found(&outcome), []);
     }
 
     const FILTER: &str = "a = ad.read_h5ad('cells.h5ad')\na[a.obs.n > 200].write('cells.h5ad')";

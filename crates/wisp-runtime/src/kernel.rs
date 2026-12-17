@@ -51,6 +51,9 @@ pub struct KernelResp {
     /// The interpreter and its packages after this cell. `None` when the worker
     /// could not list them or is an older one.
     pub environment: Option<wisp_tools::RuntimeEnvironment>,
+    /// What the cell took from the session's memory. `None` when the worker
+    /// could not tell or is an older one.
+    pub session: Option<wisp_tools::SessionNames>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +107,8 @@ struct RawResp {
     /// Read leniently: what a cell did must not be lost over its description.
     #[serde(default)]
     environment: serde_json::Value,
+    #[serde(default)]
+    session: serde_json::Value,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -551,6 +556,7 @@ async fn read_response<R: AsyncBufRead + Unpin>(
                     files_written_base: response.files_written_base,
                     plots: response.plots,
                     environment: serde_json::from_value(response.environment).ok(),
+                    session: serde_json::from_value(response.session).ok(),
                 });
             }
             other => bail!("unexpected protocol frame '{other}' during execution"),
@@ -926,6 +932,46 @@ mod tests {
             .unwrap();
             assert_eq!(response.stdout, "ok");
             assert_eq!(response.environment, expected, "{reported}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_result_keeps_what_the_cell_took_from_the_session() {
+        for (reported, expected) in [
+            (
+                r#"{"call":"boot:3","complete":true,"sets":["total"],
+                    "uses":[{"name":"adata","calls":["boot:1","boot:2"],"complete":true}]}"#,
+                Some(wisp_tools::SessionNames {
+                    call: "boot:3".into(),
+                    uses: vec![wisp_tools::SessionName {
+                        name: "adata".into(),
+                        calls: vec!["boot:1".into(), "boot:2".into()],
+                        complete: true,
+                    }],
+                    sets: vec!["total".into()],
+                    complete: true,
+                }),
+            ),
+            // A report this version cannot read is dropped, not the result.
+            (r#"{"uses":"all of them"}"#, None),
+            ("null", None),
+        ] {
+            let (reader, mut writer) = duplex(2048);
+            let frame = format!(
+                "{{\"type\":\"result\",\"id\":\"cell-1\",\"stdout\":\"ok\",\"session\":{}}}\n",
+                reported.replace('\n', " ")
+            );
+            writer.write_all(frame.as_bytes()).await.unwrap();
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let response = read_response(
+                &mut BufReader::new(reader),
+                "cell-1",
+                &RuntimeOutput::new(tx),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.stdout, "ok");
+            assert_eq!(response.session, expected, "{reported}");
         }
     }
 

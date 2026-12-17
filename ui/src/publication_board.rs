@@ -1196,8 +1196,11 @@ fn derivation_view(
                         <h5>{t(locale, "publication.derivation.steps")}</h5>
                         <ol data-testid="paper-derivation-steps">
                             {derivation.steps.into_iter().map(|step| view! {
-                                <li data-proof=step.proof.clone()>
+                                <li data-proof=step.proof.clone() data-memory=step.memory.to_string()>
                                     <code>{step.produces}</code>
+                                    {step.memory.then(|| view! {
+                                        <span class="paper-derivation-memory">{t(locale, "publication.derivation.in_memory")}</span>
+                                    })}
                                     <span class=format!("paper-derivation-proof is-{}", step.proof)>
                                         {[
                                             Some(t(locale, &format!("publication.derivation.proof.{}", step.proof))),
@@ -1207,6 +1210,9 @@ fn derivation_view(
                                     {(!step.does.is_empty()).then(|| view! { <span>{step.does}</span> })}
                                     {(!step.reads.is_empty()).then(|| view! {
                                         <span>{tf(locale, "publication.derivation.reads", &[("files", &step.reads.join(", "))])}</span>
+                                    })}
+                                    {(!step.takes.is_empty()).then(|| view! {
+                                        <span>{tf(locale, "publication.derivation.takes", &[("names", &step.takes.join(", "))])}</span>
                                     })}
                                 </li>
                             }).collect_view()}
@@ -1638,6 +1644,7 @@ mod tests {
             "proof.verified",
             "proof.recorded",
             "proof.asserted",
+            "proof.session",
             "premise.data",
             "premise.code",
             "premise.external",
@@ -1649,6 +1656,7 @@ mod tests {
             "gap.content_not_kept",
             "gap.input_unexplained",
             "gap.inputs_unrecorded",
+            "gap.memory_unrecorded",
             "gap.script_inputs_unknown",
             "gap.read_unconfirmed",
             "gap.code_missing",

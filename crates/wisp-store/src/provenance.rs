@@ -179,6 +179,89 @@ impl Store {
             .await
     }
 
+    /// Keeps what `execution_id` took from the memory of its session, as the
+    /// session said: a JSON object with the session's own name of the call
+    /// under `call`.
+    pub async fn record_execution_session(
+        &self,
+        execution_id: &str,
+        session: &serde_json::Value,
+    ) -> Result<()> {
+        if let Some(store) = self
+            .route_entity("execution_log", "id", execution_id)
+            .await?
+        {
+            return Box::pin(store.record_execution_session(execution_id, session)).await;
+        }
+        let call = session["call"].as_str().unwrap_or_default().trim();
+        if call.is_empty() {
+            anyhow::bail!("What an execution took from its session needs the session's call");
+        }
+        sqlx::query(
+            "INSERT INTO execution_sessions(execution_id,call,session_json) VALUES(?,?,?) \
+             ON CONFLICT(execution_id) DO UPDATE SET \
+               call=excluded.call,session_json=excluded.session_json",
+        )
+        .bind(execution_id)
+        .bind(call)
+        .bind(canonical_json(session))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What `execution_id` took from the memory of its session, if that was
+    /// kept.
+    pub async fn session_of_execution(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        if let Some(store) = self
+            .route_entity("execution_log", "id", execution_id)
+            .await?
+        {
+            return Box::pin(store.session_of_execution(execution_id)).await;
+        }
+        let kept: Option<String> =
+            sqlx::query_scalar("SELECT session_json FROM execution_sessions WHERE execution_id=?")
+                .bind(execution_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()))
+    }
+
+    /// The execution of `project_id` that a session called `call`, with the
+    /// conversation it ran in and when.
+    pub async fn execution_of_session_call(
+        &self,
+        project_id: &str,
+        call: &str,
+    ) -> Result<Option<LastWriter>> {
+        if let Some(store) = self.route_project(project_id).await? {
+            return Box::pin(store.execution_of_session_call(project_id, call)).await;
+        }
+        let row = sqlx::query(
+            "SELECT e.* FROM execution_sessions s \
+             JOIN execution_log e ON e.id=s.execution_id \
+             JOIN frames f ON f.id=e.frame_id \
+             WHERE s.call=? AND f.project_id=? LIMIT 1",
+        )
+        .bind(call)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let log = exec_log_from_row(&row)?;
+        Ok(Some(LastWriter {
+            conversation: self.session_title(&log.frame_id).await?,
+            created_at: row.try_get("created_at")?,
+            log,
+            left: None,
+        }))
+    }
+
     async fn record_execution_files(
         &self,
         table: &'static str,
@@ -726,6 +809,78 @@ mod output_tests {
         store.create_project("p", "P", "").await.unwrap();
         store.create_frame("f", "p", "OPERON", "m").await.unwrap();
         store
+    }
+
+    #[tokio::test]
+    async fn what_a_call_took_from_its_session_is_kept_and_found_by_the_sessions_name() {
+        let store = store().await;
+        store.create_project("q", "Q", "").await.unwrap();
+        store.create_frame("g", "q", "OPERON", "m").await.unwrap();
+        // The call that loaded the data wrote no file.
+        record(&store, cell("load", "f", 0, &[]), 100, &[]).await;
+        record(&store, cell("plot", "f", 1, &["figures/a.png"]), 200, &[]).await;
+        let loaded = serde_json::json!({ "call": "boot:1", "sets": ["adata"], "uses": [] });
+        let plotted = serde_json::json!({
+            "call": "boot:2", "sets": [],
+            "uses": [{ "name": "adata", "calls": ["boot:1"], "complete": true }],
+        });
+        store
+            .record_execution_session("load", &loaded)
+            .await
+            .unwrap();
+        store
+            .record_execution_session("plot", &plotted)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            store.session_of_execution("plot").await.unwrap(),
+            Some(plotted)
+        );
+        assert_eq!(store.session_of_execution("unknown").await.unwrap(), None);
+        // From the figure's call to the one that loaded what it used.
+        let source = store
+            .execution_of_session_call("p", "boot:1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(source.log.id, "load");
+        assert!(source.log.files_written.is_empty());
+        assert_eq!(source.created_at, 100);
+        // Another project's session is another one, whatever it calls its calls.
+        assert!(store
+            .execution_of_session_call("q", "boot:1")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .execution_of_session_call("p", "boot:9")
+            .await
+            .unwrap()
+            .is_none());
+
+        // Said again for the same call, the later word stands; without the
+        // session's name for the call there is nothing to find it by.
+        let again = serde_json::json!({ "call": "boot:1", "sets": ["adata", "genes"] });
+        store
+            .record_execution_session("load", &again)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_of_execution("load").await.unwrap(),
+            Some(again)
+        );
+        assert!(store
+            .record_execution_session("plot", &serde_json::json!({ "sets": [] }))
+            .await
+            .is_err());
+
+        // It goes with its execution.
+        sqlx::query("DELETE FROM execution_log WHERE id='load'")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(store.session_of_execution("load").await.unwrap(), None);
     }
 
     #[tokio::test]

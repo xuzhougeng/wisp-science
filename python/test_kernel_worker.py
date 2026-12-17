@@ -329,6 +329,111 @@ class KernelWorkerTests(unittest.TestCase):
             finally:
                 self._close(worker)
 
+    def test_a_cell_names_what_it_takes_from_the_session_and_who_made_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = self._spawn(cwd=tmp)
+            try:
+                def run(code):
+                    response = self._exec(worker, code, rid="cell")
+                    self.assertIsNone(response.get("error"), response.get("error"))
+                    return response["session"]
+
+                def uses(session):
+                    return {use["name"]: use["calls"] for use in session["uses"]}
+
+                loaded = run("import json\ndata = {'a': 1}\nlimit = 3")
+                self.assertEqual(loaded["uses"], [])
+                # `json` was there before; importing it again binds nothing new.
+                self.assertEqual(loaded["sets"], ["data", "limit"])
+                self.assertTrue(loaded["complete"])
+
+                # Binds nothing and changes the object in place.
+                changed = run("data['b'] = 2")
+                self.assertEqual(uses(changed), {"data": [loaded["call"]]})
+                self.assertEqual(changed["sets"], [])
+                self.assertTrue(changed["uses"][0]["complete"])
+
+                # The module is left out; a number is named with the call that
+                # bound it, an object with every call that had it in hand.
+                summed = run("total = sum(data.values()) + limit\nprint(json.dumps(total))")
+                self.assertEqual(
+                    uses(summed),
+                    {"data": [loaded["call"], changed["call"]], "limit": [loaded["call"]]},
+                )
+                self.assertEqual(summed["sets"], ["total"])
+
+                # Bound again from itself: it reads the old object, and what
+                # comes after starts from this call.
+                copied = run("data = dict(data)")
+                self.assertEqual(
+                    uses(copied),
+                    {"data": [loaded["call"], changed["call"], summed["call"]]},
+                )
+                self.assertEqual(copied["sets"], ["data"])
+                self.assertEqual(uses(run("len(data)")), {"data": [copied["call"]]})
+
+                calls = [loaded["call"], changed["call"], summed["call"], copied["call"]]
+                self.assertEqual(len(set(calls)), 4)
+                self.assertEqual(len({call.split(":")[0] for call in calls}), 1)
+            finally:
+                self._close(worker)
+
+    def test_a_cell_takes_from_the_session_only_what_it_does_not_bind_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = self._spawn(cwd=tmp)
+            try:
+                def names(code):
+                    response = self._exec(worker, code, rid="cell")
+                    return sorted(use["name"] for use in response["session"]["uses"])
+
+                first = self._exec(
+                    worker,
+                    "from math import sqrt\nx = 1\nfactor = 2\nrows = [1, 2]\nv = 0",
+                    rid="first",
+                )["session"]
+                self.assertEqual(names("x = 5\nprint(x)"), [])
+                self.assertEqual(names("x = x + 1"), ["x"])
+                self.assertEqual(names("x += 1"), ["x"])
+                # Imported from a library: the interpreter's report names it.
+                self.assertEqual(names("sqrt(x)"), ["x"])
+                # A loop variable of its own, and one of a comprehension.
+                self.assertEqual(names("for v in rows:\n    print(v)"), ["rows"])
+                self.assertEqual(names("[v * factor for v in rows]"), ["factor", "rows"])
+
+                # A function takes what it does not bind itself, where it is
+                # written. Calling it later takes the function.
+                defined = self._exec(
+                    worker,
+                    "def scale(value, by=factor):\n"
+                    "    local = value * by\n"
+                    "    return local * x + len(rows)\n",
+                    rid="defined",
+                )["session"]
+                self.assertEqual(
+                    sorted(use["name"] for use in defined["uses"]), ["factor", "rows", "x"]
+                )
+                self.assertEqual(defined["sets"], ["scale"])
+                called = self._exec(worker, "scale(3)", rid="called")["session"]
+                self.assertEqual(
+                    [(use["name"], use["calls"]) for use in called["uses"]],
+                    [("scale", [defined["call"]])],
+                )
+                self.assertTrue(first["call"])
+
+                # A failing cell is named for what it had in hand all the same.
+                failed = self._exec(worker, "rows.missing()", rid="failed")
+                self.assertIn("AttributeError", failed["error"])
+                self.assertEqual([use["name"] for use in failed["session"]["uses"]], ["rows"])
+                later = self._exec(worker, "len(rows)", rid="later")["session"]
+                self.assertIn(failed["session"]["call"], later["uses"][0]["calls"])
+
+                # A cell that cannot be read says nothing.
+                broken = self._exec(worker, "x = (", rid="broken")
+                self.assertIn("SyntaxError", broken["error"])
+                self.assertNotIn("session", broken)
+            finally:
+                self._close(worker)
+
     def test_readonly_open_is_not_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "a.txt").write_text("hi", encoding="utf-8")

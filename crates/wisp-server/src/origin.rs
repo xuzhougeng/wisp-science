@@ -130,6 +130,7 @@ pub(crate) async fn record(
             })
             .await?;
         wisp_runs::execution_outputs::keep(store, &id, &files).await;
+        wisp_runs::execution_outputs::keep_session(store, &id, record.session.as_ref()).await;
         cell += 1;
     }
     Ok(())

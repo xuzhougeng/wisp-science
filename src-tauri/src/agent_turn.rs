@@ -1804,7 +1804,15 @@ async fn send_message_inner_with_continuation(
                     env_hash,
                 };
                 match store.insert_execution_log(&e).await {
-                    Ok(()) => wisp_runs::execution_outputs::keep(&store, &e.id, &files).await,
+                    Ok(()) => {
+                        wisp_runs::execution_outputs::keep(&store, &e.id, &files).await;
+                        wisp_runs::execution_outputs::keep_session(
+                            &store,
+                            &e.id,
+                            rec.session.as_ref(),
+                        )
+                        .await;
+                    }
                     Err(e) => tracing::warn!("provenance persist failed: {e}"),
                 }
             }

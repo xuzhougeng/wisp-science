@@ -5240,7 +5240,8 @@ pub struct PublicationEvidenceFileInfo {
 pub struct PaperDerivationStepInfo {
     pub produces: String,
     /// `verified` (the record holds the code and what it left), `recorded`
-    /// (matched by path and time) or `asserted` (stated by the assistant).
+    /// (matched by path and time), `asserted` (stated by the assistant) or
+    /// `session` (the session named this call for an object in its memory).
     pub proof: String,
     /// The conversation and cell, or the run.
     #[serde(default)]
@@ -5250,6 +5251,12 @@ pub struct PaperDerivationStepInfo {
     pub does: String,
     #[serde(default)]
     pub reads: Vec<String>,
+    /// The names it took from the memory of its session.
+    #[serde(default)]
+    pub takes: Vec<String>,
+    /// `produces` names an object in a session's memory, and no file.
+    #[serde(default)]
+    pub memory: bool,
 }
 
 /// What a derivation starts from and does not explain further.

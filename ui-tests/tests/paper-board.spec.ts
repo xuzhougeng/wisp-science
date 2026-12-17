@@ -116,8 +116,11 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
     level: "last_step", stale: false, checked_at: 1,
     steps: [
       { produces: "figures/survival.png", proof: "verified", made_by: "Survival by treatment group · python #4",
-        does: "Kaplan-Meier curves by arm", reads: ["scripts/plot.py", "results/fit.csv"] },
+        does: "Kaplan-Meier curves by arm", reads: ["scripts/plot.py", "results/fit.csv"], takes: ["cells"] },
       { produces: "results/fit.csv", proof: "asserted", made_by: null, does: "", reads: ["data/counts.csv"] },
+      // An object another call loaded into the session and this figure was drawn from.
+      { produces: "cells", proof: "session", made_by: "Survival by treatment group · python #2",
+        does: "", reads: ["data/cells.h5ad"], memory: true },
     ],
     premises: [{ path: "scripts/plot.py", kind: "code", what: "" }],
     gaps: [
@@ -142,10 +145,15 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   ]);
   await expect(figure.getByTestId("paper-derivation-open").locator("li")).toHaveText(["The 0.05 threshold is not in the code"]);
   const steps = figure.getByTestId("paper-derivation-steps").locator("li");
-  await expect(steps).toHaveCount(2);
+  await expect(steps).toHaveCount(3);
   await expect(steps.first()).toContainText("verified · Survival by treatment group · python #4");
   await expect(steps.first()).toContainText("reads scripts/plot.py, results/fit.csv");
-  await expect(steps.last()).toContainText("stated only");
+  await expect(steps.first()).toContainText("takes from the session's memory: cells");
+  await expect(steps.nth(1)).toContainText("stated only");
+  await expect(steps.last()).toHaveAttribute("data-memory", "true");
+  await expect(steps.last()).toContainText("in the session's memory");
+  await expect(steps.last()).toContainText("named by the session · Survival by treatment group · python #2");
+  await expect(steps.last()).toContainText("reads data/cells.h5ad");
   await expect(figure.getByTestId("paper-derivation-premises")).toContainText("scripts/plot.py");
   await expect(figure.getByTestId("paper-derivation-stale")).toHaveCount(0);
   await expect(figure.getByTestId("paper-derivation-checked")).toContainText("Checked");

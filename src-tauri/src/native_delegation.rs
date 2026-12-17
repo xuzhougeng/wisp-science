@@ -304,6 +304,12 @@ pub(crate) async fn run_native_agent_with_approval(
             };
             provenance_store.insert_execution_log(&log).await?;
             wisp_runs::execution_outputs::keep(&provenance_store, &log.id, &files).await;
+            wisp_runs::execution_outputs::keep_session(
+                &provenance_store,
+                &log.id,
+                record.session.as_ref(),
+            )
+            .await;
         }
         anyhow::Ok(())
     });

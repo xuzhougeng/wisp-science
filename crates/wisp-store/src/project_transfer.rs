@@ -948,6 +948,10 @@ async fn copy_publication_children(
             sqlx::query(&format!("INSERT INTO {table}(execution_id,path,sha256,size_bytes) SELECT o.execution_id,o.path,o.sha256,o.size_bytes FROM transfer.{table} o JOIN transfer.execution_log e ON e.id=o.execution_id WHERE e.frame_id IN (SELECT id FROM transfer.frames WHERE project_id=?)")).bind(project_id).execute(&mut **tx).await?;
         }
     }
+    // What each execution took from the memory of its session.
+    if attached_table_exists(tx, "execution_sessions").await? {
+        sqlx::query("INSERT INTO execution_sessions(execution_id,call,session_json) SELECT s.execution_id,s.call,s.session_json FROM transfer.execution_sessions s JOIN transfer.execution_log e ON e.id=s.execution_id WHERE e.frame_id IN (SELECT id FROM transfer.frames WHERE project_id=?)").bind(project_id).execute(&mut **tx).await?;
+    }
     // Private memos travel with the project bundle; older bundles have none.
     if attached_table_exists(tx, "project_memos").await? {
         sqlx::query("INSERT INTO project_memos(id,project_id,title,body,pinned,created_at,updated_at) SELECT id,project_id,title,body,pinned,created_at,updated_at FROM transfer.project_memos WHERE project_id=?").bind(project_id).execute(&mut **tx).await?;
@@ -1505,6 +1509,7 @@ impl Store {
             ("project_memos", "*", "id"),
             ("execution_outputs", "*", "execution_id,path"),
             ("execution_inputs", "*", "execution_id,path"),
+            ("execution_sessions", "*", "execution_id"),
         ];
         let options = SqliteConnectOptions::new()
             .filename(database)
@@ -1525,7 +1530,11 @@ impl Store {
             // rows, so an upgrade alone never changes a published fingerprint.
             let late = matches!(
                 *table,
-                "research_recaps" | "project_memos" | "execution_outputs" | "execution_inputs"
+                "research_recaps"
+                    | "project_memos"
+                    | "execution_outputs"
+                    | "execution_inputs"
+                    | "execution_sessions"
             );
             if !exists
                 || (late

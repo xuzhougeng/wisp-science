@@ -1015,6 +1015,10 @@ impl Store {
         sqlx::raw_sql(include_str!("../migrations/0076_execution_inputs.sql"))
             .execute(pool)
             .await?;
+        // What each execution took from the memory of its session.
+        sqlx::raw_sql(include_str!("../migrations/0077_execution_sessions.sql"))
+            .execute(pool)
+            .await?;
         // Derived per-project progress memory for the research assistant.
         sqlx::raw_sql(include_str!("../migrations/0068_project_status.sql"))
             .execute(pool)
