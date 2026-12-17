@@ -5,10 +5,24 @@ on:
     outputs:
       rust:
         value: ${{ jobs.detect.outputs.rust }}
+      rust_test:
+        value: ${{ jobs.detect.outputs.rust_test }}
+      rust_check:
+        value: ${{ jobs.detect.outputs.rust_check }}
+      modules:
+        value: ${{ jobs.detect.outputs.modules }}
+      dto_contract:
+        value: ${{ jobs.detect.outputs.dto_contract }}
+      eval:
+        value: ${{ jobs.detect.outputs.eval }}
       headless:
         value: ${{ jobs.detect.outputs.headless }}
+      python:
+        value: ${{ jobs.detect.outputs.python }}
       desktop:
         value: ${{ jobs.detect.outputs.desktop }}
+      ui_check:
+        value: ${{ jobs.detect.outputs.ui_check }}
       ui:
         value: ${{ jobs.detect.outputs.ui }}
       release_notes:
@@ -27,8 +41,15 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
+      rust_test: ${{ steps.scope.outputs.rust_test }}
+      rust_check: ${{ steps.scope.outputs.rust_check }}
+      modules: ${{ steps.scope.outputs.modules }}
+      dto_contract: ${{ steps.scope.outputs.dto_contract }}
+      eval: ${{ steps.scope.outputs.eval }}
       headless: ${{ steps.scope.outputs.headless }}
+      python: ${{ steps.scope.outputs.python }}
       desktop: ${{ steps.scope.outputs.desktop }}
+      ui_check: ${{ steps.scope.outputs.ui_check }}
       ui: ${{ steps.scope.outputs.ui }}
       release_notes: ${{ steps.scope.outputs.release_notes }}
       frontend_assets: ${{ steps.scope.outputs.frontend_assets }}
@@ -39,6 +60,6 @@ jobs:
           fetch-depth: 0
       - name: Check CI routing regressions
         run: python3 -m unittest discover -s scripts -p test_ci_scope.py
-      - name: Detect affected job groups
+      - name: Select affected modules
         id: scope
         run: python3 scripts/ci_scope.py

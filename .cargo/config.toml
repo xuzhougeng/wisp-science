@@ -1,3 +1,10 @@
 [alias]
 # Desktop hot-reload (Trunk + Tauri), also available as `cargo run dev`.
 dev = "tauri dev"
+
+[env]
+# SQLite counts every malloc and free under one process-wide mutex unless this
+# is off. Nothing here reads those statistics, and parallel tests that each own
+# a database spent nearly all their time waiting for that lock: the wisp-store
+# unit tests took 353 s with it and 19 s without on a 12-core Mac.
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

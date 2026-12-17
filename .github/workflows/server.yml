@@ -1,15 +1,13 @@
 name: Headless Linux Server
 
-# The excluded crates are not dependencies of wisp-server.
-# Keep the two path lists identical.
+# A pull request starts this only for the server itself: test.yml already tests
+# the other crates it changes and compiles wisp-server against them. A push to
+# main covers every crate the server depends on; the excluded ones are not.
 on:
   pull_request:
     paths:
-      - crates/**
-      - "!crates/wisp-cli/**"
-      - "!crates/wisp-dev/**"
-      - "!crates/wisp-service/**"
-      - "!crates/wisp-sync/cloudflare/**"
+      - crates/wisp-server/**
+      - .cargo/**
       - Cargo.toml
       - Cargo.lock
       - deploy/server/**
@@ -24,6 +22,7 @@ on:
       - "!crates/wisp-dev/**"
       - "!crates/wisp-service/**"
       - "!crates/wisp-sync/cloudflare/**"
+      - .cargo/**
       - Cargo.toml
       - Cargo.lock
       - deploy/server/**

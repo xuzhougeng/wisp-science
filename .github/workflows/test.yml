@@ -1,8 +1,43 @@
 name: Test
 
+# A pull request tests the modules it changes and compiles the ones that depend
+# on them; scripts/ci_scope.py decides. A push to main tests everything, which
+# is where the untouched modules are covered.
+#
+# The path list keeps pushes that no job here reads from starting a run, and so
+# from cancelling the complete run of the push before. Keep it in step with
+# scripts/ci_scope.py; scripts/test_ci_scope.py compares them file by file.
 on:
   push:
     branches: [main]
+    paths:
+      - "**"
+      - "!*.md"
+      - "!LICENSE"
+      - "!LICENSES/**"
+      - "!.gitignore"
+      - "!apps/**"
+      - "!deploy/server/**"
+      - "!docs/**"
+      - docs/skill-authoring.md
+      - docs/assets/wordmark-*.svg
+      - "!ui-tests/website-tests/**"
+      - "!ui-tests/playwright.website.config.ts"
+      - "!.github/CI.md"
+      - "!.github/PULL_REQUEST_TEMPLATE.md"
+      - "!.github/ISSUE_TEMPLATE/**"
+      - "!.github/actions/wait-for-release/**"
+      - "!.github/workflows/android.yml"
+      - "!.github/workflows/android-icons.yml"
+      - "!.github/workflows/docs-cloudflare-deploy.yml"
+      - "!.github/workflows/docs-downloads-r2-sync.yml"
+      - "!.github/workflows/ios.yml"
+      - "!.github/workflows/relay-image.yml"
+      - "!.github/workflows/release-android.yml"
+      - "!.github/workflows/release-create.yml"
+      - "!.github/workflows/server.yml"
+      - "!.github/workflows/spam-guard.yml"
+      - "!.github/workflows/website.yml"
   pull_request:
     branches: [main]
 
@@ -63,42 +98,51 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev pkg-config
 
+      # Each step belongs to one module. On Linux the rust job already runs the
+      # complete suites of these crates.
       - name: Run MCP process-tree shutdown regression
+        if: runner.os != 'Linux' && contains(fromJSON(needs.changes.outputs.modules), 'wisp-mcp')
         run: cargo test -p wisp-mcp --test process_tree_shutdown
 
       # An ACP agent starts helpers of its own (Codex keeps a node_repl per
       # tool session). Stopping the agent must stop them on every OS (#1477).
       - name: Run ACP agent process-tree regression
+        if: runner.os != 'Linux' && contains(fromJSON(needs.changes.outputs.modules), 'wisp-acp')
         run: cargo test -p wisp-acp --test process
 
       - name: Test repository build launcher
+        if: runner.os != 'Linux' && contains(fromJSON(needs.changes.outputs.modules), 'wisp-dev')
         run: cargo test --locked -p wisp-dev
 
       - name: Run project storage, backup and export regressions
+        if: runner.os != 'Linux' && contains(fromJSON(needs.changes.outputs.modules), 'wisp-store')
         run: cargo test -p wisp-store -- project_storage::tests upgrade_backup::tests project_transfer::tests::package
 
       # Interpreters are often launchers: Windows Rscript.exe re-launches
       # bin\x64\Rscript.exe through cmd.exe. Stopping a runtime must reclaim
       # that whole tree, which only a real per-OS process tree can prove.
       - name: Run runtime worker process-tree regression
+        if: runner.os != 'Linux' && contains(fromJSON(needs.changes.outputs.modules), 'wisp-runtime')
         run: cargo test -p wisp-runtime --test worker_process_tree
 
       # Exercise the Python worker and standalone skill helpers on all three
       # OSes, including process handling and project-relative planner paths.
       - name: Run Python worker and skill helper tests (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && needs.changes.outputs.python == 'true'
         run: python3 -m unittest discover -s python -p "test_*.py" -v
 
       # python3 is not on PATH on windows-latest; the launcher is `python`.
       - name: Run Python worker and skill helper tests (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.changes.outputs.python == 'true'
         run: python -m unittest discover -s python -p "test_*.py" -v
 
+      # Also the only build of the crates behind the CLI on macOS and Windows.
       - name: Run deterministic headless agent suite
+        if: needs.changes.outputs.eval == 'true'
         run: cargo run -p wisp-cli -- eval --artifacts target/headless-agent-eval --save target/headless-agent-eval/report.json
 
       - name: Upload headless eval artifacts
-        if: always()
+        if: always() && needs.changes.outputs.eval == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: headless-agent-eval-${{ matrix.os }}
@@ -251,22 +295,27 @@ jobs:
             librsvg2-dev \
             libxdo-dev
 
-      # The suite runs once, on stable: its 51 test binaries take about 35
-      # minutes after the build, and that used to be paid on both toolchains.
-      - name: cargo test --workspace
-        if: matrix.toolchain == 'stable'
-        run: cargo test --workspace
+      # Tests run once, on stable, and only for the changed modules. Arguments
+      # come from scripts/ci_scope.py: `--workspace`, or `-p` per crate.
+      - name: cargo test (changed modules)
+        if: matrix.toolchain == 'stable' && needs.changes.outputs.rust_test != ''
+        run: cargo test --locked ${{ needs.changes.outputs.rust_test }}
 
-      # The MSRV leg only has to prove that everything `cargo test` would build
-      # (libraries, binaries, tests, examples) still compiles on the declared
-      # `rust-version`, with the committed lockfile.
-      - name: cargo check --workspace --all-targets (MSRV)
+      # wisp-dto's serde contract with the backend lives in wisp-tauri.
+      - name: cargo test (DTO contract)
+        if: matrix.toolchain == 'stable' && needs.changes.outputs.dto_contract == 'true'
+        run: cargo test --locked -p wisp-tauri --lib dto_contract_tests
+
+      # The MSRV leg proves that the changed modules and everything that
+      # depends on them still compile (libraries, binaries, tests, examples),
+      # on the declared `rust-version` and with the committed lockfile.
+      - name: cargo check --all-targets (changed modules and dependents, MSRV)
         if: matrix.toolchain != 'stable'
-        run: cargo check --workspace --all-targets --locked
+        run: cargo check --locked --all-targets ${{ needs.changes.outputs.rust_check }}
 
   ui-check:
     needs: changes
-    if: needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.ui_check == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -284,6 +333,10 @@ jobs:
           shared-key: ui-${{ matrix.toolchain }}
       - name: cargo check (wasm UI crate)
         run: cargo check --target wasm32-unknown-unknown
+        working-directory: ui
+      - name: cargo test (UI unit tests)
+        if: matrix.toolchain == 'stable'
+        run: cargo test --locked
         working-directory: ui
 
   frontend-assets:
@@ -382,23 +435,33 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # One stable "ui-e2e" check over the shards for branch rules and PR monitors:
-  # green when every shard passed, or when the suite was skipped because no UI
-  # file changed; red when any shard failed or was cancelled.
-  ui-e2e:
-    needs: [changes, ui-e2e-shard]
+  # The one check to require in branch rules. Which other jobs exist depends on
+  # the change, and a skipped matrix job never reports the names of its legs, so
+  # requiring those would block a merge forever. Green when every selected job
+  # passed; red when one failed or was cancelled, the selection itself included.
+  tests-passed:
+    needs:
+      - changes
+      - release-notes-helper
+      - headless-agent-eval
+      - windows-native-input
+      - macos-native-redraw
+      - rust
+      - ui-check
+      - frontend-assets
+      - relay-worker
+      - ui-e2e-shard
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check shard results
+      - name: Check job results
         env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
           CHANGES: ${{ needs.changes.result }}
-          SHARDS: ${{ needs.ui-e2e-shard.result }}
         run: |
-          echo "changes: ${CHANGES}; ui-e2e shards: ${SHARDS}"
+          echo "changes: ${CHANGES}; all jobs: ${RESULTS}"
           [ "${CHANGES}" = success ] || exit 1
-          case "${SHARDS}" in
-            success|skipped) exit 0 ;;
-            *) exit 1 ;;
+          case " ${RESULTS} " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
           esac

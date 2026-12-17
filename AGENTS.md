@@ -47,8 +47,9 @@ Do not implement broad product vision in one change. Prefer small PRs that add o
 - Do not refactor or split modules solely because a file is long. Require a concrete reason tied to the active change, such as mixed responsibilities causing repeated edits, a needed dependency or test boundary, or a measured maintenance problem, and stop once that problem is solved. Large composition/root modules are acceptable; do not pursue arbitrary line-count targets or speculative abstractions.
 - Every dismissible overlay, dialog, menu, and popover must participate in a window-level Escape stack ordered from the visually topmost surface down. Root-owned state belongs in the app stack; component-local state may use a scoped window listener that is removed on cleanup. Do not rely on a DOM `keydown` handler receiving a bubbled event or on `autofocus`. A local handler is only appropriate when an inner state must consume Escape before its parent; it must prevent propagation. Tests must press Escape immediately after opening, without first moving focus inside, and verify that one press closes only the topmost layer while its parent remains open.
 - WebView UI icons come from one shared set: `compose_icon()` in `ui/src/app_support/messages.rs` (Lucide-style 24×24 stroke SVGs, `stroke="currentColor"`). Never introduce icon fonts, emoji/unicode glyphs, or per-component CSS mask icons (the removed `.gi` system); add a new `compose_icon` kind instead. Give each action a distinct, semantically matching icon — do not reuse the same icon for two different entries in one menu. Size icons via a component-scoped `svg` CSS selector, not by adding wrapper classes to the shared set.
-- Do not run local tests without the user's explicit permission. This includes unit, integration, end-to-end, smoke, and evaluation tests, plus scripts or development servers started to execute them. A request to implement, fix, commit, or push changes is not permission to run tests. Once authorized, stay within the approved scope; do not automatically expand to the full suite.
-- Add or update test code with every behavior change. Writing tests does not authorize running them.
+- After changing code, run the tests of the modules you changed with `python3 scripts/affected_tests.py --run`; no permission is needed. Do not run anything broader without the user's explicit permission. See Verification Commands for the exact line.
+- Add or update test code with every behavior change.
+- Keep tests fast, because a slow one is paid for on every change to its module. Do not wait out real delays (rate limits, poll intervals, retries) against a local fake: inject the delay or use paused Tokio time. A test that needs more than about two seconds needs a reason. Never buy speed by deleting tests or weakening assertions.
 - Playwright tests in `ui-tests/` run fully parallel and sharded in CI: each test boots its own page and must not depend on another test running first or on module-level state another test mutated. Do not add `retries`; a failing test is a bug to fix.
 - The Tauri WebView (`src-tauri/` + `ui/`) is the only desktop. The SwiftUI, WinUI and GPUI desktops were retired; do not reintroduce a second desktop frontend.
 - Update docs when user-visible behavior changes. Update release notes only when explicitly requested or when preparing a release (see Cutting a release).
@@ -56,36 +57,56 @@ Do not implement broad product vision in one change. Prefer small PRs that add o
 
 ## Verification Commands
 
-The commands below are references, not authorization to run local tests. Ask for explicit permission before executing tests unless the user has already authorized them in the current task. After approval, start with the narrowest relevant tests and run broader suites only within the approved scope. If permission has not been granted, continue implementation and source/diff review, and report that tests were not run.
+Test what you changed, not the repository. A module is tested when its own files, or files its code reads, change; modules that only depend on it are compiled, not tested. `scripts/ci_scope.py` holds that rule for CI and for local runs.
 
-Workspace formatting and test commands:
+**Run without asking**, once the change is ready to check and again after fixing a failure:
 
 ```bash
+python3 scripts/affected_tests.py        # print what the changes against origin/main need
+python3 scripts/affected_tests.py --run  # run it
 cargo fmt --all -- --check
-cargo test --workspace
 ```
 
-For UI or Tauri command changes, relevant checks and tests (subject to the permission rule above):
+(`python` instead of `python3` on Windows.) While iterating, anything narrower is fine too:
 
 ```bash
-cd ui && cargo check --target wasm32-unknown-unknown
-cd ../ui-tests && npm ci && npx playwright test
+cargo test -p wisp-store project_memos                # one crate, one filter
+cd ui && cargo test                                   # UI unit tests, no browser
+python3 -m unittest discover -s python -p 'test_*.py' # Python worker and skill helpers
+cd ui-tests && npx playwright test tests/<changed>.spec.ts # only a spec you changed, with its tools already installed
+swift test --package-path apps/ios                     # after changing apps/ios
+cd apps/android && ./gradlew :remote:test             # after changing apps/android, with the SDK installed
 ```
 
-For website changes under `docs/` (subject to the same permission rule). These run in their own CI workflow, `.github/workflows/website.yml`, and need no Trunk:
+Do not test an unchanged module to be safe, and do not repeat a run that passed when nothing it covers has changed. When the script says a shared file (`Cargo.lock`, the root `Cargo.toml`, a toolchain or CI file) affects every module, leave the complete run to CI and say so.
+
+**Ask first**, and stay within what was approved:
+
+- `python3 scripts/affected_tests.py --full`, `cargo test --workspace`, or the test suites of modules you did not change
+- the complete Playwright suite, or installing its browsers, Trunk or other tools
+- `cargo run -p wisp-cli -- eval`, `cargo run -p wisp-mcp --example smoke`, the native window smoke examples, simulators and emulators, and anything that opens the app or starts a development server
+- anything that needs a real host, account, API key or network service
+
+In the final report, name what ran and what is left to CI.
+
+References for the broader suites:
+
+```bash
+cargo test --workspace
+cd ui-tests && npm ci && npx playwright test
+cargo run -p wisp-mcp --example smoke
+```
+
+Website changes under `docs/` have their own CI workflow, `.github/workflows/website.yml`, and need no Trunk. The script runs the first two:
 
 ```bash
 npm test --prefix docs
-python3 -m unittest discover -s docs -p 'test_build_*.py'
+python3 -m unittest discover -s docs -p 'test_build_*.py' # needs docs/requirements-pages.txt
 npm run build --prefix docs
 cd ui-tests && npm ci && npx playwright test --config playwright.website.config.ts
 ```
 
-For MCP-related changes, the smoke test (subject to the same permission rule):
-
-```bash
-cargo run -p wisp-mcp --example smoke
-```
+On a pull request CI applies the same selection; every push to `main` that touches tested files runs everything. [.github/CI.md](.github/CI.md) has the details.
 
 ## Cutting a release
 
@@ -172,4 +193,4 @@ Linux compiles of `src-tauri` need `libwebkit2gtk-4.1-dev`, `libayatana-appindic
 
 `rust-toolchain.toml` selects stable Rust plus `wasm32-unknown-unknown`, rustfmt, and clippy. UI builds need `trunk` (`cargo install trunk --locked`). `cargo tauri` needs Tauri CLI v2. `uv` must be on `PATH` for `cargo run -p wisp-mcp --example smoke`.
 
-`cargo run -p wisp-cli -- eval` is the offline agent check and needs no API key. UI behavior is `cd ui-tests && npx playwright test` (it starts Trunk). `cargo tauri dev` opens a native window and needs a graphical session. If the `src-tauri` build cannot reach `https://models.dev/api.json`, set `WISP_CATALOG_OFFLINE=1`.
+Test as described in Verification Commands: start with `python3 scripts/affected_tests.py --run`. `cargo run -p wisp-cli -- eval` is the offline agent check and needs no API key; the complete UI suite is `cd ui-tests && npx playwright test` (it starts Trunk). Both need permission. `cargo tauri dev` opens a native window and needs a graphical session. If the `src-tauri` build cannot reach `https://models.dev/api.json`, set `WISP_CATALOG_OFFLINE=1`.

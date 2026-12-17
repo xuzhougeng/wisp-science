@@ -106,7 +106,7 @@ Backend commands and event handlers are recorded automatically by `invoke` and
 
 ## Tests
 
-With permission to run tests: `performance-diagnostics.spec.ts` and
+`performance-diagnostics.spec.ts` and
 `webview-health.spec.ts` in `ui-tests/`, the `perf_view` unit tests in `ui/`,
 and `renderer_health_accepts_partial_numeric_snapshots` and the `ui_health`
 tests in `src-tauri`. None needs a model API or a real backend.

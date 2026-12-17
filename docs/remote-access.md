@@ -333,8 +333,7 @@ After deploying an updated relay, use a phone-sized browser and a wide window:
    leaves the editor open. Inspect light/dark appearance and the phone safe area.
 
 Automated coverage is in `ui-tests/tests/remote-web.spec.ts`, using an encrypted
-fake host and the relay's actual CSP. Running it requires the repository's
-explicit test permission; no real host, API key or network is needed.
+fake host and the relay's actual CSP. No real host, API key or network is needed.
 
 ## Security model
 
