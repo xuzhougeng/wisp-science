@@ -44,7 +44,11 @@ class RunReportTests(unittest.TestCase):
         fields = dict(line.split("\t", 1) for line in lines[1:5])
         self.assertEqual(fields["language"], "python")
         self.assertEqual(fields["version"], sys.version.split()[0])
-        self.assertEqual(fields["executable"], sys.executable)
+        # A Homebrew Python may name itself by its Cellar path rather than
+        # the opt link it was started through: both are the same file.
+        self.assertEqual(
+            os.path.realpath(fields["executable"]), os.path.realpath(sys.executable)
+        )
         self.assertTrue(fields["platform"])
         packages = [line.split("\t") for line in lines[5:]]
         self.assertTrue(all(len(row) == 3 and row[0] == "package" for row in packages))

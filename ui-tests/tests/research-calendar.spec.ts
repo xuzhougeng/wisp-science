@@ -203,11 +203,14 @@ test("returning home before a calendar project opens prevents a late journey pag
   await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseCalendarProjectOpen)).toBe("function");
   await page.getByRole("button", { name: "Back to projects", exact: true }).click();
   await expect(page.locator(".projects-screen")).toBeVisible();
+  const folderReads = () => page.evaluate(() => ((window as any).__skillInvokeLog ?? [])
+    .filter((call: any) => call.cmd === "list_folders").length);
+  const before = await folderReads();
   await page.evaluate(() => (window as any).__releaseCalendarProjectOpen());
-  // This read is issued after the delayed open completes and attempts to show
-  // its requested day. Wait for that boundary rather than using a fixed sleep.
-  await expect.poll(() => page.evaluate(() => ((window as any).__skillInvokeLog ?? [])
-    .filter((call: any) => call.cmd === "get_research_graph").length)).toBeGreaterThan(0);
+  // A completed open reads the folders twice: once when the backend has
+  // switched, and again right after it attempts to show the requested day.
+  // Wait for that second read rather than using a fixed sleep.
+  await expect.poll(folderReads).toBeGreaterThanOrEqual(before + 2);
   await expect(page.getByTestId("research-journey")).toHaveCount(0);
   await expect(page.locator(".projects-screen")).toBeVisible();
 });
