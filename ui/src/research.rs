@@ -1,3 +1,4 @@
+pub(crate) mod relationships;
 use crate::app_support::compose_icon;
 use crate::bindings::invoke;
 use crate::dto::research_graph::{self as shared, metadata_summary};
@@ -82,6 +83,7 @@ struct GraphLayout {
 /// with each route written as an SVG path.
 fn layout_graph(graph: &ResearchGraph) -> GraphLayout {
     let shared = shared::layout(graph);
+    let titles = shared::edge_titles(graph);
     GraphLayout {
         width: shared.width,
         height: shared.height,
@@ -109,7 +111,7 @@ fn layout_graph(graph: &ResearchGraph) -> GraphLayout {
                 let edge = &graph.edges[place.edge];
                 GraphEdgeLayout {
                     edge: edge.clone(),
-                    title: shared::edge_title(graph, edge),
+                    title: titles[place.edge].clone(),
                     path: place.route.svg_path(),
                     label_x: place.label.x,
                     label_y: place.label.y,
@@ -132,6 +134,13 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
 /// The i18n key of a node kind's name. The kinds are `shared::KINDS`.
 fn kind_label_key(kind: &str) -> &'static str {
     match kind {
+        "question" => "graph.kind.question",
+        "hypothesis" => "graph.kind.hypothesis",
+        "finding" => "graph.kind.finding",
+        "claim" => "graph.kind.claim",
+        "execution" => "graph.kind.execution",
+        "script" => "graph.kind.script",
+        "session" => "graph.kind.session",
         "decision" => "graph.kind.decision",
         "paper" => "graph.kind.paper",
         "data_asset" => "graph.kind.data_asset",
@@ -189,7 +198,7 @@ pub(super) fn research_graph_list(
                                                 <button type="button" class="graph-edge-summary"
                                                     aria-label=edge_label
                                                     on:click=move |_| selected_edge.set(Some(selected.clone()))>
-                                                    <span class="graph-rel">{edge.relation}{compose_icon("arrow-right")}</span>
+                                                    <span class="graph-rel">{relationships::relation(locale,&edge.relation)}{compose_icon("arrow-right")}</span>
                                                     <span class="graph-target">{target}</span>
                                                 </button>
                                                 {(!metadata.is_empty()).then(|| view! {
@@ -210,6 +219,7 @@ pub(super) fn research_graph_list(
 }
 
 pub(super) fn research_graph_canvas(
+    nav: Option<relationships::Navigation>,
     locale: Locale,
     graph: &ResearchGraph,
     selected_edge: RwSignal<Option<ResearchEdge>>,
@@ -231,7 +241,7 @@ pub(super) fn research_graph_canvas(
                 </defs>
                 <g class="research-graph-edges">
                     {layout.edges.into_iter().map(|edge| {
-                        let label = truncate_label(&edge.edge.relation, 18);
+                        let label = truncate_label(&relationships::relation(locale, &edge.edge.relation), 18);
                         let selected_for_click = edge.edge.clone();
                         let selected_for_key = edge.edge.clone();
                         let selected_for_class = edge.edge.clone();
@@ -268,9 +278,19 @@ pub(super) fn research_graph_canvas(
                         let kind_label = t(locale, kind_label_key(&kind));
                         let title = position.node.title.clone();
                         let short_title = truncate_label(&title, 24);
+                        let click = position.node.id.clone();
+                        let key = click.clone();
                         view! {
                             <g class=format!("research-graph-node {kind}")
                                 data-node-id=position.node.id
+                                role="button" tabindex="0" aria-label=title.clone()
+                                on:click=move |_| if let Some(nav)=nav { nav.visit(&click); }
+                                on:keydown=move |ev| {
+                                    if matches!(ev.key().as_str(), "Enter"|" ") {
+                                        ev.prevent_default();
+                                        if let Some(nav)=nav { nav.visit(&key); }
+                                    }
+                                }
                                 transform=format!("translate({} {})", position.x, position.y)>
                                 <title>{format!("{kind_label}: {title}")}</title>
                                 <rect width=GRAPH_NODE_WIDTH height=GRAPH_NODE_HEIGHT rx="10"></rect>
@@ -307,13 +327,27 @@ pub(super) fn research_edge_detail(
         .copied()
         .unwrap_or(edge.target_id.as_str())
         .to_string();
-    let metadata = metadata_pairs(&edge.metadata_json);
+    let mut metadata = metadata_pairs(&edge.metadata_json);
+    if edge.relation == "script_writes" {
+        for (key, value) in &mut metadata {
+            if key == "input_ids" {
+                let ids = serde_json::from_str::<Vec<String>>(value).unwrap_or_default();
+                *key = t(locale, "graph.script_inputs").to_string();
+                *value = ids
+                    .iter()
+                    .filter_map(|id| node_titles.get(id.as_str()).copied())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+            }
+        }
+        metadata.retain(|(_, value)| !value.is_empty());
+    }
     view! {
         <aside class="research-edge-detail" data-testid="research-edge-detail"
             aria-label=t(locale, "graph.edge.details")>
             <div class="research-edge-detail-head">
                 <div>
-                    <span class="graph-rel">{edge.relation}{compose_icon("arrow-right")}</span>
+                    <span class="graph-rel">{relationships::relation(locale,&edge.relation)}{compose_icon("arrow-right")}</span>
                     <strong>{format!("{source} → {target}")}</strong>
                 </div>
                 <button type="button" class="ps-close"
@@ -405,7 +439,7 @@ pub(super) fn ResearchGraphModal(
                         if current.nodes.is_empty() {
                             empty_graph(loc)
                         } else if graph_view.get() {
-                            research_graph_canvas(loc, &current, selected_edge)
+                            research_graph_canvas(None, loc, &current, selected_edge)
                         } else {
                             research_graph_list(loc, &current, selected_edge)
                         }

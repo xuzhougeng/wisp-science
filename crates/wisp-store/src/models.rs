@@ -1161,6 +1161,14 @@ pub struct RunProgress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResearchNodeKind {
+    Script,
+    Session,
+    Execution,
+    Question,
+    Hypothesis,
+    Finding,
+    Claim,
+
     Decision,
     Paper,
     DataAsset,
@@ -1171,8 +1179,15 @@ pub enum ResearchNodeKind {
 impl ResearchNodeKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Script => "script",
             Self::Decision => "decision",
             Self::Paper => "paper",
+            Self::Session => "session",
+            Self::Execution => "execution",
+            Self::Question => "question",
+            Self::Hypothesis => "hypothesis",
+            Self::Finding => "finding",
+            Self::Claim => "claim",
             Self::DataAsset => "data_asset",
             Self::Run => "run",
             Self::Artifact => "artifact",
@@ -1183,6 +1198,13 @@ impl ResearchNodeKind {
         match s {
             "decision" => Ok(Self::Decision),
             "paper" => Ok(Self::Paper),
+            "session" => Ok(Self::Session),
+            "script" => Ok(Self::Script),
+            "execution" => Ok(Self::Execution),
+            "question" => Ok(Self::Question),
+            "hypothesis" => Ok(Self::Hypothesis),
+            "finding" => Ok(Self::Finding),
+            "claim" => Ok(Self::Claim),
             "data_asset" => Ok(Self::DataAsset),
             "run" => Ok(Self::Run),
             "artifact" => Ok(Self::Artifact),

@@ -20,7 +20,7 @@ pub(crate) async fn execute(
         }
         return serde_json::to_value(
             store
-                .research_graph_in_scope(&wisp_store::StateScope::mainline(project_id))
+                .research_map_in_scope(&wisp_store::StateScope::mainline(project_id))
                 .await
                 .map_err(|error| error.to_string())?,
         )

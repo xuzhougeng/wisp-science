@@ -243,7 +243,7 @@ fn anchor_snapshot(anchor: serde_json::Value) -> String {
     }))
 }
 
-fn source_node_id(kind: EvidenceSourceKind, source_id: &str) -> String {
+pub(super) fn source_node_id(kind: EvidenceSourceKind, source_id: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(kind.as_str().as_bytes());
     digest.update([0]);

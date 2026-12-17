@@ -31,3 +31,9 @@
 .archive-pill svg { width: 15px; height: 15px; flex: 0 0 15px; }
 .archive-pill .icon-btn { width: 26px; height: 26px; flex: 0 0 26px; }
 .archive-pill.archive-pill-error .archive-pill-restore { color: var(--danger,#b64038); }
+
+.archive-knowledge p, .archive-knowledge small { color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); font-weight: 400; }
+.archive-knowledge label { flex-direction: row; align-items: baseline; padding: 12px; border: 1px solid var(--border); border-radius: 8px; line-height: 1.6; overflow-wrap: anywhere; margin-bottom: 8px; }
+.archive-knowledge label:has(:checked) { border-color: var(--clay); background: var(--clay-soft); }
+.archive-knowledge small { display: block; }
+.archive-knowledge b { margin-right: 8px; color: var(--text); }

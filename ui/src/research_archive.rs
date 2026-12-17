@@ -19,7 +19,11 @@ pub(crate) fn ArchiveReview(
     let frame = store_value(frame_id);
     let record = create_rw_signal::<Option<ResearchArchive>>(None);
     let edited = create_rw_signal::<Option<ResearchArchive>>(None);
-    create_effect(move |_| edited.set(record.get()));
+    let chosen = create_rw_signal(Vec::<usize>::new());
+    create_effect(move |_| {
+        edited.set(record.get());
+        chosen.set(Vec::new());
+    });
     let error = create_rw_signal(String::new());
     let accepted = create_rw_signal(false);
     let closed = store_value(false);
@@ -74,6 +78,7 @@ pub(crate) fn ArchiveReview(
             return;
         }
         let input = ConfirmResearchArchive {
+            accepted_knowledge: chosen.get_untracked(),
             id: a.id,
             title: a.title,
             report: a.report,
@@ -198,6 +203,36 @@ pub(crate) fn ArchiveReview(
                         <div class="archive-layout"><div class="archive-content">
                         <label>{crate::i18n::tr(locale.get(), "archive.milestone_title")}<input data-testid="archive-title" readonly=readonly prop:value=a.title on:input=move |e|{accepted.set(false);edited.update(|a|if let Some(a)=a{a.title=event_target_value(&e);});}/></label>
                         <label>{crate::i18n::tr(locale.get(), "archive.question_findings_limitations_and_decisions")}<textarea data-testid="archive-report" class="archive-report" readonly=readonly prop:value=a.report on:input=move |e|{accepted.set(false);edited.update(|a|if let Some(a)=a{a.report=event_target_value(&e);});}/></label>
+                        {(!a.knowledge.is_empty()).then(|| view! {
+                            <section class="archive-knowledge">
+                                <h3>{crate::i18n::tr(locale.get(), "graph.label.knowledge")}</h3>
+                                {(!readonly).then(|| view! { <p>{crate::i18n::tr(locale.get(), "graph.label.review")}</p> })}
+                                {a.knowledge.into_iter().enumerate().map(|(index,item)| view! {
+                                    <label data-testid="archive-knowledge">
+                                        {(!readonly).then(|| view! {
+                                            <input type="checkbox" prop:checked=move || chosen.with(|v|v.contains(&index))
+                                                on:change=move |ev|{
+                                                    accepted.set(false);
+                                                    chosen.update(|v| {
+                                                        v.retain(|&i| i!=index);
+                                                        if event_target_checked(&ev) { v.push(index); }
+                                                    });
+                                                }/>
+                                        })}
+                                        <span><strong>{item.finding}</strong>
+                                            {[
+                                                ("graph.rel.addresses",item.question),
+                                                ("graph.rel.examines",item.hypothesis),
+                                                ("graph.rel.supports",item.claim),
+                                                ("graph.rel.uses_evidence",item.evidence_path)
+                                            ].into_iter().filter(|(_,text)|!text.is_empty()).map(|(key,text)|view!{
+                                                <small><b>{crate::i18n::tr(locale.get(),key)}</b>{text}</small>
+                                            }).collect_view()}
+                                        </span>
+                                    </label>
+                                }).collect_view()}
+                            </section>
+                        })}
                         <h3>{crate::i18n::tr(locale.get(), "archive.recorded_operations")}</h3>
                         {a.scripts.into_iter().enumerate().map(|(index,s)|view!{
                             <details class="archive-script"><summary>{s.filename.clone()}</summary>

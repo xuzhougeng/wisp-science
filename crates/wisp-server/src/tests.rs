@@ -10341,6 +10341,7 @@ async fn a_conversations_research_is_drafted_reviewed_and_frozen() {
         action: impl Fn(&str) -> &'static str,
     ) -> ConfirmResearchArchive {
         ConfirmResearchArchive {
+            accepted_knowledge: vec![],
             id: draft.id.clone(),
             title: draft.title.clone(),
             report: draft.report.clone(),

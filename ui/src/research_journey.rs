@@ -3,7 +3,7 @@
 use crate::app_support::{compose_icon, load_file_content};
 use crate::bindings::{invoke_checked, media_thumbnail_url};
 use crate::dto::{
-    ResearchEdge, ResearchGraph, ResearchJournalInput, ResearchJourney, ResearchJourneyEntry,
+    ResearchGraph, ResearchJournalInput, ResearchJourney, ResearchJourneyEntry,
     ResearchJourneySource, ResearchRecap, ResearchRecapEdit, ResearchRecapItem, RunRecord,
 };
 use crate::i18n::{t, Locale};
@@ -138,7 +138,6 @@ pub(super) fn ResearchJourneyView(
     project_name: String,
     #[prop(optional_no_strip)] initial_day: Option<i64>,
     left: Signal<f64>,
-    graph: ReadSignal<ResearchGraph>,
     artifact_open: Signal<bool>,
     on_close: Callback<()>,
     on_artifact: Callback<(String, String, String)>,
@@ -151,7 +150,23 @@ pub(super) fn ResearchJourneyView(
     let query = create_rw_signal(String::new());
     let graph_tab = create_rw_signal(false);
     let graph_canvas = create_rw_signal(false);
-    let selected_edge = create_rw_signal::<Option<ResearchEdge>>(None);
+    let graph_refresh = create_rw_signal(0u32);
+    let graph = create_local_resource(
+        move || (graph_tab.get(), graph_refresh.get()),
+        move |(open, _)| async move {
+            if open {
+                call::<ResearchGraph>(
+                    "get_research_graph",
+                    serde_json::json!({"includeLineage":true}),
+                )
+                .await
+            } else {
+                Ok(ResearchGraph::default())
+            }
+        },
+    );
+    let graph_query = create_rw_signal(String::new());
+    let nav = crate::research::relationships::Navigation::new();
     let selected = create_rw_signal::<Option<ResearchJourneyEntry>>(None);
     let selected_date = create_rw_signal(day_key(initial_day.unwrap_or_else(now)));
     let note_open = create_rw_signal(false);
@@ -235,11 +250,7 @@ pub(super) fn ResearchJourneyView(
             recap_editing.set(None);
             return true;
         }
-        if selected_edge.get_untracked().is_some() {
-            selected_edge.set(None);
-            return true;
-        }
-        false
+        graph_tab.get_untracked() && nav.back()
     });
     let choose = Callback::new(move |entry: ResearchJourneyEntry| {
         selected.set(Some(entry));
@@ -265,19 +276,52 @@ pub(super) fn ResearchJourneyView(
                     <button type="button" class="journey-icon page-close" data-testid="journey-close" title=move || crate::i18n::tr(locale.get(), "journey.close_research_journey") aria-label=move || crate::i18n::tr(locale.get(), "journey.close_research_journey") on:click=move |_| on_close.call(())>{compose_icon("close")}</button></div>
                 </div>
                 <div class="journey-toolbar"><div role="tablist" aria-label=move || crate::i18n::tr(locale.get(), "journey.research_view")>
-                    <button role="tab" aria-selected=move || (!graph_tab.get()).to_string() class:active=move || !graph_tab.get() on:click=move |_| graph_tab.set(false)>{move || crate::i18n::tr(locale.get(), "journey.by_day")}</button>
+                    <button role="tab" aria-selected=move || (!graph_tab.get()).to_string() class:active=move || !graph_tab.get() on:click=move |_| {nav.reset(); graph_tab.set(false);}>{move || crate::i18n::tr(locale.get(), "journey.by_day")}</button>
                     <button role="tab" aria-selected=move || graph_tab.get().to_string() class:active=move || graph_tab.get() on:click=move |_| graph_tab.set(true)>{move || crate::i18n::tr(locale.get(), "journey.relationships")}</button></div>
-                    <div class="journey-search">{compose_icon("search")}<input type="search" aria-label=move || crate::i18n::tr(locale.get(), "journey.search_research_records") placeholder=move || crate::i18n::tr(locale.get(), "journey.search_this_month_s_records") prop:value=move || query.get() on:input=move |ev| query.set(event_target_value(&ev)) /></div>
-                    <button type="button" class="journey-icon" title=move || crate::i18n::tr(locale.get(), "codex.refresh") aria-label=move || crate::i18n::tr(locale.get(), "journey.refresh_research_records") on:click=move |_| refresh.update(|v|*v+=1)>{compose_icon("refresh")}</button>
+                    <div class="journey-search">{compose_icon("search")}<input type="search" aria-label=move || crate::i18n::tr(locale.get(), "journey.search_research_records") placeholder=move || crate::i18n::tr(locale.get(), if graph_tab.get() {"graph.search"} else {"journey.search_this_month_s_records"})
+                        prop:value=move || if graph_tab.get(){graph_query.get()}else{query.get()}
+                        on:input=move |ev| if graph_tab.get_untracked(){nav.reset();graph_query.set(event_target_value(&ev))}else{query.set(event_target_value(&ev))} /></div>
+                    <button type="button" class="journey-icon" title=move || crate::i18n::tr(locale.get(), "codex.refresh") aria-label=move || crate::i18n::tr(locale.get(), "journey.refresh_research_records") on:click=move |_| {
+                        if graph_tab.get_untracked() {nav.reset();graph_refresh.update(|n|*n+=1);}
+                        else {refresh.update(|v|*v+=1);}
+                    }>{compose_icon("refresh")}</button>
                 </div>
             </header>
             {move || if graph_tab.get() {
-                let current=graph.get(); let loc=locale.get();
+                use crate::research::relationships;
+                let loc=locale.get();
+                let current = match if graph.loading().get(){ None } else { graph.get() } {
+                    None => return view!{<p role="status" class="journey-empty">{t(loc,"journey.loading_research_records")}</p>}.into_view(),
+                    Some(Err(error)) => return view!{<div role="alert" class="journey-empty">
+                        <h2>{t(loc,"journey.could_not_load_research_records")}</h2><p>{error}</p>
+                        <button class="btn-ghost" on:click=move |_|graph_refresh.update(|v|*v+=1)>{t(loc,"journey.try_again")}</button>
+                    </div>}.into_view(),
+                    Some(Ok(graph))=>graph,
+                };
+                let q=graph_query.get();
+                let focus=nav.trail.with(|trail|trail.last().and_then(|id|current.nodes.iter().find(|n|n.id==*id)));
+                let body=if let Some(node)=focus {
+                    relationships::focus(loc,&current,node,nav,on_session,on_archive)
+                } else if graph_canvas.get() {
+                    let filtered=relationships::filtered_canvas(&current,&q);
+                    if filtered.nodes.is_empty(){
+                        view!{<p class="graph-note">{t(loc,"graph.empty_search")}</p>}.into_view()
+                    }else{crate::research::research_graph_canvas(Some(nav),loc,&filtered,nav.edge)}
+                }else{relationships::list(loc,&current,nav,&q)};
                 view! { <div class="journey-graph" data-testid="journey-relationships">
-                    <div class="journey-graph-tools"><span>{format!("{} {} · {} {}",current.nodes.len(),crate::i18n::tr(loc, "journey.nodes"),current.edges.len(),crate::i18n::tr(loc, "journey.relationships_2"))}</span>
-                        <button class="btn-ghost" on:click=move |_| graph_canvas.update(|v|*v=!*v)>{move || if graph_canvas.get(){crate::i18n::tr(locale.get(), "graph.view.list")}else{crate::i18n::tr(locale.get(), "graph.view.graph")}}</button></div>
-                    {if graph_canvas.get(){crate::research::research_graph_canvas(loc,&current,selected_edge)}else{crate::research::research_graph_list(loc,&current,selected_edge)}}
-                    {selected_edge.get().map(|e|crate::research::research_edge_detail(loc,&current,e,selected_edge))}
+                    <div class="journey-graph-tools">
+                        <span>{format!("{} {} · {} {}",current.nodes.len(),crate::i18n::tr(loc, "journey.nodes"),current.edges.len(),crate::i18n::tr(loc, "journey.relationships_2"))}</span>
+                        {if focus.is_some() {
+                            view!{<div class="graph-back">
+                                <button class="btn-ghost" on:click=move |_|{nav.edge.set(None);nav.back();}>{compose_icon("arrow-left")}{t(loc,"graph.back")}</button>
+                                <button class="btn-ghost" on:click=move |_|{nav.reset();graph_query.set(String::new());}>{t(loc,"graph.all")}</button>
+                            </div>}.into_view()
+                        }else{
+                            view!{<button class="btn-ghost" on:click=move |_|{nav.edge.set(None);graph_canvas.update(|v|*v=!*v);}>{move || if graph_canvas.get(){crate::i18n::tr(locale.get(), "graph.view.list")}else{crate::i18n::tr(locale.get(), "graph.view.graph")}}</button>}.into_view()
+                        }}
+                    </div>
+                    {body}
+                    {move ||nav.edge.get().map(|e|crate::research::research_edge_detail(loc,&current,e,nav.edge))}
                 </div> }.into_view()
             } else {
                 view! { <div class="journey-body">
