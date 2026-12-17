@@ -1775,6 +1775,7 @@ async fn send_message_inner_with_continuation(
                     &undo_root,
                     &rec.files_written,
                     &rec.files_read,
+                    &rec.files_before,
                 )
                 .await;
                 let env_hash = wisp_runs::execution_outputs::keep_environment(

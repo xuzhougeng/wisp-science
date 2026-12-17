@@ -230,9 +230,10 @@ impl GapCode {
             Self::InputsUnrecorded => {
                 "The step that made this file has no input on record. State in `reads` what \
                  its code names, such as a file outside the project. If it used data an \
-                 earlier call had loaded, or rewrote the file it read, make the result again \
-                 in one call that reads the data from its file and writes another. Only if \
-                 it reads no data at all, say in `no_inputs` where the content comes from."
+                 earlier call had loaded, make the result again in one call that reads the \
+                 data from its file. An older record does not tell when the step rewrote \
+                 the file it read: run it again from the original file. Only if it reads no \
+                 data at all, say in `no_inputs` where the content comes from."
             }
             Self::ScriptInputsUnknown => {
                 "The step ran this script, and no data file the script opens is on record. \
@@ -609,8 +610,12 @@ enum Next {
     Path {
         path: String,
         before: i64,
-        reader: Option<String>,
+        /// The executions the chain came back through, which all ran later
+        /// than whatever made this.
+        later: Vec<String>,
         content: Option<String>,
+        /// The reader wrote the file again, so this is what it held before.
+        rewritten: bool,
     },
 }
 
@@ -650,10 +655,21 @@ impl<'a> Trace<'a> {
         }
     }
 
-    fn note(&self, path: &str) -> Option<&'a StepNote> {
+    fn said_of(&self, path: &str) -> Option<&'a StepNote> {
         self.said
             .iter()
             .find(|note| same_workspace_path(&note.file, path))
+    }
+
+    /// What was said of the next step that made `path`. Of several, it is
+    /// about the one the trace comes to first.
+    fn note(&self, path: &str) -> Option<&'a StepNote> {
+        self.said_of(path).filter(|_| {
+            !self
+                .steps
+                .iter()
+                .any(|step| same_workspace_path(&step.produces, path))
+        })
     }
 
     /// False for a file the trace already went through.
@@ -668,14 +684,17 @@ impl<'a> Trace<'a> {
     async fn follow(&mut self) -> Result<()> {
         while let Some(next) = self.queue.pop_front() {
             if self.steps.len() >= STEP_LIMIT {
-                let subject = match &next {
-                    Next::Version(found) => file_path(found),
-                    Next::Path { path, .. } => path.clone(),
+                let (subject, rewritten) = match &next {
+                    Next::Version(found) => (file_path(found), false),
+                    Next::Path {
+                        path, rewritten, ..
+                    } => (path.clone(), *rewritten),
                 };
-                if !self
-                    .seen
-                    .iter()
-                    .any(|seen| same_workspace_path(seen, &subject))
+                if rewritten
+                    || !self
+                        .seen
+                        .iter()
+                        .any(|seen| same_workspace_path(seen, &subject))
                 {
                     self.gap(GapCode::TraceCut, &subject);
                     break;
@@ -687,9 +706,10 @@ impl<'a> Trace<'a> {
                 Next::Path {
                     path,
                     before,
-                    reader,
+                    later,
                     content,
-                } => self.path(&path, before, reader, content).await?,
+                    rewritten,
+                } => self.path(&path, before, later, content, rewritten).await?,
             }
         }
         Ok(())
@@ -716,7 +736,14 @@ impl<'a> Trace<'a> {
                 Proof::Recorded
             };
             return self
-                .execution_step(&path, made.log, made.conversation, made.created_at, proof)
+                .execution_step(
+                    &path,
+                    made.log,
+                    made.conversation,
+                    made.created_at,
+                    proof,
+                    Vec::new(),
+                )
                 .await;
         } else if let Some(checksum) = version.checksum.as_deref() {
             let writer = self
@@ -735,24 +762,37 @@ impl<'a> Trace<'a> {
                 self.gap(GapCode::ChangedAfterCode, &path);
             }
         }
-        self.unrecorded(&path, target, version.created_at, version.checksum.clone())
-            .await
+        self.unrecorded(
+            &path,
+            target,
+            version.created_at,
+            version.checksum.clone(),
+            false,
+        )
+        .await
     }
 
     async fn path(
         &mut self,
         path: &str,
         before: i64,
-        reader: Option<String>,
+        later: Vec<String>,
         content: Option<String>,
+        rewritten: bool,
     ) -> Result<()> {
-        if !self.visit(path) {
+        // What a file held before it was rewritten is looked for apart: that
+        // the trace met the file says nothing about it, nor the other way
+        // round. `execution_step` ends where both lead to the same step.
+        if !rewritten && !self.visit(path) {
             return Ok(());
         }
-        let skip: Vec<String> = reader.into_iter().collect();
+        let unknown = rewritten && content.is_none();
+        if unknown {
+            self.gap(GapCode::ContentNotKept, path);
+        }
         let writer = self
             .store
-            .last_writer(self.project, path, before, &skip)
+            .last_writer(self.project, path, before, &later)
             .await?;
         let by_run = self
             .store
@@ -783,7 +823,7 @@ impl<'a> Trace<'a> {
             if other {
                 self.gap(GapCode::ChangedAfterCode, path);
             }
-            let exact = !other && kept_as_left(&found);
+            let exact = !other && !unknown && kept_as_left(&found);
             if self.run_step(path, &run_id, exact, other).await? {
                 return Ok(());
             }
@@ -795,6 +835,7 @@ impl<'a> Trace<'a> {
                     self.gap(GapCode::ChangedAfterCode, path);
                     Proof::Recorded
                 }
+                (Some(_), _) if unknown => Proof::Recorded,
                 (Some(_), _) => Proof::Verified,
                 (None, _) => {
                     self.gap(GapCode::ContentNotKept, path);
@@ -808,10 +849,12 @@ impl<'a> Trace<'a> {
                     writer.conversation,
                     writer.created_at,
                     proof,
+                    later,
                 )
                 .await;
         }
-        self.unrecorded(path, false, before, content).await
+        self.unrecorded(path, false, before, content, rewritten)
+            .await
     }
 
     /// The files a step is said to read beyond the recorded ones, each
@@ -849,7 +892,7 @@ impl<'a> Trace<'a> {
     /// is then a starting point. Said for an earlier check, it holds only for
     /// the execution it was said about: later code may well read something.
     fn declared_input_free(&mut self, path: &str, execution_id: &str) -> bool {
-        let Some(what) = self.note(path).and_then(|note| note.no_inputs.clone()) else {
+        let Some(what) = self.said_of(path).and_then(|note| note.no_inputs.clone()) else {
             return false;
         };
         let earlier = self
@@ -877,7 +920,13 @@ impl<'a> Trace<'a> {
         conversation: Option<String>,
         at: i64,
         proof: Proof,
+        mut later: Vec<String>,
     ) -> Result<()> {
+        if self.steps.iter().any(|step| {
+            step.execution_id.as_ref() == Some(&log.id) && same_workspace_path(&step.produces, path)
+        }) {
+            return Ok(());
+        }
         // One execution may have made several of the files.
         if !self.executions.contains(&log.id) {
             self.executions.push(log.id.clone());
@@ -891,22 +940,34 @@ impl<'a> Trace<'a> {
         let mut reads: Vec<String> = log.files_read.iter().map(|read| tidy(read)).collect();
         self.said_reads(path, &mut reads, vec![log.source.clone()])
             .await;
+        let rewritten = |read: &str| {
+            log.files_written
+                .iter()
+                .any(|written| same_workspace_path(&tidy(written), read))
+        };
         // Whatever the step used beyond its code is not on record.
         if reads.iter().all(|read| is_code(read)) && !self.declared_input_free(path, &log.id) {
-            if !reads.is_empty() {
-                let subject = reads.join(", ");
-                self.gap(GapCode::ScriptInputsUnknown, &subject);
+            // A script that the step changed is not one that it ran.
+            let ran: Vec<&str> = reads
+                .iter()
+                .map(String::as_str)
+                .filter(|read| !rewritten(read))
+                .collect();
+            if !ran.is_empty() {
+                self.gap(GapCode::ScriptInputsUnknown, &ran.join(", "));
             } else if !is_code(path) {
                 // A script that was written down holds no data.
                 self.gap(GapCode::InputsUnrecorded, path);
             }
         }
         let kept = self.store.inputs_of_execution(&log.id).await?;
+        later.push(log.id.clone());
         for read in &reads {
             self.queue.push_back(Next::Path {
                 path: read.clone(),
                 before: at,
-                reader: Some(log.id.clone()),
+                later: later.clone(),
+                rewritten: rewritten(read),
                 content: kept
                     .iter()
                     .find(|file| same_workspace_path(&file.path, read))
@@ -943,6 +1004,11 @@ impl<'a> Trace<'a> {
         // Something else was read than the run left; the caller says so.
         other: bool,
     ) -> Result<bool> {
+        if self.steps.iter().any(|step| {
+            step.run_id.as_deref() == Some(run_id) && same_workspace_path(&step.produces, path)
+        }) {
+            return Ok(true);
+        }
         let Some(run) = self.store.get_run(run_id).await? else {
             return Ok(false);
         };
@@ -986,8 +1052,9 @@ impl<'a> Trace<'a> {
                 self.queue.push_back(Next::Path {
                     path: read,
                     before: at,
-                    reader: None,
+                    later: Vec::new(),
                     content: None,
+                    rewritten: false,
                 });
             }
         }
@@ -1000,8 +1067,9 @@ impl<'a> Trace<'a> {
             self.queue.push_back(Next::Path {
                 path: read,
                 before: at,
-                reader: None,
+                later: Vec::new(),
                 content: None,
+                rewritten: false,
             });
         }
         self.steps.push(Step {
@@ -1047,6 +1115,7 @@ impl<'a> Trace<'a> {
         target: bool,
         before: i64,
         known: Option<String>,
+        rewritten: bool,
     ) -> Result<()> {
         if let Some(note) = self.note(path) {
             self.gap(GapCode::StepAsserted, path);
@@ -1054,8 +1123,9 @@ impl<'a> Trace<'a> {
                 self.queue.push_back(Next::Path {
                     path: read.clone(),
                     before,
-                    reader: None,
+                    later: Vec::new(),
                     content: None,
+                    rewritten: false,
                 });
             }
             self.steps.push(Step {
@@ -1079,10 +1149,13 @@ impl<'a> Trace<'a> {
             .iter()
             .position(|declared| same_workspace_path(&declared.path, path))
         {
-            self.declared[at].used = true;
+            for declared in &mut self.declared {
+                declared.used |= same_workspace_path(&declared.path, path);
+            }
             let what = self.declared[at].what.clone();
             let earlier = self.declared[at].pin.clone();
-            self.premise(path, kind, what, earlier, known).await;
+            self.premise(path, kind, what, earlier, known, rewritten)
+                .await;
             return Ok(());
         }
         if !target && kind == PremiseKind::Code {
@@ -1104,7 +1177,8 @@ impl<'a> Trace<'a> {
                 Some((what, sha256, at)) => (what, Some((sha256, at))),
                 None => (String::new(), None),
             };
-            self.premise(path, kind, what, earlier, known).await;
+            self.premise(path, kind, what, earlier, known, rewritten)
+                .await;
             return Ok(());
         }
         self.gap(
@@ -1125,11 +1199,14 @@ impl<'a> Trace<'a> {
         what: String,
         earlier: Option<(Option<String>, i64)>,
         known: Option<String>,
+        rewritten: bool,
     ) {
-        // The record already holds the exact content that was read.
-        let recorded = known.is_some();
+        // The record already holds the exact content that was read. Once the
+        // file was rewritten, the project folder no longer does.
+        let recorded = known.is_some() || rewritten;
         let current = match known {
             Some(sha256) => Some(sha256),
+            None if rewritten => None,
             None => pin(self.root, path).await,
         };
         let (sha256, declared_at) = match earlier {
@@ -1144,6 +1221,13 @@ impl<'a> Trace<'a> {
             Some((_, at)) => (current, at),
             None => (current, self.now),
         };
+        if self.premises.iter().any(|premise| {
+            premise.kind == kind
+                && premise.sha256 == sha256
+                && same_workspace_path(&premise.path, path)
+        }) {
+            return;
+        }
         self.premises.push(Premise {
             path: path.to_owned(),
             kind,
@@ -1322,16 +1406,23 @@ pub async fn check(
                 .premises
                 .iter()
                 .filter(|premise| premise.kind == PremiseKind::NoInput)
-                .filter_map(|premise| {
-                    let step = earlier
+                .flat_map(|premise| {
+                    // Of the steps that rewrote the file, those that read data
+                    // are not meant.
+                    earlier
                         .steps
                         .iter()
-                        .find(|step| same_workspace_path(&step.produces, &premise.path))?;
-                    Some(InputFree {
-                        path: premise.path.clone(),
-                        execution_id: step.execution_id.clone()?,
-                        declared_at: premise.declared_at,
-                    })
+                        .filter(|step| {
+                            same_workspace_path(&step.produces, &premise.path)
+                                && step.reads.iter().all(|read| is_code(read))
+                        })
+                        .filter_map(|step| {
+                            Some(InputFree {
+                                path: premise.path.clone(),
+                                execution_id: step.execution_id.clone()?,
+                                declared_at: premise.declared_at,
+                            })
+                        })
                 })
         })
         .collect();
@@ -1425,6 +1516,8 @@ pub async fn check(
     if targets.is_empty() {
         trace.gap(GapCode::NoFile, &item.title);
     }
+    // A later step may be about what one of the files held before.
+    let made_targets = trace.steps.len();
     trace.follow().await?;
 
     let Trace {
@@ -1434,7 +1527,7 @@ pub async fn check(
         mut gaps,
         ..
     } = trace;
-    let level = grade(&targets, &steps, &found, &gaps);
+    let level = grade(&targets, &steps[..made_targets], &found, &gaps);
     gaps.extend(open.into_iter().map(|subject| Gap {
         code: GapCode::OpenPoint,
         subject,
@@ -1564,6 +1657,25 @@ mod tests {
         let read: Vec<String> = read.iter().map(|path| (*path).to_owned()).collect();
         let kept = execution_outputs::measure(&project.root, &written, &read);
         execution_outputs::keep(&project.store, id, &kept).await;
+    }
+
+    /// Keeps that `id` read `content` in a file it then wrote again.
+    async fn read_before(project: &Project, id: &str, path: &str, content: &[u8]) {
+        let before = wisp_store::ExecutionFile {
+            path: path.into(),
+            sha256: sha256(content),
+            size_bytes: content.len() as i64,
+        };
+        project
+            .store
+            .record_execution_inputs(id, &[before])
+            .await
+            .unwrap();
+    }
+
+    fn sha256(content: &[u8]) -> String {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(content))
     }
 
     async fn item(project: &Project, id: &str) -> PublicationItem {
@@ -2338,6 +2450,11 @@ mod tests {
         source: &str,
         files: &[(&str, &[u8])],
     ) -> bool {
+        let source = wisp_core::provenance::CallSource::of(
+            &project.root,
+            "python",
+            &json!({ "code": source }),
+        );
         let capture = wisp_core::provenance::Capture::begin(&project.root, Some("f"), source).await;
         for (path, content) in files {
             project.write(path, content);
@@ -2348,7 +2465,17 @@ mod tests {
             return false;
         };
         let read: Vec<&str> = record.files_read.iter().map(String::as_str).collect();
-        execute(project, id, &record.source, &read, files).await;
+        let written: Vec<&str> = record.files_written.iter().map(String::as_str).collect();
+        let language = ("python", Some("environment"));
+        self::record(project, id, language, &record.source, &read, &written).await;
+        let kept = execution_outputs::measure_in_background(
+            &project.root,
+            &record.files_written,
+            &record.files_read,
+            &record.files_before,
+        )
+        .await;
+        execution_outputs::keep(&project.store, id, &kept).await;
         true
     }
 
@@ -2397,29 +2524,277 @@ mod tests {
         assert_eq!(closed.derivation.level, Level::Closed);
     }
 
+    const FILTER: &str = "a = ad.read_h5ad('cells.h5ad')\na[a.obs.n > 200].write('cells.h5ad')";
+    const ANNOTATE: &str = "a = ad.read_h5ad('cells.h5ad')\n\
+                            m = pd.read_csv('markers.csv')\n\
+                            annotate(a, m).write('cells.h5ad')";
+    const DRAW: &str = "sc.pl.umap(ad.read_h5ad('cells.h5ad'))\nplt.savefig('figures/a.png')";
+
+    fn produced(outcome: &Outcome) -> Vec<(&str, &str, Proof)> {
+        outcome
+            .derivation
+            .steps
+            .iter()
+            .map(|step| {
+                (
+                    step.execution_id.as_deref().unwrap_or_default(),
+                    step.produces.as_str(),
+                    step.proof,
+                )
+            })
+            .collect()
+    }
+
+    /// Starting data that came from outside.
+    fn from_outside(paths: &[&str]) -> Value {
+        let origins: Vec<Value> = paths
+            .iter()
+            .map(|path| json!({ "path": path, "what": "From the core" }))
+            .collect();
+        json!({ "origins": origins })
+    }
+
     #[tokio::test]
-    async fn a_file_rewritten_in_place_leaves_the_chain_open() {
+    async fn a_file_rewritten_in_place_starts_from_what_it_held_before() {
         let project = Project::new().await;
         project.write("cells.h5ad", b"raw cells");
-        call_session(
-            &project,
-            "filter",
-            "a = ad.read_h5ad('cells.h5ad')\na[a.obs.n > 200].write('cells.h5ad')",
-            &[("cells.h5ad", b"kept cells")],
-        )
-        .await;
-        call_session(
+        call_session(&project, "filter", FILTER, &[("cells.h5ad", b"kept cells")]).await;
+        call_session(&project, "draw", DRAW, &[("figures/a.png", b"png")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        let first = derived(&project, &figure, json!({})).await;
+        assert_eq!(first.derivation.level, Level::LastStep);
+        assert_eq!(found(&first), [(GapCode::InputUnexplained, "cells.h5ad")]);
+        let closed = derived(&project, &figure, from_outside(&["cells.h5ad"])).await;
+        // Checked again, the file as it is now is not taken for the one before.
+        let again = derived(&project, &figure, json!({})).await;
+        for outcome in [closed, again] {
+            assert_eq!(found(&outcome), []);
+            assert_eq!(outcome.derivation.level, Level::Closed);
+            let premises = &outcome.derivation.premises;
+            assert_eq!(premises.len(), 1);
+            assert_eq!(premises[0].sha256, Some(sha256(b"raw cells")));
+            assert!(outcome.unused_origins.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_file_is_followed_though_the_step_read_others_too() {
+        let project = Project::new().await;
+        project.write("raw.csv", b"raw");
+        project.write("markers.csv", b"markers");
+        let load = "ad.read_csv('raw.csv').write('cells.h5ad')";
+        call_session(&project, "load", load, &[("cells.h5ad", b"one")]).await;
+        call_session(&project, "annotate", ANNOTATE, &[("cells.h5ad", b"two")]).await;
+        call_session(&project, "draw", DRAW, &[("figures/a.png", b"png")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        let open = derived(&project, &figure, from_outside(&["markers.csv"])).await;
+        assert_eq!(open.derivation.level, Level::LastStep);
+        assert_eq!(found(&open), [(GapCode::InputUnexplained, "raw.csv")]);
+
+        let mut notes = from_outside(&["markers.csv", "raw.csv"]);
+        notes["steps"] = json!([{ "file": "cells.h5ad", "does": "Names the cell types" }]);
+        let closed = derived(&project, &figure, notes).await;
+        assert_eq!(found(&closed), []);
+        assert_eq!(closed.derivation.level, Level::Closed);
+        assert_eq!(
+            produced(&closed),
+            [
+                ("draw", "figures/a.png", Proof::Verified),
+                ("annotate", "cells.h5ad", Proof::Verified),
+                ("load", "cells.h5ad", Proof::Verified),
+            ]
+        );
+        // What is said of the file is about the step that wrote it last.
+        let does: Vec<&str> = closed
+            .derivation
+            .steps
+            .iter()
+            .map(|step| step.does.as_str())
+            .collect();
+        assert_eq!(does, ["", "Names the cell types", ""]);
+    }
+
+    #[tokio::test]
+    async fn a_file_rewritten_twice_is_followed_through_both() {
+        let project = Project::new().await;
+        project.write("cells.h5ad", b"raw cells");
+        project.write("markers.csv", b"markers");
+        // All within a second, as far as the record tells.
+        call_session(&project, "filter", FILTER, &[("cells.h5ad", b"one")]).await;
+        call_session(&project, "annotate", ANNOTATE, &[("cells.h5ad", b"two")]).await;
+        call_session(&project, "draw", DRAW, &[("figures/a.png", b"png")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let origins = from_outside(&["cells.h5ad", "markers.csv"]);
+        let closed = derived(&project, &figure, origins).await;
+        assert_eq!(found(&closed), []);
+        assert_eq!(closed.derivation.level, Level::Closed);
+        assert_eq!(
+            produced(&closed),
+            [
+                ("draw", "figures/a.png", Proof::Verified),
+                ("annotate", "cells.h5ad", Proof::Verified),
+                ("filter", "cells.h5ad", Proof::Verified),
+            ]
+        );
+        let cells = closed
+            .derivation
+            .premises
+            .iter()
+            .find(|premise| premise.path == "cells.h5ad")
+            .unwrap();
+        assert_eq!(cells.sha256, Some(sha256(b"raw cells")));
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_by_hand_before_it_was_rewritten_leaves_a_gap() {
+        let project = Project::new().await;
+        project.write("cells.h5ad", b"raw cells");
+        project.write("markers.csv", b"markers");
+        call_session(&project, "filter", FILTER, &[("cells.h5ad", b"one")]).await;
+        project.write("cells.h5ad", b"edited by hand");
+        call_session(&project, "annotate", ANNOTATE, &[("cells.h5ad", b"two")]).await;
+        call_session(&project, "draw", DRAW, &[("figures/a.png", b"png")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let origins = from_outside(&["cells.h5ad", "markers.csv"]);
+        let outcome = derived(&project, &figure, origins).await;
+        assert_eq!(outcome.derivation.level, Level::LastStep);
+        assert_eq!(found(&outcome), [(GapCode::ChangedAfterCode, "cells.h5ad")]);
+        assert_eq!(
+            produced(&outcome)[2],
+            ("filter", "cells.h5ad", Proof::Recorded)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_a_call_writes_and_reads_back_is_its_own() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        // Left there by an earlier call.
+        project.write("tmp.csv", b"old");
+        let code = "pd.read_csv('data/counts.csv').to_csv('tmp.csv')\n\
+                    pd.read_csv('tmp.csv').plot().figure.savefig('figures/a.png')";
+        let files: [(&str, &[u8]); 2] = [("tmp.csv", b"new"), ("figures/a.png", b"png")];
+        call_session(&project, "draw", code, &files).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let closed = derived(&project, &figure, from_outside(&["data/counts.csv"])).await;
+        assert_eq!(found(&closed), []);
+        assert_eq!(closed.derivation.level, Level::Closed);
+        assert_eq!(closed.derivation.steps[0].reads, ["data/counts.csv"]);
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_file_too_large_to_compare_leaves_the_chain_open() {
+        let project = Project::new().await;
+        // Takes no space on disk.
+        std::fs::File::create(project.root.join("cells.h5ad"))
+            .unwrap()
+            .set_len(64 * 1024 * 1024 + 1)
+            .unwrap();
+        call_session(&project, "filter", FILTER, &[("cells.h5ad", b"kept cells")]).await;
+        call_session(&project, "draw", DRAW, &[("figures/a.png", b"png")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let outcome = derived(&project, &figure, from_outside(&["cells.h5ad"])).await;
+        assert_eq!(outcome.derivation.level, Level::LastStep);
+        assert_eq!(found(&outcome), [(GapCode::ContentNotKept, "cells.h5ad")]);
+        // The file now in the project is not what the step read.
+        assert_eq!(outcome.derivation.premises[0].sha256, None);
+    }
+
+    #[tokio::test]
+    async fn every_file_of_an_item_is_followed_to_its_own_version_of_the_data() {
+        let project = Project::new().await;
+        project.write("cells.h5ad", b"raw cells");
+        project.write("markers.csv", b"markers");
+        let filter = format!("{FILTER}\nplt.savefig('figures/b.png')");
+        let files: [(&str, &[u8]); 2] = [("cells.h5ad", b"one"), ("figures/b.png", b"b")];
+        call_session(&project, "filter", &filter, &files).await;
+        call_session(&project, "annotate", ANNOTATE, &[("cells.h5ad", b"two")]).await;
+        call_session(&project, "draw", DRAW, &[("figures/a.png", b"a")]).await;
+        // The trace meets the oldest content of the data first.
+        let figure = project
+            .place(&["figures/b.png", "figures/a.png"], Place::default())
+            .await;
+        let open = derived(&project, &figure, from_outside(&["cells.h5ad"])).await;
+        assert_eq!(found(&open), [(GapCode::InputUnexplained, "markers.csv")]);
+        let origins = from_outside(&["cells.h5ad", "markers.csv"]);
+        let closed = derived(&project, &figure, origins).await;
+        assert_eq!(closed.derivation.level, Level::Closed);
+        let mut steps = produced(&closed);
+        steps.sort_by_key(|(id, path, _)| (*id, *path));
+        assert_eq!(
+            steps,
+            [
+                ("annotate", "cells.h5ad", Proof::Verified),
+                ("draw", "figures/a.png", Proof::Verified),
+                ("filter", "cells.h5ad", Proof::Verified),
+                ("filter", "figures/b.png", Proof::Verified),
+            ]
+        );
+        // The raw cells, which two ways lead to, are listed once.
+        assert_eq!(closed.derivation.premises.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_earlier_version_of_a_table_does_not_vouch_for_the_one_in_the_paper() {
+        let project = Project::new().await;
+        execute(&project, "fit", "fit()", &[], &[("results/de.csv", b"one")]).await;
+        let files: [(&str, &[u8]); 2] = [("results/de.csv", b"two"), ("figures/a.png", b"png")];
+        execute(&project, "draw", "draw()", &["results/de.csv"], &files).await;
+        read_before(&project, "draw", "results/de.csv", b"one").await;
+        // The paper has a table that no code on record left.
+        project.write("results/de.csv", b"edited by hand");
+        let item = project
+            .place(&["figures/a.png", "results/de.csv"], Place::default())
+            .await;
+        let outcome = derived(&project, &item, json!({})).await;
+        assert!(produced(&outcome).contains(&("fit", "results/de.csv", Proof::Verified)));
+        assert!(found(&outcome).contains(&(GapCode::StepMissing, "results/de.csv")));
+        assert_eq!(outcome.derivation.level, Level::Stated);
+    }
+
+    #[tokio::test]
+    async fn the_first_step_of_a_rewritten_file_can_be_declared_to_read_nothing() {
+        let project = Project::new().await;
+        let simulate = "simulate(seed=1).write('cells.h5ad')";
+        call_session(&project, "simulate", simulate, &[("cells.h5ad", b"one")]).await;
+        call_session(&project, "filter", FILTER, &[("cells.h5ad", b"two")]).await;
+        call_session(&project, "draw", DRAW, &[("figures/a.png", b"png")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let open = derived(&project, &figure, json!({})).await;
+        assert_eq!(found(&open), [(GapCode::InputsUnrecorded, "cells.h5ad")]);
+        let simulated = json!({
+            "steps": [{ "file": "cells.h5ad", "no_inputs": "Simulated with a seed" }],
+        });
+        // It stays said for the next check.
+        for notes in [simulated, json!({})] {
+            let closed = derived(&project, &figure, notes).await;
+            assert_eq!(found(&closed), []);
+            assert_eq!(closed.derivation.level, Level::Closed);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_script_that_code_changed_in_place_is_not_one_that_it_ran() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        project.write("plot.py", b"draw(1)");
+        let change = "p = Path('plot.py')\np.write_text(p.read_text().replace('1', '2'))";
+        call_session(&project, "change", change, &[("plot.py", b"draw(2)")]).await;
+        execute(
             &project,
             "draw",
-            "sc.pl.umap(ad.read_h5ad('cells.h5ad'))\nplt.savefig('figures/a.png')",
+            "draw(2)",
+            &["data/counts.csv", "plot.py"],
             &[("figures/a.png", b"png")],
         )
         .await;
         let figure = project.place(&["figures/a.png"], Place::default()).await;
-        let outcome = derived(&project, &figure, json!({})).await;
-        assert_eq!(outcome.derivation.level, Level::LastStep);
-        assert_eq!(outcome.derivation.steps[0].reads, ["cells.h5ad"]);
-        assert_eq!(found(&outcome), [(GapCode::InputsUnrecorded, "cells.h5ad")]);
+        let closed = derived(&project, &figure, from_outside(&["data/counts.csv"])).await;
+        assert_eq!(closed.derivation.steps[1].reads, ["plot.py"]);
+        assert_eq!(found(&closed), []);
+        assert_eq!(closed.derivation.level, Level::Closed);
     }
 
     #[tokio::test]

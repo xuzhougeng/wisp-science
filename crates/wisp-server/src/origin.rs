@@ -92,9 +92,23 @@ pub(crate) async fn record(
         }
         let id = uuid::Uuid::new_v4().to_string();
         let files_read = named(&record.files_read);
-        let files =
-            wisp_runs::execution_outputs::measure_in_background(&root, &files_written, &files_read)
-                .await;
+        let files_before: Vec<_> = record
+            .files_before
+            .iter()
+            .filter_map(|file| {
+                Some(wisp_tools::content::FileContent {
+                    path: relative(&root, &file.path)?,
+                    ..file.clone()
+                })
+            })
+            .collect();
+        let files = wisp_runs::execution_outputs::measure_in_background(
+            &root,
+            &files_written,
+            &files_read,
+            &files_before,
+        )
+        .await;
         let env_hash =
             wisp_runs::execution_outputs::keep_environment(store, record.environment.as_ref())
                 .await;

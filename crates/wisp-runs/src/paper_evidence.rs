@@ -873,7 +873,7 @@ impl Tool for PaperEvidenceTool {
                     },
                     "steps": {
                         "type": "array",
-                        "description": "For `derive`: what you found each step to do, one entry per file a step made.",
+                        "description": "For `derive`: what you found each step to do, one entry per file a step made. Of a file that was read and rewritten in place, `does` and `reads` are about the last step that wrote it.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -886,7 +886,7 @@ impl Tool for PaperEvidenceTool {
                                 },
                                 "no_inputs": {
                                     "type": "string",
-                                    "description": "Only for a step that reads no data from anywhere: where the content comes from, e.g. a diagram drawn by the code, values simulated with a seed, a data set that ships with a package. Shown to the user as your declaration. Never for code that uses a variable an earlier call loaded, or that read the file it rewrote: make that result again in one call that reads the data from its file. State it again once the file was made again."
+                                    "description": "Only for a step that reads no data from anywhere: where the content comes from, e.g. a diagram drawn by the code, values simulated with a seed, a data set that ships with a package. Shown to the user as your declaration. Never for code that uses a variable an earlier call loaded, or that read the file it rewrote: make that result again in one call that reads the data from its file. Of a file that several steps rewrote, it is said of the one that reads no data. State it again once the file was made again."
                                 }
                             },
                             "required": ["file"]

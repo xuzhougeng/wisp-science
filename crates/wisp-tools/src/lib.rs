@@ -7,6 +7,7 @@
 
 pub mod ask_user;
 pub mod attempt_completion;
+pub mod content;
 pub mod docx;
 pub mod edit;
 pub mod env;

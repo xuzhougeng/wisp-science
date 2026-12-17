@@ -11,66 +11,31 @@
 //! too large for instance, is traced by its path and never counts as verified.
 
 use crate::paper_results::is_result_path;
-use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::Path;
 use wisp_store::{ExecutionFile, Store};
+pub use wisp_tools::content::hash_file;
+use wisp_tools::content::{self, FileContent, TOTAL_LIMIT};
 use wisp_tools::RuntimeEnvironment;
 
-/// A larger output is traced by its path alone, and a larger input is never
-/// compared.
-const SIZE_LIMIT: u64 = 64 * 1024 * 1024;
-/// A call that writes or reads hundreds of files keeps this many checksums of
-/// each.
-const COUNT_LIMIT: usize = 100;
-/// The bytes hashed of what one call wrote, and again of what it read. The
-/// calls of a conversation are measured one after another, so a slow one would
-/// have the next measured after its files may have changed again.
-const TOTAL_LIMIT: u64 = 1024 * 1024 * 1024;
-
-/// The SHA-256 and size of `path`, unless it is over `limit` bytes.
-pub fn hash_file(path: &Path, limit: u64) -> std::io::Result<Option<(String, u64)>> {
-    let file = std::fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return Ok(None);
-    }
-    // The file may still be growing.
-    let mut input = file.take(limit.saturating_add(1));
-    let mut digest = Sha256::new();
-    let mut size = 0_u64;
-    let mut buffer = vec![0_u8; 128 * 1024];
-    loop {
-        let read = input.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        size += read as u64;
-        digest.update(&buffer[..read]);
-    }
-    Ok((size <= limit).then(|| (hex::encode(digest.finalize()), size)))
-}
-
-/// The checksums of `paths` as they are now, reading at most `total` bytes. A
-/// file that no longer fits is passed over for a smaller one after it.
-fn checksums<'a>(
-    root: &Path,
-    paths: impl Iterator<Item = &'a String>,
-    mut total: u64,
-) -> Vec<ExecutionFile> {
-    paths
-        .take(COUNT_LIMIT)
-        .filter_map(|path| {
-            let file = wisp_tools::safety::resolve_under_root(root, path).ok()?;
-            let (sha256, size) = hash_file(&file, SIZE_LIMIT.min(total)).ok()??;
-            total -= size;
+fn kept(files: Vec<FileContent>) -> Vec<ExecutionFile> {
+    files
+        .into_iter()
+        .filter_map(|file| {
             Some(ExecutionFile {
-                path: path.clone(),
-                sha256,
-                size_bytes: i64::try_from(size).ok()?,
+                path: file.path,
+                sha256: file.sha256,
+                size_bytes: i64::try_from(file.size_bytes).ok()?,
             })
         })
         .collect()
+}
+
+fn checksums<'a>(
+    root: &Path,
+    paths: impl Iterator<Item = &'a String>,
+    total: u64,
+) -> Vec<ExecutionFile> {
+    kept(content::checksums(root, paths, total))
 }
 
 /// The content an execution left in the files it wrote, and the content of
@@ -83,7 +48,8 @@ pub struct ExecutionFiles {
 
 /// The checksums of the files in `written`, now, and of those in `read`. The
 /// figures and tables come first, so that the files beside them never use up
-/// the limits. An execution that wrote nothing keeps neither.
+/// the limits. An execution that wrote nothing keeps neither. What a file in
+/// both held when it was read is gone by now, so it is no input here.
 pub fn measure(root: &Path, written: &[String], read: &[String]) -> ExecutionFiles {
     if written.is_empty() {
         return ExecutionFiles::default();
@@ -99,19 +65,23 @@ pub fn measure(root: &Path, written: &[String], read: &[String]) -> ExecutionFil
     }
 }
 
-/// [`measure`] away from the async threads.
+/// [`measure`] away from the async threads. `before` is what the files that the
+/// execution read and then wrote again held when it read them.
 pub async fn measure_in_background(
     root: &Path,
     written: &[String],
     read: &[String],
+    before: &[FileContent],
 ) -> ExecutionFiles {
     if written.is_empty() {
         return ExecutionFiles::default();
     }
     let (root, written, read) = (root.to_path_buf(), written.to_vec(), read.to_vec());
-    tokio::task::spawn_blocking(move || measure(&root, &written, &read))
+    let mut files = tokio::task::spawn_blocking(move || measure(&root, &written, &read))
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+    files.inputs.extend(kept(before.to_vec()));
+    files
 }
 
 /// Keeps the environment an interpreter reported for its code and names it for
@@ -159,6 +129,7 @@ pub async fn keep(store: &Store, execution_id: &str, files: &ExecutionFiles) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wisp_tools::content::{COUNT_LIMIT, SIZE_LIMIT};
 
     struct Folder(std::path::PathBuf);
 

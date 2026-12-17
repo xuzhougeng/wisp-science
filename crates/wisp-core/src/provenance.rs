@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
+use wisp_tools::content::{checksums, FileContent, TOTAL_LIMIT};
 
 const MAX_UNDO_TEXT_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_UNDO_CAPTURE_BYTES: u64 = 32 * 1024 * 1024;
@@ -22,7 +23,12 @@ pub struct ProvenanceRecord {
     pub output: String,
     pub success: bool,
     pub files_written: Vec<String>,
+    /// A file among `files_written` as well is one the code read before it
+    /// wrote it again.
     pub files_read: Vec<String>,
+    /// What those held before the call. One over the limits, or that could not
+    /// be told before the call to be rewritten, is missing here.
+    pub files_before: Vec<FileContent>,
     pub file_changes: Vec<ProvenanceFileChange>,
     /// The interpreter that ran the code, as it reported itself. `None` for a
     /// command, whose interpreter nobody asked.
@@ -112,6 +118,9 @@ pub fn source_of(tool: &str, args: &serde_json::Value) -> String {
 /// What a producing call runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallSource {
+    /// The tool that runs it. Empty when that is not known before the call,
+    /// and then nothing is known of the files it will rewrite.
+    pub tool: String,
     /// The code or command, or the path a file tool writes.
     pub text: String,
     /// The project file `text` was read from, project-relative, when the call
@@ -123,7 +132,7 @@ impl From<&str> for CallSource {
     fn from(text: &str) -> Self {
         Self {
             text: text.to_owned(),
-            script: None,
+            ..Self::default()
         }
     }
 }
@@ -136,10 +145,17 @@ impl CallSource {
         if text.trim().is_empty() && matches!(tool, "python" | "r") {
             let path = args.get("script_path").and_then(|path| path.as_str());
             if let Some(saved) = path.and_then(|path| saved_script(root, path)) {
-                return saved;
+                return Self {
+                    tool: tool.to_owned(),
+                    ..saved
+                };
             }
         }
-        Self { text, script: None }
+        Self {
+            tool: tool.to_owned(),
+            text,
+            script: None,
+        }
     }
 }
 
@@ -166,6 +182,7 @@ fn saved_script(root: &Path, path: &str) -> Option<CallSource> {
     Some(CallSource {
         text: std::fs::read_to_string(&file).ok()?,
         script: Some(script),
+        ..CallSource::default()
     })
 }
 
@@ -882,6 +899,30 @@ pub fn diff(
     (written, read)
 }
 
+/// What the files that the call is about to read and write again hold now.
+fn contents_to_replace(
+    source: &CallSource,
+    root: &Path,
+    before: &BTreeMap<PathBuf, SystemTime>,
+) -> Vec<FileContent> {
+    let files: Vec<String> = before
+        .keys()
+        .map(|path| workspace_relative(root, path))
+        .collect();
+    let replaced: Vec<String> = crate::script_inputs::opened(
+        &source.tool,
+        &source.text,
+        source.script.as_deref(),
+        root,
+        files.iter(),
+    )
+    .into_iter()
+    .filter(|file| file.as_before && file.may_write)
+    .map(|file| file.path)
+    .collect();
+    checksums(root, replaced.iter(), TOTAL_LIMIT)
+}
+
 /// The workspace state captured before a producing tool call, closed by
 /// [`Capture::finish`] once the call returns. Both halves run the directory
 /// walk on the blocking pool so the agent loop never stalls on I/O.
@@ -893,16 +934,14 @@ pub struct Capture {
     before: BTreeMap<PathBuf, SystemTime>,
     uploads: BTreeMap<PathBuf, SystemTime>,
     preimages: BTreeMap<PathBuf, TextPreimage>,
+    contents: Vec<FileContent>,
 }
 
 impl Capture {
     /// Register the window before the pre-snapshot so concurrent sessions of
     /// the same workspace can tell which of each other's writes are theirs.
     pub async fn begin(root: &Path, scope: Option<&str>, source: impl Into<CallSource>) -> Self {
-        let CallSource {
-            text: source,
-            script,
-        } = source.into();
+        let source = source.into();
         let window = begin_window(root, scope);
         let root = root.to_path_buf();
         let (before, uploads) = {
@@ -911,12 +950,22 @@ impl Capture {
                 .await
                 .unwrap_or_default()
         };
-        let preimages = {
+        let (preimages, contents) = {
             let (before, root, source) = (before.clone(), root.clone(), source.clone());
-            tokio::task::spawn_blocking(move || capture_text_preimages(&before, &root, &source))
-                .await
-                .unwrap_or_default()
+            tokio::task::spawn_blocking(move || {
+                (
+                    capture_text_preimages(&before, &root, &source.text),
+                    contents_to_replace(&source, &root, &before),
+                )
+            })
+            .await
+            .unwrap_or_default()
         };
+        let CallSource {
+            text: source,
+            script,
+            ..
+        } = source;
         Self {
             root,
             source,
@@ -925,6 +974,7 @@ impl Capture {
             before,
             uploads,
             preimages,
+            contents,
         }
     }
 
@@ -947,6 +997,7 @@ impl Capture {
             before,
             uploads,
             preimages,
+            contents,
         } = self;
         let (after, uploads_after) = {
             let root = root.clone();
@@ -991,8 +1042,28 @@ impl Capture {
             .await
             .unwrap_or_default()
         };
-        read.extend(opened);
         read.retain(|path| !written.contains(path));
+        let mut files_before = Vec::new();
+        for file in opened {
+            if written.contains(&file.path) {
+                // Written first, the file is the call's own.
+                let path = root.join(&file.path);
+                if !file.as_before || !before.keys().any(|known| same_path(known, &path)) {
+                    continue;
+                }
+                let identity = relative_identity(&file.path);
+                files_before.extend(
+                    contents
+                        .iter()
+                        .find(|content| relative_identity(&content.path) == identity)
+                        .map(|content| FileContent {
+                            path: file.path.clone(),
+                            ..content.clone()
+                        }),
+                );
+            }
+            read.push(file.path);
+        }
         read.sort();
         read.dedup();
         let file_changes = undo_file_changes(&before, &root, &written, &preimages);
@@ -1004,6 +1075,7 @@ impl Capture {
             success,
             files_written: written,
             files_read: read,
+            files_before,
             file_changes,
             environment: None,
         })
@@ -1095,6 +1167,44 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    #[tokio::test]
+    async fn a_file_read_and_then_rewritten_is_recorded_with_what_it_held() {
+        let root = unique_tmp("rewritten");
+        for name in ["cells.h5ad", "markers.csv", "tmp.csv"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let code = "a = ad.read_h5ad('cells.h5ad')\n\
+                    m = pd.read_csv('markers.csv')\n\
+                    m.to_csv('tmp.csv')\npd.read_csv('tmp.csv')\n\
+                    a.write('cells.h5ad')\na.write('new.h5ad')\nad.read_h5ad('new.h5ad')";
+        let reported = ["cells.h5ad", "new.h5ad", "tmp.csv"].map(str::to_owned);
+        for known in [true, false] {
+            std::fs::write(root.join("cells.h5ad"), "cells.h5ad").unwrap();
+            std::fs::remove_file(root.join("new.h5ad")).ok();
+            let source = if known {
+                CallSource::of(&root, "python", &serde_json::json!({ "code": code }))
+            } else {
+                CallSource::from(code)
+            };
+            let capture = Capture::begin(&root, None, source).await;
+            for name in &reported {
+                std::fs::write(root.join(name), "written by the call").unwrap();
+            }
+            let record = capture.finish("python", "", true, &reported).await.unwrap();
+            assert_eq!(record.files_written, reported);
+            // Neither the file it made nor the one it wrote first.
+            assert_eq!(record.files_read, ["cells.h5ad", "markers.csv"]);
+            let before = FileContent {
+                path: "cells.h5ad".into(),
+                sha256: sha256_hex(b"cells.h5ad"),
+                size_bytes: 10,
+            };
+            let before = if known { vec![before] } else { Vec::new() };
+            assert_eq!(record.files_before, before);
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn only_a_script_the_runtime_would_run_is_read_for_its_code() {
         let parent = unique_tmp("script_source");
@@ -1112,17 +1222,19 @@ mod tests {
             serde_json::json!(7),
         ] {
             let args = serde_json::json!({ "script_path": path });
-            assert_eq!(of("python", args), CallSource::default());
+            let source = of("python", args);
+            assert_eq!((source.text.as_str(), source.script), ("", None));
         }
         // Inline code is what ran, and only the runtimes take a script.
         assert_eq!(
             of("python", serde_json::json!({ "code": "x = 1" })),
-            CallSource::from("x = 1")
+            CallSource {
+                tool: "python".into(),
+                ..CallSource::from("x = 1")
+            }
         );
-        assert_eq!(
-            of("shell", serde_json::json!({ "script_path": "run.py" })),
-            CallSource::default()
-        );
+        let source = of("shell", serde_json::json!({ "script_path": "run.py" }));
+        assert_eq!((source.text.as_str(), source.script), ("", None));
         std::fs::remove_dir_all(&parent).ok();
     }
 
