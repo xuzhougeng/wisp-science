@@ -95,6 +95,9 @@ pub(crate) async fn record(
         let files =
             wisp_runs::execution_outputs::measure_in_background(&root, &files_written, &files_read)
                 .await;
+        let env_hash =
+            wisp_runs::execution_outputs::keep_environment(store, record.environment.as_ref())
+                .await;
         store
             .insert_execution_log(&ExecLog {
                 id: id.clone(),
@@ -109,7 +112,7 @@ pub(crate) async fn record(
                 wall_s: None,
                 files_written,
                 files_read,
-                env_hash: None,
+                env_hash,
             })
             .await?;
         wisp_runs::execution_outputs::keep(store, &id, &files).await;

@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 const MAX_UNDO_TEXT_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_UNDO_CAPTURE_BYTES: u64 = 32 * 1024 * 1024;
+/// What the runtime tools accept as one script.
+const MAX_SAVED_SCRIPT_BYTES: u64 = 1024 * 1024;
 
 /// Reported to `Output::provenance` after a producing tool writes ≥1 file.
 #[derive(Debug, Clone, Default)]
@@ -22,6 +24,9 @@ pub struct ProvenanceRecord {
     pub files_written: Vec<String>,
     pub files_read: Vec<String>,
     pub file_changes: Vec<ProvenanceFileChange>,
+    /// The interpreter that ran the code, as it reported itself. `None` for a
+    /// command, whose interpreter nobody asked.
+    pub environment: Option<wisp_tools::RuntimeEnvironment>,
 }
 
 /// A bounded preimage for undoing one local text-file change.
@@ -102,6 +107,66 @@ pub fn source_of(tool: &str, args: &serde_json::Value) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string()
+}
+
+/// What a producing call runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallSource {
+    /// The code or command, or the path a file tool writes.
+    pub text: String,
+    /// The project file `text` was read from, project-relative, when the call
+    /// ran a saved script by its path.
+    pub script: Option<String>,
+}
+
+impl From<&str> for CallSource {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            script: None,
+        }
+    }
+}
+
+impl CallSource {
+    /// A `python`/`r` call that names a saved script runs what the file holds
+    /// now, so this is read before the call.
+    pub fn of(root: &Path, tool: &str, args: &serde_json::Value) -> Self {
+        let text = source_of(tool, args);
+        if text.trim().is_empty() && matches!(tool, "python" | "r") {
+            let path = args.get("script_path").and_then(|path| path.as_str());
+            if let Some(saved) = path.and_then(|path| saved_script(root, path)) {
+                return saved;
+            }
+        }
+        Self { text, script: None }
+    }
+}
+
+/// A script the runtime tools would run. One they refuse runs nothing, so it
+/// needs no source.
+fn saved_script(root: &Path, path: &str) -> Option<CallSource> {
+    let mut parts = Vec::new();
+    for part in Path::new(path.trim()).components() {
+        match part {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    let script = parts.join("/");
+    if script.is_empty() {
+        return None;
+    }
+    let file = wisp_tools::safety::validate_file_path(root, &script).ok()?;
+    let metadata = std::fs::metadata(&file).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_SAVED_SCRIPT_BYTES {
+        return None;
+    }
+    Some(CallSource {
+        text: std::fs::read_to_string(&file).ok()?,
+        script: Some(script),
+    })
 }
 
 /// Recursive path→mtime map of the workspace, skipping heavy dirs, capped.
@@ -823,6 +888,7 @@ pub fn diff(
 pub struct Capture {
     root: PathBuf,
     source: String,
+    script: Option<String>,
     window: ProducingWindow,
     before: BTreeMap<PathBuf, SystemTime>,
     uploads: BTreeMap<PathBuf, SystemTime>,
@@ -832,7 +898,11 @@ pub struct Capture {
 impl Capture {
     /// Register the window before the pre-snapshot so concurrent sessions of
     /// the same workspace can tell which of each other's writes are theirs.
-    pub async fn begin(root: &Path, scope: Option<&str>, source: &str) -> Self {
+    pub async fn begin(root: &Path, scope: Option<&str>, source: impl Into<CallSource>) -> Self {
+        let CallSource {
+            text: source,
+            script,
+        } = source.into();
         let window = begin_window(root, scope);
         let root = root.to_path_buf();
         let (before, uploads) = {
@@ -842,14 +912,15 @@ impl Capture {
                 .unwrap_or_default()
         };
         let preimages = {
-            let (before, root, source) = (before.clone(), root.clone(), source.to_string());
+            let (before, root, source) = (before.clone(), root.clone(), source.clone());
             tokio::task::spawn_blocking(move || capture_text_preimages(&before, &root, &source))
                 .await
                 .unwrap_or_default()
         };
         Self {
             root,
-            source: source.to_string(),
+            source,
+            script,
             window,
             before,
             uploads,
@@ -871,6 +942,7 @@ impl Capture {
         let Self {
             root,
             source,
+            script,
             window,
             before,
             uploads,
@@ -883,7 +955,10 @@ impl Capture {
                 .unwrap_or_default()
         };
         let finished = window.finish();
-        let (mut written, mut read) = diff(&before, &after, &root, &source);
+        // A saved script is read for what it opens, like one a command runs. A
+        // path that it only mentions is not one it read.
+        let naming = if script.is_some() { "" } else { &source };
+        let (mut written, mut read) = diff(&before, &after, &root, naming);
         retain_unambiguous_writes(&mut written, &after, &root, &source, &finished);
         augment_written_paths(tool, &root, &source, success, &preimages, &mut written);
         union_reported_writes(&mut written, reported);
@@ -891,7 +966,7 @@ impl Capture {
             return None;
         }
         let uploads = unchanged(&uploads, &uploads_after, &root);
-        let code = normalize_path_text(&source);
+        let code = normalize_path_text(naming);
         read.extend(
             uploads
                 .iter()
@@ -908,6 +983,7 @@ impl Capture {
                 crate::script_inputs::opened(
                     &tool,
                     &source,
+                    script.as_deref(),
                     &root,
                     unchanged.iter().chain(&written),
                 )
@@ -929,6 +1005,7 @@ impl Capture {
             files_written: written,
             files_read: read,
             file_changes,
+            environment: None,
         })
     }
 }
@@ -994,6 +1071,59 @@ mod tests {
         let capture = Capture::begin(&root, None, "Rscript plot.R").await;
         assert!(capture.finish("shell", "", true, &[]).await.is_none());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_saved_script_is_recorded_with_its_code_and_what_it_opened() {
+        let root = unique_tmp("script_path");
+        for name in ["counts.csv", "old.csv"] {
+            std::fs::write(root.join(name), "1").unwrap();
+        }
+        std::fs::create_dir_all(root.join("analysis")).unwrap();
+        let code = "x <- read.csv('counts.csv')  # was old.csv\npng('a.png')";
+        std::fs::write(root.join("analysis/plot.R"), code).unwrap();
+        let args = serde_json::json!({ "code": "", "script_path": "./analysis/plot.R" });
+        let source = CallSource::of(&root, "r", &args);
+        assert_eq!(source.script.as_deref(), Some("analysis/plot.R"));
+
+        let capture = Capture::begin(&root, None, source).await;
+        std::fs::write(root.join("a.png"), "png").unwrap();
+        let record = capture.finish("r", "", true, &[]).await.unwrap();
+        assert_eq!(record.source, code);
+        assert_eq!(record.files_written, ["a.png"]);
+        assert_eq!(record.files_read, ["analysis/plot.R", "counts.csv"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn only_a_script_the_runtime_would_run_is_read_for_its_code() {
+        let parent = unique_tmp("script_source");
+        let root = parent.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(parent.join("outside.py"), "secret").unwrap();
+        std::fs::write(root.join("run.py"), "print(1)").unwrap();
+        let of = |tool: &str, args: serde_json::Value| CallSource::of(&root, tool, &args);
+        for path in [
+            serde_json::json!("../outside.py"),
+            serde_json::json!(parent.join("outside.py")),
+            serde_json::json!("missing.py"),
+            serde_json::json!("."),
+            serde_json::json!(""),
+            serde_json::json!(7),
+        ] {
+            let args = serde_json::json!({ "script_path": path });
+            assert_eq!(of("python", args), CallSource::default());
+        }
+        // Inline code is what ran, and only the runtimes take a script.
+        assert_eq!(
+            of("python", serde_json::json!({ "code": "x = 1" })),
+            CallSource::from("x = 1")
+        );
+        assert_eq!(
+            of("shell", serde_json::json!({ "script_path": "run.py" })),
+            CallSource::default()
+        );
+        std::fs::remove_dir_all(&parent).ok();
     }
 
     #[tokio::test]

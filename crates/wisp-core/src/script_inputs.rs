@@ -67,10 +67,12 @@ struct Job {
 }
 
 /// The project-relative files that the code of a `tool` call, and the scripts
-/// it ran, open by a path found in `files`.
+/// it ran, open by a path found in `files`. `script` is the project file the
+/// code was read from, which then counts as opened itself.
 pub(crate) fn opened<'a>(
     tool: &str,
     source: &str,
+    script: Option<&str>,
     root: &Path,
     files: impl Iterator<Item = &'a String>,
 ) -> Vec<String> {
@@ -91,13 +93,16 @@ pub(crate) fn opened<'a>(
         jobs: VecDeque::new(),
         disk: root,
     };
-    scan.jobs.push_back(Job {
-        language,
-        text: source.to_owned(),
-        cwd: root_text,
-        file: None,
-        args: Vec::new(),
-    });
+    match script {
+        Some(script) => scan.follow(&root_text, script, Vec::new()),
+        None => scan.jobs.push_back(Job {
+            language,
+            text: source.to_owned(),
+            cwd: root_text,
+            file: None,
+            args: Vec::new(),
+        }),
+    }
     while let Some(job) = scan.jobs.pop_front() {
         match job.language {
             Language::Shell => Shell::new(&mut scan, &job).run(&job.text),
@@ -1239,7 +1244,7 @@ mod tests {
             std::fs::write(file, text).unwrap();
         }
         let names: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
-        let opened = opened(tool, source, &root, names.iter());
+        let opened = opened(tool, source, None, &root, names.iter());
         std::fs::remove_dir_all(&root).ok();
         opened
     }

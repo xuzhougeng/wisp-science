@@ -48,6 +48,9 @@ pub struct KernelResp {
     /// first. Empty when the cell drew nothing or the worker cannot capture
     /// (older bundled workers omit the field entirely).
     pub plots: Vec<String>,
+    /// The interpreter and its packages after this cell. `None` when the worker
+    /// could not list them or is an older one.
+    pub environment: Option<wisp_tools::RuntimeEnvironment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +101,9 @@ struct RawResp {
     files_written_base: Option<String>,
     #[serde(default)]
     plots: Vec<String>,
+    /// Read leniently: what a cell did must not be lost over its description.
+    #[serde(default)]
+    environment: serde_json::Value,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -544,6 +550,7 @@ async fn read_response<R: AsyncBufRead + Unpin>(
                     files_written: response.files_written,
                     files_written_base: response.files_written_base,
                     plots: response.plots,
+                    environment: serde_json::from_value(response.environment).ok(),
                 });
             }
             other => bail!("unexpected protocol frame '{other}' during execution"),
@@ -884,6 +891,42 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("does not match active request"));
+    }
+
+    #[tokio::test]
+    async fn a_result_keeps_the_reported_environment_and_survives_a_malformed_one() {
+        for (reported, expected) in [
+            (
+                r#"{"language":"r","version":"4.5.1","platform":"x86_64","packages":[{"name":"DESeq2","version":"1.48.0"}]}"#,
+                Some(wisp_tools::RuntimeEnvironment {
+                    language: "r".into(),
+                    version: "4.5.1".into(),
+                    platform: "x86_64".into(),
+                    packages: vec![wisp_tools::RuntimePackage {
+                        name: "DESeq2".into(),
+                        version: "1.48.0".into(),
+                    }],
+                }),
+            ),
+            (r#"{"language":"r","packages":"none"}"#, None),
+            ("null", None),
+        ] {
+            let (reader, mut writer) = duplex(2048);
+            let frame = format!(
+                "{{\"type\":\"result\",\"id\":\"cell-1\",\"stdout\":\"ok\",\"environment\":{reported}}}\n"
+            );
+            writer.write_all(frame.as_bytes()).await.unwrap();
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let response = read_response(
+                &mut BufReader::new(reader),
+                "cell-1",
+                &RuntimeOutput::new(tx),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.stdout, "ok");
+            assert_eq!(response.environment, expected, "{reported}");
+        }
     }
 
     #[tokio::test]

@@ -1756,11 +1756,9 @@ async fn send_message_inner_with_continuation(
     let (prov_handle, prov_tx) = {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<wisp_core::ProvenanceRecord>();
         let store = state.store.clone();
-        let app_data = state.app_data.clone();
         let fid = frame_id.clone();
         let undo_root = ap.root.clone();
         let handle = tokio::spawn(async move {
-            let mut env_hash: Option<String> = None;
             while let Some(rec) = rx.recv().await {
                 if let Some(user_seq) = undo_user_seq {
                     turn_undo::persist_provenance_changes(
@@ -1779,16 +1777,11 @@ async fn send_message_inner_with_continuation(
                     &rec.files_read,
                 )
                 .await;
-                if rec.language != "r" && env_hash.is_none() {
-                    env_hash = capture_env(&store, &app_data).await;
-                }
-                // The current environment snapshot contains Python packages.
-                // Do not attach it to R provenance and imply the wrong library state.
-                let record_env_hash = if rec.language == "r" {
-                    None
-                } else {
-                    env_hash.clone()
-                };
+                let env_hash = wisp_runs::execution_outputs::keep_environment(
+                    &store,
+                    rec.environment.as_ref(),
+                )
+                .await;
                 let cell_index = store.next_cell_index(&fid).await.unwrap_or(0);
                 let e = wisp_store::ExecLog {
                     id: Uuid::new_v4().to_string(),
@@ -1807,7 +1800,7 @@ async fn send_message_inner_with_continuation(
                     wall_s: None,
                     files_written: rec.files_written,
                     files_read: rec.files_read,
-                    env_hash: record_env_hash,
+                    env_hash,
                 };
                 match store.insert_execution_log(&e).await {
                     Ok(()) => wisp_runs::execution_outputs::keep(&store, &e.id, &files).await,

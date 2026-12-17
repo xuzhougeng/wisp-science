@@ -110,6 +110,21 @@ Executions from before this was recorded have no checksums, so their figures are
 at most "likely". An execution known to have left other content is never named.
 The inputs shown are the files that the code, or a script it ran, read, by path.
 
+A saved `.py` or `.R` file that the assistant ran in the Python or R session is
+kept as the code of that step, as it was when it ran, and counts as one of its
+inputs. Files it opens are found the same way as for `Rscript plot.R`.
+
+The environment is what the Python or R session that ran the code reports about
+itself: its version and platform, with the installed packages for Python and the
+loaded ones for R. This holds for any interpreter the session uses, in WSL or
+your own installation as well. **A command is different:** Wisp does not know
+which interpreter `Rscript plot.R` or `python plot.py` started, so its
+environment counts as not recorded, and its figure is at most "likely". To have
+it on record, have the script run in the Python or R session. A Run keeps the
+settings of the context it ran in, not the packages.
+Figures that R or a command made before this was recorded, some of which were
+shown as "Source complete", are "likely" now.
+
 ### When a figure may need redoing
 
 A call that writes a figure or table also keeps the SHA-256 of the project files
@@ -197,7 +212,7 @@ Gaps found on record:
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
-| The code was not kept / the environment was not recorded | The step's record is incomplete |
+| The code was not kept / the environment was not recorded | The step's record is incomplete. A command's environment is never recorded (see How a file is traced to a conversation) |
 | Changed since it was declared / no longer in the project | A starting file differs from, or is missing since, its declaration |
 
 What the assistant itself could not confirm, such as a threshold or sample size

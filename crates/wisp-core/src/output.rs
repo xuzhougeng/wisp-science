@@ -295,6 +295,9 @@ pub struct ToolEnvAdapter<'a> {
     /// drained unconditionally after every tool call so a stale report can
     /// never leak into the next call's record.
     reported_writes: std::sync::Mutex<Vec<String>>,
+    /// The interpreter that ran the in-flight tool call; drained with
+    /// `reported_writes`, for the same reason.
+    reported_environment: std::sync::Mutex<Option<wisp_tools::RuntimeEnvironment>>,
     /// A PreToolUse hook asked for approval of the in-flight call.
     hook_ask: std::sync::atomic::AtomicBool,
 }
@@ -307,6 +310,7 @@ impl<'a> ToolEnvAdapter<'a> {
             cancel: None,
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
+            reported_environment: Default::default(),
             hook_ask: Default::default(),
         }
     }
@@ -322,6 +326,7 @@ impl<'a> ToolEnvAdapter<'a> {
             cancel: Some(cancel),
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
+            reported_environment: Default::default(),
             hook_ask: Default::default(),
         }
     }
@@ -339,6 +344,13 @@ impl<'a> ToolEnvAdapter<'a> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         )
+    }
+    /// Drain the environment reported for the current tool call.
+    pub(crate) fn take_reported_environment(&self) -> Option<wisp_tools::RuntimeEnvironment> {
+        self.reported_environment
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
     /// Let long-running tools see that the host has queued mid-turn guidance
     /// without draining it. The agent loop still injects at the iteration
@@ -432,6 +444,12 @@ impl<'a> wisp_tools::ToolEnv for ToolEnvAdapter<'a> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .extend(paths.iter().cloned());
+    }
+    fn report_environment(&self, environment: &wisp_tools::RuntimeEnvironment) {
+        *self
+            .reported_environment
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(environment.clone());
     }
     fn turn_id(&self) -> Option<&str> {
         self.out.turn_id()

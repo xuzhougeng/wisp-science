@@ -5,6 +5,24 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The interpreter that ran a tool call, as it described itself right after.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RuntimeEnvironment {
+    /// `python` or `r`.
+    pub language: String,
+    pub version: String,
+    #[serde(default)]
+    pub platform: String,
+    /// Python names the installed distributions, R the loaded namespaces.
+    pub packages: Vec<RuntimePackage>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RuntimePackage {
+    pub name: String,
+    pub version: String,
+}
+
 /// A host-side bridge that lets a just-presented MCP App call tools on the
 /// same MCP Server that produced it (MCP Apps `serverTools`). The desktop host
 /// registers the handle when a `Presentation { kind: "mcp_app" }` flows to the
@@ -328,6 +346,9 @@ pub trait ToolEnv: Send + Sync {
     /// Paths an interpreter reported writing during the current tool call.
     /// Default: dropped — hosts that do not track attribution lose nothing.
     fn report_written_paths(&self, _paths: &[String]) {}
+    /// The interpreter that ran the current tool call. Default: dropped, so a
+    /// host never has to guess which environment some code ran in.
+    fn report_environment(&self, _environment: &RuntimeEnvironment) {}
     /// Host-owned id of the in-flight user-visible turn. Browser tools use it
     /// to attribute newly created tabs; CLI and tests leave this unset.
     fn turn_id(&self) -> Option<&str> {

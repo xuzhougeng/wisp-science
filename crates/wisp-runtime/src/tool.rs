@@ -495,6 +495,9 @@ async fn run_runtime(
                 }
                 Some(RuntimeEvent::Finished(Ok(response))) => {
                     report_runtime_writes(env, &key.context_id, &response);
+                    if let Some(environment) = &response.environment {
+                        env.report_environment(environment);
+                    }
                     let success = response.error.is_none();
                     return ToolResult {
                         success,
@@ -1056,6 +1059,7 @@ mod tests {
     struct RecordingEnv {
         root: PathBuf,
         reported: Mutex<Vec<Vec<String>>>,
+        environments: Mutex<Vec<wisp_tools::RuntimeEnvironment>>,
     }
 
     #[async_trait::async_trait]
@@ -1070,12 +1074,16 @@ mod tests {
         fn report_written_paths(&self, paths: &[String]) {
             self.reported.lock().unwrap().push(paths.to_vec());
         }
+        fn report_environment(&self, environment: &wisp_tools::RuntimeEnvironment) {
+            self.environments.lock().unwrap().push(environment.clone());
+        }
     }
 
     fn recording_env(root: PathBuf) -> RecordingEnv {
         RecordingEnv {
             root,
             reported: Mutex::new(Vec::new()),
+            environments: Mutex::new(Vec::new()),
         }
     }
 
@@ -1129,6 +1137,11 @@ mod tests {
                         "required runtime objects are missing: {}",
                         missing.join(", ")
                     )
+                }),
+                environment: Some(wisp_tools::RuntimeEnvironment {
+                    language: "r".into(),
+                    version: "4.5.1".into(),
+                    ..Default::default()
                 }),
                 ..KernelResp::default()
             })
@@ -1205,6 +1218,9 @@ mod tests {
             .content
             .contains(&format!("generation={}", runtime.generation)));
         assert!(result.content.ends_with("executed"));
+        let environments = env.environments.lock().unwrap().clone();
+        assert_eq!(environments.len(), 1);
+        assert_eq!(environments[0].version, "4.5.1");
         assert_eq!(
             *launcher.seen.lock().unwrap(),
             vec![(

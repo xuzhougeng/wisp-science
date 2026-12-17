@@ -212,7 +212,7 @@ pub async fn lineage_summary(
             };
         }
     } else if let Some(execution) = &execution {
-        environment |= execution.log.env_hash.is_some();
+        environment |= execution.log.environment_known();
         input_labels = execution.log.files_read.clone();
         code_labels = vec![format!(
             "{} #{}",
@@ -439,15 +439,22 @@ mod tests {
         // Matched by path and time alone, so never exact.
         assert_eq!(summary.quality, LineageConfidence::Likely);
 
+        let left = |content: &str| crate::ExecutionFile {
+            path: "figures/a.png".into(),
+            sha256: content.repeat(64),
+            size_bytes: 8,
+        };
         store
-            .record_execution_outputs(
-                "cell",
-                &[crate::ExecutionFile {
-                    path: "figures/a.png".into(),
-                    sha256: "b".repeat(64),
-                    size_bytes: 8,
-                }],
-            )
+            .record_execution_outputs("cell", &[left("a")])
+            .await
+            .unwrap();
+        // The content matches, but nobody recorded what the code ran in.
+        let summary = lineage_summary(&store, &binding).await.unwrap();
+        assert!(!summary.environment_captured);
+        assert_eq!(summary.quality, LineageConfidence::Likely);
+
+        store
+            .record_execution_outputs("cell", &[left("b")])
             .await
             .unwrap();
         // It is known now that this code left something else there.

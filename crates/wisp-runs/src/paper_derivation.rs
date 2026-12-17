@@ -815,13 +815,7 @@ impl<'a> Trace<'a> {
             if log.source.trim().is_empty() {
                 self.gap(GapCode::CodeMissing, path);
             }
-            // The store reads an environment that was never recorded back
-            // as an empty hash.
-            if log
-                .env_hash
-                .as_deref()
-                .is_none_or(|hash| hash.trim().is_empty())
-            {
+            if !log.environment_known() {
                 self.gap(GapCode::EnvironmentMissing, path);
             }
         }
@@ -1411,6 +1405,25 @@ mod tests {
         read: &[&str],
         files: &[(&str, &[u8])],
     ) {
+        execute_in(
+            project,
+            id,
+            ("python", Some("environment")),
+            source,
+            read,
+            files,
+        )
+        .await;
+    }
+
+    async fn execute_in(
+        project: &Project,
+        id: &str,
+        (language, environment): (&str, Option<&str>),
+        source: &str,
+        read: &[&str],
+        files: &[(&str, &[u8])],
+    ) {
         for (path, content) in files {
             project.write(path, content);
         }
@@ -1421,8 +1434,13 @@ mod tests {
                 id: id.into(),
                 frame_id: "f".into(),
                 cell_index: project.store.next_cell_index("f").await.unwrap(),
-                tool: "python".into(),
-                language: "python".into(),
+                tool: if language == "bash" {
+                    "shell"
+                } else {
+                    language
+                }
+                .into(),
+                language: language.into(),
                 source: source.into(),
                 stdout: String::new(),
                 stderr: String::new(),
@@ -1430,7 +1448,7 @@ mod tests {
                 wall_s: None,
                 files_written: written.clone(),
                 files_read: read.iter().map(|path| (*path).to_owned()).collect(),
-                env_hash: Some("environment".into()),
+                env_hash: environment.map(str::to_owned),
             })
             .await
             .unwrap();
@@ -1664,6 +1682,87 @@ mod tests {
         assert_eq!(later.derivation.level, Level::Closed);
         assert_eq!(later.derivation.steps[1].does, "Differential expression");
         assert_eq!(later.derivation.premises[0].sha256, premise.sha256);
+    }
+
+    #[tokio::test]
+    async fn a_chain_closes_only_in_an_environment_that_is_really_on_record() {
+        let origins = json!({
+            "origins": [{ "path": "data/counts.csv", "what": "From the core" }],
+        });
+        let reported = wisp_tools::RuntimeEnvironment {
+            language: "r".into(),
+            version: "4.5.1".into(),
+            ..Default::default()
+        };
+        for (language, environment, level) in [
+            ("r", Some(&reported), Level::Closed),
+            ("r", None, Level::LastStep),
+            // Records from before named the app's own Python for a command.
+            ("bash", Some(&reported), Level::LastStep),
+        ] {
+            let project = Project::new().await;
+            project.write("data/counts.csv", b"gene,n\nA,1\n");
+            let hash = execution_outputs::keep_environment(&project.store, environment).await;
+            assert_eq!(hash.is_some(), environment.is_some());
+            execute_in(
+                &project,
+                "plot",
+                (language, hash.as_deref()),
+                "plot data/counts.csv",
+                &["data/counts.csv"],
+                &[("figures/a.png", b"png")],
+            )
+            .await;
+            let figure = project.place(&["figures/a.png"], Place::default()).await;
+            let outcome = derived(&project, &figure, origins.clone()).await;
+            assert_eq!(outcome.derivation.level, level, "{language}");
+            let gaps: &[(GapCode, &str)] = if level == Level::Closed {
+                &[]
+            } else {
+                &[(GapCode::EnvironmentMissing, "figures/a.png")]
+            };
+            assert_eq!(found(&outcome), gaps, "{language}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_figure_of_a_saved_script_closes_like_one_of_inline_code() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        project.write(
+            "plot.R",
+            b"x <- read.csv('data/counts.csv')\npng('figures/a.png')",
+        );
+        let source = wisp_core::provenance::CallSource::of(
+            &project.root,
+            "r",
+            &json!({ "script_path": "plot.R" }),
+        );
+        let capture = wisp_core::provenance::Capture::begin(&project.root, Some("f"), source).await;
+        project.write("figures/a.png", b"png");
+        let record = capture.finish("r", "", true, &[]).await.unwrap();
+        let read: Vec<&str> = record.files_read.iter().map(String::as_str).collect();
+        execute_in(
+            &project,
+            "plot",
+            ("r", Some("environment")),
+            &record.source,
+            &read,
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+
+        let first = derived(&project, &figure, json!({})).await;
+        assert_eq!(
+            found(&first),
+            [(GapCode::InputUnexplained, "data/counts.csv")]
+        );
+        let origins = json!({
+            "origins": [{ "path": "data/counts.csv", "what": "From the core" }],
+        });
+        let closed = derived(&project, &figure, origins).await;
+        assert_eq!(closed.derivation.level, Level::Closed);
     }
 
     #[tokio::test]

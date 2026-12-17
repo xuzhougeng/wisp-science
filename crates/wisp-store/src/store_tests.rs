@@ -9502,12 +9502,13 @@ async fn provenance_roundtrip() {
     let store = Store::open(&tmp).await.unwrap();
     store.create_project("p1", "proj", "").await.unwrap();
     store.create_frame("f1", "p1", "OPERON", "m").await.unwrap();
-    store
-        .record_env_snapshot(
-            "h1",
-            Some("kernel"),
-            r#"[{"name":"numpy","version":"1.0"}]"#,
-        )
+    let snapshot = serde_json::json!({
+        "language": "python",
+        "version": "3.12.4",
+        "packages": [{"name": "numpy", "version": "1.0"}],
+    });
+    let env_hash = store
+        .record_env_snapshot(Some("Python 3.12.4"), &snapshot)
         .await
         .unwrap();
     let e = ExecLog {
@@ -9523,7 +9524,7 @@ async fn provenance_roundtrip() {
         wall_s: Some(1.5),
         files_written: vec!["out/fig.png".into()],
         files_read: vec!["data.csv".into()],
-        env_hash: Some("h1".into()),
+        env_hash: Some(env_hash.clone()),
     };
     store.insert_execution_log(&e).await.unwrap();
     let got = store
@@ -9563,15 +9564,27 @@ async fn provenance_roundtrip() {
         .await
         .unwrap()
         .is_none());
+    assert_eq!(got.env_hash.as_deref(), Some(env_hash.as_str()));
+    assert!(got.environment_known());
     assert_eq!(
+        store.get_env_snapshot(&env_hash).await.unwrap(),
+        Some((
+            Some("Python 3.12.4".into()),
+            r#"[{"name":"numpy","version":"1.0"}]"#.into()
+        ))
+    );
+    // The same environment is kept once, another one beside it.
+    assert_eq!(
+        store.record_env_snapshot(None, &snapshot).await.unwrap(),
+        env_hash
+    );
+    let other = serde_json::json!({"language": "r", "version": "4.5.1", "packages": []});
+    assert_ne!(
         store
-            .get_env_snapshot("h1")
+            .record_env_snapshot(Some("R 4.5.1"), &other)
             .await
-            .unwrap()
-            .unwrap()
-            .0
-            .as_deref(),
-        Some("kernel")
+            .unwrap(),
+        env_hash
     );
     assert!(store
         .frame_written_paths("f1")
@@ -9579,6 +9592,49 @@ async fn provenance_roundtrip() {
         .unwrap()
         .contains("out/fig.png"));
     let _ = std::fs::remove_file(&tmp);
+}
+
+#[tokio::test]
+async fn an_environment_nobody_recorded_is_not_read_back_as_known() {
+    let store = Store::open(std::path::Path::new(":memory:")).await.unwrap();
+    store.create_project("p", "proj", "").await.unwrap();
+    store.create_frame("f", "p", "OPERON", "m").await.unwrap();
+    for (index, (language, env_hash, known)) in [
+        ("r", None, false),
+        ("r", Some("r-env"), true),
+        ("python", None, false),
+        // What the app guessed for commands before it stopped guessing.
+        ("bash", Some("python-env"), false),
+        ("bash", None, false),
+        // A file tool ran no code.
+        ("text", None, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("out/{index}.csv");
+        store
+            .insert_execution_log(&ExecLog {
+                id: format!("e{index}"),
+                frame_id: "f".into(),
+                cell_index: index as i64,
+                tool: "tool".into(),
+                language: language.into(),
+                exit_status: "ok".into(),
+                files_written: vec![path.clone()],
+                env_hash: env_hash.map(str::to_owned),
+                ..ExecLog::default()
+            })
+            .await
+            .unwrap();
+        let log = store
+            .find_provenance_by_path("f", &path)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(log.env_hash.as_deref(), env_hash, "{language}");
+        assert_eq!(log.environment_known(), known, "{language} {env_hash:?}");
+    }
 }
 
 #[tokio::test]

@@ -298,6 +298,37 @@ class KernelWorkerTests(unittest.TestCase):
             finally:
                 self._close(worker)
 
+    def test_a_result_describes_the_interpreter_and_what_is_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = self._spawn(cwd=tmp)
+            try:
+                first = self._exec(worker, "x = 1", rid="first")["environment"]
+                self.assertEqual(first["language"], "python")
+                self.assertEqual(first["version"], sys.version.split()[0])
+                self.assertTrue(first["platform"])
+                names = [package["name"].lower() for package in first["packages"]]
+                self.assertEqual(names, sorted(set(names)))
+
+                # Installed while the worker runs, beside one with an unusable name.
+                for folder, name in [("demo-2.1", "wisp-demo"), ("bad-1", "bad\udcff")]:
+                    info = Path(tmp, "site-packages", f"{folder}.dist-info")
+                    info.mkdir(parents=True)
+                    info.joinpath("METADATA").write_bytes(
+                        f"Metadata-Version: 2.1\nName: {name}\nVersion: 2.1\n".encode(
+                            "utf-8", "surrogateescape"
+                        )
+                    )
+                second = self._exec(
+                    worker,
+                    "import sys; sys.path.append('site-packages')",
+                    rid="second",
+                )["environment"]
+                self.assertIn({"name": "wisp-demo", "version": "2.1"}, second["packages"])
+                for package in second["packages"]:
+                    package["name"].encode("utf-8", "strict")
+            finally:
+                self._close(worker)
+
     def test_readonly_open_is_not_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "a.txt").write_text("hi", encoding="utf-8")

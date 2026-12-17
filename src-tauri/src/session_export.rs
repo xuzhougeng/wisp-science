@@ -379,40 +379,6 @@ fn parse_pip_list(json: &str) -> Vec<PipPkg> {
     serde_json::from_str::<Vec<PipPkg>>(json).unwrap_or_default()
 }
 
-/// Capture the kernel venv's package list once; store it hashed; return the hash.
-/// Non-fatal: any failure returns `None` and the Environment panel shows "unavailable".
-pub(super) async fn capture_env(
-    store: &wisp_store::Store,
-    app_data: &std::path::Path,
-) -> Option<String> {
-    let venv = app_data.join("python").join(".venv");
-    let python = wisp_runtime::PythonEnv { venv }.python();
-    let uv = wisp_runtime::PythonEnv::find_uv()?;
-    let mut command = tokio::process::Command::new(&uv);
-    command
-        .args(["pip", "list", "--format=json", "--python"])
-        .arg(&python);
-    wisp_tools::process::hide_console_async(&mut command);
-    let out = command.output().await.ok()?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return None;
-    }
-    let json = String::from_utf8_lossy(&out.stdout).into_owned();
-    let packages = parse_pip_list(&json);
-    if packages.is_empty() {
-        return None;
-    }
-    let packages_json = serde_json::to_string(&packages).ok()?;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&packages_json, &mut h);
-    let hash = format!("{:016x}", std::hash::Hasher::finish(&h));
-    store
-        .record_env_snapshot(&hash, Some("kernel"), &packages_json)
-        .await
-        .ok()?;
-    Some(hash)
-}
-
 /// Provenance for a produced artifact, addressed by workspace path. `None` when the
 /// path has no recorded producing cell (uploads, pre-feature figures) → empty modal.
 #[tauri::command]

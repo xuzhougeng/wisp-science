@@ -199,7 +199,7 @@ use file_browser::{
     read_file, read_file_at, read_file_bytes, read_remote_file, read_remote_file_bytes,
     read_web_preview_bytes_at, rename_entry, save_file, search_files, FileContent,
 };
-use session_export::{capture_env, export_session, get_artifact_provenance};
+use session_export::{export_session, get_artifact_provenance};
 use session_import::import_session_archive;
 #[cfg(test)]
 use skill_commands::{copy_dir_recursive, validate_skill_name};
