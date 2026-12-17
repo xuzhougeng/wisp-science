@@ -28,6 +28,21 @@ only if the list disagrees. A card that draws nothing (dismissed, or folded into
 its submission row) reads nothing. A failed read is still retried after five
 seconds.
 
+## What a job is started with
+
+On this computer outside Windows, in WSL and over SSH, the job's script sets
+`PYTHONPATH`, `R_PROFILE_USER` and `WISP_RUN_REPORT_DIR` before your command, so
+that the Python and R it starts write down their version and packages. What you
+had set stays in effect. [Publication evidence](publication-evidence.md) says
+what is recorded and when it is not.
+
+### 作业启动时带了什么
+
+在本机（Windows 除外）、WSL 和 SSH 上，作业脚本会在你的命令之前设置
+`PYTHONPATH`、`R_PROFILE_USER` 和 `WISP_RUN_REPORT_DIR`，让作业启动的 Python 和 R
+记下自己的版本和包。你原有的设置继续生效。记录了什么、什么情况下记不到，见
+[Publication evidence](publication-evidence.md)。
+
 ## Move a Run to the background
 
 While a turn waits on a Run (`monitor_run`, or `run_in_context` with
