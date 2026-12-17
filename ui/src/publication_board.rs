@@ -44,6 +44,16 @@ pub(crate) struct BoardState {
     pub removing: RwSignal<Option<String>>,
     /// The last export, with the version it was made from.
     pub exported: RwSignal<Option<(String, PaperExportInfo)>>,
+    /// The items whose derivation is being checked.
+    pub checking: RwSignal<Vec<String>>,
+    /// The items whose derivation is unfolded.
+    pub derivation_open: RwSignal<Vec<String>>,
+    /// The items whose check failed, with the files they had, so that it is
+    /// not asked for again and again without anybody asking.
+    unanswered: StoredValue<Vec<(String, Vec<String>)>>,
+    /// Checks that came back and are not on the board yet, each with the
+    /// files it is about.
+    arrived: RwSignal<Vec<(Vec<String>, PaperDerivationInfo)>>,
     pub on_preview: OpenPreview,
 }
 
@@ -70,6 +80,10 @@ impl BoardState {
             new_title: create_rw_signal(String::new()),
             removing: create_rw_signal(None),
             exported: create_rw_signal(None),
+            checking: create_rw_signal(Vec::new()),
+            derivation_open: create_rw_signal(Vec::new()),
+            unanswered: store_value(Vec::new()),
+            arrived: create_rw_signal(Vec::new()),
             on_preview,
         }
     }
@@ -174,6 +188,164 @@ impl BoardState {
                     }
                 }
             });
+        });
+    }
+
+    /// Has these figures and tables of `revision` checked against the records
+    /// as they are now; what the assistant stated before stands. The board
+    /// stays usable meanwhile. `quiet` keeps a failure off the page, for a
+    /// check nobody asked for.
+    fn check_derivations(self, revision: String, items: Vec<String>, quiet: bool) {
+        let items: Vec<String> = self.checking.with_untracked(|checking| {
+            items
+                .into_iter()
+                .filter(|item| !checking.contains(item))
+                .collect()
+        });
+        if items.is_empty() || revision.is_empty() {
+            return;
+        }
+        let asked = revision.clone();
+        let files_now = move |items: &[String]| -> Vec<Option<Vec<String>>> {
+            self.workspace
+                .try_with_untracked(|workspace| {
+                    let shown = workspace.as_ref().filter(|workspace| {
+                        workspace
+                            .revision
+                            .as_ref()
+                            .is_some_and(|shown| shown.id == revision)
+                    });
+                    items
+                        .iter()
+                        .map(|item| shown.map(|workspace| item_files(workspace, item)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let before = files_now(&items);
+        self.checking
+            .update(|checking| checking.extend(items.iter().cloned()));
+        if !quiet {
+            self.error.set(None);
+        }
+        spawn_local(async move {
+            let args = to_value(&serde_json::json!({ "revisionId": asked, "itemIds": items }))
+                .unwrap_or(JsValue::UNDEFINED);
+            let answer = invoke_checked("check_paper_derivations", args)
+                .await
+                .map_err(error_text)
+                .and_then(|value| {
+                    serde_wasm_bindgen::from_value::<Vec<PaperDerivationInfo>>(value)
+                        .map_err(|error| error.to_string())
+                });
+            self.checking
+                .try_update(|checking| checking.retain(|item| !items.contains(item)));
+            self.unanswered.try_update_value(|unanswered| {
+                unanswered.retain(|(item, _)| !items.contains(item))
+            });
+            let checked = match answer {
+                Ok(checked) => checked,
+                Err(message) => {
+                    self.unanswered.try_update_value(|unanswered| {
+                        unanswered.extend(
+                            items
+                                .iter()
+                                .cloned()
+                                .zip(before)
+                                .filter_map(|(item, files)| Some((item, files?))),
+                        );
+                    });
+                    if !quiet {
+                        self.error.try_set(Some(message));
+                    }
+                    return;
+                }
+            };
+            // An item that took other files while this ran is left as it is:
+            // the answer is about the earlier ones.
+            let fresh: Vec<(Vec<String>, PaperDerivationInfo)> = items
+                .iter()
+                .zip(before)
+                .zip(files_now(&items))
+                .filter(|((_, before), now)| before == now)
+                .filter_map(|((item, files), _)| {
+                    let found = checked.iter().find(|found| &found.item_id == item)?;
+                    Some((files?, found.clone()))
+                })
+                .collect();
+            if !fresh.is_empty() {
+                self.arrived.try_update(|arrived| arrived.extend(fresh));
+            }
+        });
+    }
+
+    /// Has a draft's figures and tables checked by themselves once they have
+    /// files nobody checked: a result just added, a file taken again, or a
+    /// paper from before this was done without asking.
+    pub(crate) fn watch_derivations(self) {
+        create_effect(move |_| {
+            let (revision, wanted) = self.workspace.with(|workspace| {
+                workspace
+                    .as_ref()
+                    .map_or_else(Default::default, |workspace| {
+                        (
+                            workspace
+                                .revision
+                                .as_ref()
+                                .map(|revision| revision.id.clone())
+                                .unwrap_or_default(),
+                            unchecked(workspace),
+                        )
+                    })
+            });
+            let wanted: Vec<String> = self.unanswered.with_value(|unanswered| {
+                wanted
+                    .into_iter()
+                    .filter(|entry| !unanswered.contains(entry))
+                    .map(|(item, _)| item)
+                    .collect()
+            });
+            self.check_derivations(revision, wanted, true);
+        });
+        // An answer draws the board again, which would take a title away from
+        // under the person typing it: it waits until that is done.
+        create_effect(move |_| {
+            if self.renaming.with(Option::is_some) || self.arrived.with(Vec::is_empty) {
+                return;
+            }
+            // Shown after this effect has run: an effect that writes what it
+            // watches is not told of the next change.
+            spawn_local(async move { self.show_arrived() });
+        });
+    }
+
+    fn show_arrived(self) {
+        if self
+            .renaming
+            .try_with_untracked(Option::is_some)
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let arrived = self
+            .arrived
+            .try_update_untracked(std::mem::take)
+            .unwrap_or_default();
+        if arrived.is_empty() {
+            return;
+        }
+        self.workspace.try_update(|workspace| {
+            let Some(workspace) = workspace else {
+                return;
+            };
+            for (files, found) in arrived {
+                if item_files(workspace, &found.item_id) == files {
+                    workspace
+                        .derivations
+                        .retain(|kept| kept.item_id != found.item_id);
+                    workspace.derivations.push(found);
+                }
+            }
         });
     }
 
@@ -369,6 +541,49 @@ fn gaps_by_source(
 
 fn is_on_board(kind: &str) -> bool {
     matches!(kind, "figure" | "table" | "supplement")
+}
+
+/// The files an item has in the paper, each by its exact content.
+fn item_files(workspace: &PublicationWorkspaceInfo, item: &str) -> Vec<String> {
+    let mut files: Vec<String> = workspace
+        .bindings
+        .iter()
+        .filter(|binding| {
+            binding.item_id.as_deref() == Some(item)
+                && binding.source_kind == "artifact_version"
+                && binding.selection_state == "selected"
+        })
+        .map(|binding| binding.source_id.clone())
+        .collect();
+    files.sort_unstable();
+    files
+}
+
+/// The figures and tables of a draft whose derivation was never checked, or
+/// was checked for other files than they have now, each with its files. One
+/// without a file has nothing to derive.
+fn unchecked(workspace: &PublicationWorkspaceInfo) -> Vec<(String, Vec<String>)> {
+    let draft = workspace
+        .revision
+        .as_ref()
+        .is_some_and(|revision| revision.state == "draft");
+    if !draft {
+        return Vec::new();
+    }
+    workspace
+        .items
+        .iter()
+        .filter(|item| is_on_board(&item.kind))
+        .filter(|item| {
+            workspace
+                .derivations
+                .iter()
+                .find(|derivation| derivation.item_id == item.id)
+                .is_none_or(|derivation| derivation.stale)
+        })
+        .map(|item| (item.id.clone(), item_files(workspace, &item.id)))
+        .filter(|(_, files)| !files.is_empty())
+        .collect()
 }
 
 fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
@@ -666,7 +881,7 @@ fn paper_card(
         first,
         last,
     } = card;
-    let derivation = derivation_view(locale, derivation, file.is_some());
+    let derivation = derivation_view(locale, state, &item.id, derivation, file.is_some(), draft);
     let id = store_value(item.id.clone());
     let title = store_value(item.title.clone());
     let changed = store_value(changed);
@@ -844,22 +1059,75 @@ fn paper_card(
 /// is missing. The level comes from the host's check, never from here.
 fn derivation_view(
     locale: Locale,
+    state: BoardState,
+    item: &str,
     derivation: Option<PaperDerivationInfo>,
     has_file: bool,
+    draft: bool,
 ) -> View {
+    let id = store_value(item.to_owned());
+    let checking = move || {
+        state
+            .checking
+            .with(|checking| checking.contains(&id.get_value()))
+    };
+    let check = move |_| {
+        state.check_derivations(
+            state.revision_id.get_untracked(),
+            vec![id.get_value()],
+            false,
+        )
+    };
     let Some(derivation) = derivation else {
         return has_file
             .then(|| {
                 view! {
-                    <span class="paper-derivation is-unchecked" data-testid="paper-derivation"
-                        data-level="unchecked"
-                        title=t(locale, "publication.derivation.unchecked_hint")>
-                        {t(locale, "publication.derivation.unchecked")}
-                    </span>
+                    <div class="paper-derivation-unchecked">
+                        <span class="paper-derivation is-unchecked" data-testid="paper-derivation"
+                            data-level="unchecked"
+                            title=t(locale, "publication.derivation.unchecked_hint")>
+                            {move || t(locale, if checking() {
+                                "publication.derivation.checking"
+                            } else {
+                                "publication.derivation.unchecked"
+                            })}
+                        </span>
+                        {draft.then(|| view! {
+                            <button type="button" class="paper-derivation-check"
+                                data-testid="paper-derivation-check"
+                                hidden=checking on:click=check>
+                                {t(locale, "publication.derivation.check")}
+                            </button>
+                        })}
+                    </div>
                 }
             })
             .into_view();
     };
+    // The board is drawn again after every change, a check among them.
+    let unfolded = state
+        .derivation_open
+        .with_untracked(|open| open.contains(&id.get_value()));
+    // The event comes later than the click, when this card may be gone.
+    let unfolding = item.to_owned();
+    let unfold = move |event: ev::Event| {
+        let shown = event_target::<web_sys::Element>(&event).has_attribute("open");
+        state.derivation_open.try_update_untracked(|open| {
+            open.retain(|item| *item != unfolding);
+            if shown {
+                open.push(unfolding.clone());
+            }
+        });
+    };
+    let checked_at = Some(format_relative_time(derivation.checked_at, locale))
+        .filter(|when| !when.is_empty())
+        .map(|when| {
+            tf(
+                locale,
+                "publication.derivation.checked_at",
+                &[("when", &when)],
+            )
+        });
     let (missing, open) = gaps_by_source(&derivation);
     let count = if missing.is_empty() {
         t(locale, "publication.derivation.no_gaps")
@@ -873,13 +1141,29 @@ fn derivation_view(
     let level = derivation.level.clone();
     view! {
         <details class="paper-derivation" data-testid="paper-derivation"
-            data-level=level.clone() data-stale=derivation.stale.to_string()>
+            data-level=level.clone() data-stale=derivation.stale.to_string()
+            data-checking=move || checking().to_string()
+            open=unfolded on:toggle=unfold>
             <summary title=t(locale, &format!("publication.derivation.level_hint.{level}"))>
                 {compose_icon("research-trail")}
                 <span>{t(locale, &format!("publication.derivation.level.{level}"))}</span>
                 <span class="paper-derivation-count" data-testid="paper-derivation-count">{count}</span>
             </summary>
             <div class="paper-derivation-body">
+                <div class="paper-derivation-checked">
+                    <span data-testid="paper-derivation-checked">{checked_at}</span>
+                    {draft.then(|| view! {
+                        <button type="button" class="paper-derivation-check"
+                            data-testid="paper-derivation-check"
+                            disabled=checking on:click=check>
+                            {move || t(locale, if checking() {
+                                "publication.derivation.checking"
+                            } else {
+                                "publication.derivation.recheck"
+                            })}
+                        </button>
+                    })}
+                </div>
                 {derivation.stale.then(|| view! {
                     <div class="paper-derivation-stale" data-testid="paper-derivation-stale">
                         {t(locale, "publication.derivation.stale")}
@@ -1291,6 +1575,50 @@ mod tests {
         // A figure nobody derived has none, whatever its source says.
         assert!(cards[1].derivation.is_none());
         assert_eq!(cards[1].standing, Standing::Exact);
+    }
+
+    #[test]
+    fn a_draft_has_its_unchecked_figures_checked_and_a_finalized_version_none() {
+        let paper = |state: &str| {
+            workspace(serde_json::json!({
+                "publication": null, "readiness": null, "effective_capability_level": null,
+                "revision": {
+                    "id": "r", "publication_id": "p", "parent_revision_id": null,
+                    "revision_number": 1, "label": "Submission", "state": state,
+                    "capability_level": "traceable", "manifest_sha256": null,
+                    "frozen_at": null, "published_at": null,
+                },
+                "items": [
+                    item("f1", "figure", "Figure 1", 0), item("f2", "figure", "Figure 2", 1),
+                    item("f3", "figure", "Figure 3", 2), item("f4", "figure", "Figure 4", 3),
+                    item("t1", "table", "Table 1", 4), item("s1", "section", "Results", 5),
+                ],
+                "bindings": [
+                    binding("a", "f1", "selected"), binding("b", "f2", "selected"),
+                    // One figure in two formats, and a file that was taken out.
+                    binding("c2", "f3", "selected"), binding("c1", "f3", "selected"),
+                    binding("c0", "f3", "rejected"),
+                    binding("e", "s1", "selected"),
+                ],
+                "derivations": [
+                    { "item_id": "f1", "level": "closed", "stale": false },
+                    { "item_id": "f2", "level": "closed", "stale": true },
+                ],
+            }))
+        };
+        // Checked for its files, without a file, and no figure or table:
+        // these are left alone.
+        assert_eq!(
+            unchecked(&paper("draft")),
+            [
+                ("f2".to_owned(), vec!["version-b".to_owned()]),
+                (
+                    "f3".to_owned(),
+                    vec!["version-c1".to_owned(), "version-c2".to_owned()]
+                ),
+            ]
+        );
+        assert!(unchecked(&paper("frozen")).is_empty());
     }
 
     #[test]

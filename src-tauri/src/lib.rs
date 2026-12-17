@@ -8472,6 +8472,7 @@ pub fn run() {
             publication_commands::place_paper_result,
             publication_commands::change_paper_item,
             publication_commands::change_paper_evidence,
+            publication_commands::check_paper_derivations,
             publication_commands::export_paper,
             publication_commands::paper_conversation,
             publication_capsule::build_publication_capsule,

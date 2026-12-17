@@ -20,7 +20,7 @@ use wisp_store::publication_lineage::{environment_captured, recorded_execution};
 use wisp_store::{
     logical_artifact_id, same_workspace_path, workspace_path_of, ArtifactCaptureTiming,
     ArtifactVersionContext, EvidenceBinding, EvidenceSelectionState, EvidenceSourceKind, ExecLog,
-    ExternalResource, PublicationItem, Store,
+    ExternalResource, PublicationItem, PublicationItemKind, PublicationRevisionState, Store,
 };
 
 use crate::execution_outputs::hash_file;
@@ -1564,7 +1564,15 @@ pub async fn derive(
     let bindings = store.list_evidence_bindings(&item.revision_id).await?;
     let now = chrono::Utc::now().timestamp();
     let outcome = check(store, project, root, item, &bindings, notes, now).await?;
-    let mut metadata = serde_json::from_str::<Value>(&item.metadata_json)
+    // A check reads files and can take a while. The item is saved as it is
+    // now, so a title changed in the meantime stays.
+    let current = store
+        .list_publication_items(&item.revision_id)
+        .await?
+        .into_iter()
+        .find(|current| current.id == item.id)
+        .context("The item was taken out of the paper while it was checked")?;
+    let mut metadata = serde_json::from_str::<Value>(&current.metadata_json)
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
@@ -1572,10 +1580,54 @@ pub async fn derive(
     store
         .save_publication_item(&PublicationItem {
             metadata_json: metadata.to_string(),
-            ..item.clone()
+            ..current
         })
         .await?;
     Ok(outcome)
+}
+
+/// Whether an item of this kind has a derivation.
+pub fn is_derivable(kind: PublicationItemKind) -> bool {
+    matches!(
+        kind,
+        PublicationItemKind::Figure | PublicationItemKind::Table | PublicationItemKind::Supplement
+    )
+}
+
+/// Checks the figures and tables `items` of a draft against the records as
+/// they are now, without anything new being stated: what the assistant said
+/// in an earlier check stands, and a figure nobody asked about is graded from
+/// the records alone. Returns the derivations of the whole version.
+///
+/// An item without a file is passed over, since there is nothing to derive.
+pub async fn recheck(
+    store: &Store,
+    project: &str,
+    root: &Path,
+    revision_id: &str,
+    items: &[String],
+) -> Result<Vec<ItemDerivation>> {
+    let revision = store
+        .get_publication_revision(revision_id)
+        .await?
+        .context("That version of the paper no longer exists")?;
+    ensure!(
+        revision.state == PublicationRevisionState::Draft,
+        "A finalized version of the paper keeps the derivations it was finalized with"
+    );
+    let bindings = store.list_evidence_bindings(revision_id).await?;
+    for item in store.list_publication_items(revision_id).await? {
+        if items.contains(&item.id)
+            && is_derivable(item.kind)
+            && bindings.iter().any(|binding| is_target(binding, &item.id))
+        {
+            derive(store, project, root, &item, Notes::default()).await?;
+        }
+    }
+    Ok(of_items(
+        &store.list_publication_items(revision_id).await?,
+        &store.list_evidence_bindings(revision_id).await?,
+    ))
 }
 
 #[cfg(test)]
@@ -2956,6 +3008,112 @@ mod tests {
         project.write("figures/b.png", b"b");
         let other = project.place(&["figures/b.png"], Place::default()).await;
         assert!(of_items(&[item(&project, &other).await], &bindings).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_draft_checks_its_figures_again_from_what_was_stated_before() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        let plot = "plot('data/counts.csv')";
+        let read = ["data/counts.csv"];
+        execute(&project, "one", plot, &read, &[("figures/a.png", b"one")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let empty = crate::paper_results::add_item(&project.store, "draft", "b.png", None, None)
+            .await
+            .unwrap();
+        let wanted = [figure.clone(), empty];
+        let again = || recheck(&project.store, "p", &project.root, "draft", &wanted);
+
+        // Nobody asked about the figure: the records alone grade it. The
+        // item without a file is passed over.
+        let first = again().await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].item_id, figure);
+        assert!(!first[0].stale);
+        assert_eq!(first[0].derivation.level, Level::LastStep);
+        assert_eq!(first[0].derivation.gaps[0].code, GapCode::InputUnexplained);
+
+        let question = "Is the cutoff of 10 reads the one in the methods?";
+        let closed = derived(
+            &project,
+            &figure,
+            json!({
+                "steps": [{ "file": "figures/a.png", "does": "Plots the counts" }],
+                "origins": [{ "path": "data/counts.csv", "what": "From the sequencing core" }],
+                "open": [question],
+            }),
+        )
+        .await;
+        assert_eq!(closed.derivation.level, Level::Closed);
+
+        // The figure is made again and the paper takes the new file.
+        execute(&project, "two", plot, &read, &[("figures/a.png", b"two")]).await;
+        project
+            .place(
+                &["figures/a.png"],
+                Place {
+                    item_id: Some(figure.clone()),
+                    ..Place::default()
+                },
+            )
+            .await;
+        let bindings = project.store.list_evidence_bindings("draft").await.unwrap();
+        assert!(of_items(&[item(&project, &figure).await], &bindings)[0].stale);
+
+        // Checked again, it is about the new file, and what was stated stands.
+        let second = again().await.unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(!second[0].stale);
+        let derivation = &second[0].derivation;
+        assert_eq!(derivation.level, Level::Closed);
+        let made = derivation
+            .steps
+            .iter()
+            .find(|step| step.execution_id.as_deref() == Some("two"))
+            .expect("the step that made the new file");
+        assert_eq!(made.does, "Plots the counts");
+        assert_eq!(derivation.premises[0].what, "From the sequencing core");
+        assert!(derivation
+            .gaps
+            .iter()
+            .any(|gap| gap.by == GapBy::Assistant && gap.subject == question));
+
+        // A version that is being finalized is not written to.
+        project
+            .store
+            .begin_publication_freeze(
+                "draft",
+                "attempt",
+                &wisp_store::PublicationFreezePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert!(again().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_check_keeps_a_title_changed_while_it_ran() {
+        let project = Project::new().await;
+        execute(&project, "one", "plot()", &[], &[("figures/a.png", b"one")]).await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        // The item as it was read before the title changed.
+        let before = item(&project, &figure).await;
+        crate::paper_results::rename_item(&project.store, &figure, "draft", "Figure 1. Cells")
+            .await
+            .unwrap();
+
+        derive(
+            &project.store,
+            "p",
+            &project.root,
+            &before,
+            Notes::default(),
+        )
+        .await
+        .unwrap();
+        let kept = item(&project, &figure).await;
+        assert_eq!(kept.title, "Figure 1. Cells");
+        assert!(read(&kept).is_some());
     }
 
     #[tokio::test]

@@ -458,12 +458,7 @@ impl PaperEvidenceTool {
         let notes = Notes::from_args(args)?;
         let (_, item) = self.existing_item(args).await?;
         ensure!(
-            matches!(
-                item.kind,
-                PublicationItemKind::Figure
-                    | PublicationItemKind::Table
-                    | PublicationItemKind::Supplement
-            ),
+            paper_derivation::is_derivable(item.kind),
             "Only a figure, a table or a supplementary item has a derivation"
         );
         let outcome =

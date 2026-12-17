@@ -103,9 +103,12 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
   const figure = card(page, "Figure 2");
   const derivation = figure.getByTestId("paper-derivation");
-  // Nobody asked how it came about yet.
-  await expect(derivation).toHaveAttribute("data-level", "unchecked");
-  await expect(derivation).toHaveText("Derivation not checked");
+  const checks = () => calls(page, "check_paper_derivations");
+  // Nobody asked how it came about: added to the paper, it is checked against
+  // the records by itself.
+  await expect(derivation).toHaveAttribute("data-level", "last_step");
+  await expect(figure.getByTestId("paper-derivation-count")).toHaveText("1 missing");
+  expect((await checks()).map((call: any) => call.itemIds.length)).toEqual([1]);
   // A figure without a file has nothing to derive.
   await expect(card(page, "Figure 2B").getByTestId("paper-derivation")).toHaveCount(0);
 
@@ -145,19 +148,82 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   await expect(steps.last()).toContainText("stated only");
   await expect(figure.getByTestId("paper-derivation-premises")).toContainText("scripts/plot.py");
   await expect(figure.getByTestId("paper-derivation-stale")).toHaveCount(0);
+  await expect(figure.getByTestId("paper-derivation-checked")).toContainText("Checked");
+  // It was checked for the files it has, so nothing was asked again.
+  expect(await checks()).toHaveLength(1);
 
-  // Once the figure was made again, the check is for other files.
-  await page.evaluate((checked) => (window as any).__derivePaperItem("Figure 2", {
-    ...checked, level: "closed", stale: true, gaps: [],
-    premises: [{ path: "figures/survival.png", kind: "no_input", what: "Simulated with seed 1" }],
-  }), checked);
+  // Once the figure was made again, the check is for other files. Here the
+  // records cannot be read, so it stays as it is.
+  await page.evaluate((checked) => {
+    (window as any).__failPaperDerivationCheck = true;
+    (window as any).__derivePaperItem("Figure 2", {
+      ...checked, level: "closed", stale: true, gaps: [],
+      premises: [{ path: "figures/survival.png", kind: "no_input", what: "Simulated with seed 1" }],
+    });
+  }, checked);
   await refresh.click();
   await expect(derivation).toHaveAttribute("data-stale", "true");
   await expect(figure.getByTestId("paper-derivation-count")).toHaveText("Nothing missing");
-  await derivation.locator("summary").click();
+  // It stays unfolded while the board is drawn again.
   await expect(figure.getByTestId("paper-derivation-stale")).toBeVisible();
+  // A check nobody asked for fails without a word, and once.
+  await expect.poll(async () => (await checks()).length).toBe(2);
+  await refresh.click();
+  await expect(figure.getByTestId("paper-derivation-stale")).toBeVisible();
+  await expect(page.locator(".publication-error")).toHaveCount(0);
+  expect(await checks()).toHaveLength(2);
+
+  // Asked for, a failure is told.
+  const again = figure.getByTestId("paper-derivation-check");
+  await expect(again).toHaveText("Check again");
+  await again.click();
+  await expect(page.locator(".publication-error")).toContainText("The project's records could not be read");
+  await expect(derivation).toHaveAttribute("data-stale", "true");
+
+  // Checked again, it is about the files the figure has now, and what was
+  // stated before stands.
+  await page.evaluate(() => { (window as any).__failPaperDerivationCheck = false; });
+  await again.click();
+  await expect(derivation).toHaveAttribute("data-stale", "false");
+  await expect(page.locator(".publication-error")).toHaveCount(0);
+  await expect(figure.getByTestId("paper-derivation-stale")).toHaveCount(0);
+  await expect(derivation).toHaveAttribute("data-level", "closed");
+  const asked = await checks();
+  expect(asked).toHaveLength(4);
+  expect(asked[3].itemIds).toEqual(asked[0].itemIds);
   // A step without inputs is shown as declared, with the reason given.
   await expect(figure.getByTestId("paper-derivation-premises")).toContainText("declared to read no data · Simulated with seed 1");
+});
+
+test("a check that comes back does not interrupt a title being typed", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    (window as any).__holdPaperDerivationCheck = new Promise<void>((release) => {
+      (window as any).__releasePaperDerivationCheck = release;
+    });
+  });
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  // The only figure with a file; its heading is gone while it is renamed.
+  const derivation = page.getByTestId("paper-derivation");
+  await expect(derivation).toHaveText("Checking…");
+  // The board stays usable while the records are read.
+  await figure.getByRole("button", { name: "Rename" }).click();
+  const title = page.locator(".paper-card-rename input");
+  await title.fill("Figure 2. Surv");
+
+  await page.evaluate(() => (window as any).__releasePaperDerivationCheck());
+  await expect(derivation).toHaveText("Derivation not checked");
+  // Showing the answer would draw the card again and select the whole title.
+  await title.pressSequentially("ival");
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue("Figure 2. Survival");
+
+  // Once the title is left, the answer is shown without asking again.
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".paper-card-rename")).toHaveCount(0);
+  await expect(derivation).toHaveAttribute("data-level", "last_step");
+  expect(await calls(page, "check_paper_derivations")).toHaveLength(1);
 });
 
 test("Escape right after opening closes renaming or removal alone", async ({ page }) => {
@@ -229,6 +295,10 @@ test("a finalized version shows its figures without ways to change them", async 
   await expect(page.getByTestId("paper-pool")).toHaveCount(0);
   await expect(page.getByTestId("export-paper")).toBeEnabled();
   expect(await calls(page, "list_paper_results")).toEqual([]);
+  // It keeps the derivations it was finalized with: none is checked now.
+  await expect(card(page, "Figure 2B").getByTestId("paper-derivation")).toHaveText("Derivation not checked");
+  await expect(page.getByTestId("paper-derivation-check")).toHaveCount(0);
+  expect(await calls(page, "check_paper_derivations")).toEqual([]);
 });
 
 test("an enlarged image goes into the paper as a figure of its own", async ({ page }) => {

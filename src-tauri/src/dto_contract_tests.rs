@@ -1879,5 +1879,23 @@ async fn publication_workspace_carries_checked_derivations_to_the_ui() {
             .unwrap(),
         "{}"
     );
+
+    // A check from the page answers with the same shape the page was loaded
+    // with, and keeps what the assistant stated.
+    let checked = wisp_runs::paper_derivation::recheck(
+        &store,
+        "project",
+        &root,
+        "draft",
+        std::slice::from_ref(&item_id),
+    )
+    .await
+    .unwrap();
+    let ui: Vec<wisp_dto::PaperDerivationInfo> =
+        serde_json::from_value(serde_json::to_value(&checked).unwrap()).unwrap();
+    assert_eq!(ui.len(), 1);
+    assert_eq!(ui[0].item_id, item_id);
+    assert_eq!(ui[0].level, "stated");
+    assert_eq!(ui[0].steps[0].does, "Drawn by hand");
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -153,6 +153,12 @@
 .paper-derivation-proof.is-verified { color: var(--ok); }
 .paper-derivation-proof.is-asserted { color: var(--warn); }
 .paper-derivation-stale { color: var(--warn); }
+.paper-derivation-unchecked { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.paper-derivation-checked { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.paper-derivation-check { padding: 2px 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text-muted); font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); cursor: pointer; }
+.paper-derivation-check:hover:not(:disabled) { color: var(--text); border-color: var(--text-faint); }
+.paper-derivation-check:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; }
+.paper-derivation-check:disabled { cursor: default; opacity: 0.7; }
 .paper-card-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 10px 10px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.5; }
 .paper-card-tools > span { flex: 1 1 100%; }
 .paper-board-link { margin-top: 14px; padding: 0; border: 0; background: none; color: var(--clay-strong); font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
