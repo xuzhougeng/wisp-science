@@ -31,6 +31,7 @@ fn project_transfer_stage_label(locale: Locale, stage: &str) -> String {
         "reading" => "projects.transfer.reading",
         "extracting" => "projects.transfer.extracting",
         "registering" => "projects.transfer.registering",
+        "cancelling" => "projects.transfer.cancelling",
         _ => "projects.transfer.preparing",
     };
     t(locale, key)
@@ -236,6 +237,10 @@ pub(crate) fn ProjectTransferOverlay(state: ProjectTransferOverlayState) -> impl
             let error = transfer.error.clone();
             let import_hint = (transfer.stage == "selecting_import_destination")
                 .then(|| t(locale.get(), "projects.transfer.import_destination_hint"));
+            let cancel_id = transfer
+                .can_cancel_export()
+                .then(|| transfer.project_id.clone())
+                .flatten();
             let max = transfer.total_bytes.unwrap_or(1).to_string();
             let value = transfer.total_bytes.map(|_| transfer.completed_bytes.to_string());
             view! {
@@ -264,6 +269,23 @@ pub(crate) fn ProjectTransferOverlay(state: ProjectTransferOverlayState) -> impl
                     })}
                     {import_hint.map(|hint| view! {
                         <div class="project-transfer-hint">{hint}</div>
+                    })}
+                    {cancel_id.map(|project_id| view! {
+                        <div class="project-transfer-actions">
+                            <button type="button" class="btn-ghost project-transfer-cancel"
+                                on:click=move |_| {
+                                    project_transfer.update(|current| {
+                                        *current = current.take().map(ProjectTransferProgress::cancelling);
+                                    });
+                                    let id = project_id.clone();
+                                    spawn_local(async move {
+                                        let args = to_value(&serde_json::json!({ "id": id })).unwrap();
+                                        let _ = invoke("cancel_project_export", args).await;
+                                    });
+                                }>
+                                {move || t(locale.get(), "projects.transfer.cancel")}
+                            </button>
+                        </div>
                     })}
                     {detail.map(|path| view! {
                         <div class="project-transfer-path" title=path.clone()>{path}</div>

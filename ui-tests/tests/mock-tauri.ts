@@ -545,6 +545,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
   let nextMcpTestDelayMs = 0;
   let nextSessionImportDelayMs = 0;
   const nextProjectTransferDelayMs: Record<string, number> = {};
+  let cancelRunningProjectExport: (() => void) | null = null;
   let failNextProjectOpenId: string | null = null;
   let failNextNewSession: string | null = null;
   const reuseWaits = new Map<string, Promise<void>>();
@@ -3703,13 +3704,34 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
           case "export_project": {
             const delay = nextProjectTransferDelayMs.export ?? 0;
             delete nextProjectTransferDelayMs.export;
-            emit("project-transfer-progress", {
+            const progress = {
               direction: "export", stage: "writing", completedFiles: 1, totalFiles: 2,
               projectId: String(arg("id") ?? "default"), completedBytes: 512,
               totalBytes: 1024, currentPath: "data/example.tsv",
-            });
-            if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+            };
+            emit("project-transfer-progress", progress);
+            if (delay > 0) {
+              const cancelled = await new Promise<boolean>((resolve) => {
+                const timer = setTimeout(() => resolve(false), delay);
+                cancelRunningProjectExport = () => {
+                  clearTimeout(timer);
+                  // Progress already queued when Cancel arrives, then the
+                  // backend's cleanup before the command returns.
+                  emit("project-transfer-progress", { ...progress, completedFiles: 2 });
+                  setTimeout(() => resolve(true), 600);
+                };
+              });
+              cancelRunningProjectExport = null;
+              // Like the backend, a cancelled export returns no destination.
+              if (cancelled) return null;
+            }
             return arg("directory") ? "/mock/exported-project" : "/mock/wisp-project.zip";
+          }
+          case "cancel_project_export": {
+            if (!cancelRunningProjectExport) return false;
+            cancelRunningProjectExport();
+            cancelRunningProjectExport = null;
+            return true;
           }
           case "sync_project":
             if ((window as any).__failSyncConflict) {

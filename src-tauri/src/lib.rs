@@ -8432,6 +8432,7 @@ pub fn run() {
             debug_request::export_debug_request,
             debug_request::get_context_usage_details,
             project_transfer::export_project,
+            project_transfer::cancel_project_export,
             project_transfer::import_project,
             workspace_session_recovery::preview_workspace_session_recovery,
             workspace_session_recovery::recover_workspace_sessions,

@@ -828,6 +828,8 @@ button.browser-needs-human-row .browser-tab-cleanup-body { opacity: 1; }
 .project-transfer-hint { padding: 8px 10px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--clay) 8%, var(--bg-elev)); color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.45; }
 .project-transfer-path { overflow: hidden; color: var(--text-faint); font: calc(11px * var(--ui-font-scale, 1))/1.45 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .project-transfer-error { color: var(--err); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.45; }
+.project-transfer-actions { display: flex; justify-content: flex-end; }
+.project-transfer-cancel { padding: 5px 11px; font-size: calc(12px * var(--ui-font-scale, 1)); }
 .project-export-options-modal { max-width: 600px; }
 .project-export-zip-hint {
   margin: 0; color: var(--text-muted); font-size: calc(13px * var(--ui-font-scale, 1)); line-height: 1.55;
