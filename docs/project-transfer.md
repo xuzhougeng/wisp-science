@@ -114,6 +114,16 @@ message, artifact and run counts against the manifest. A package verification
 failure discards the staging files and preserves any previous export. Retain
 the source project and retry. Remote data references remain references.
 
+An export can be cancelled with **Cancel export** on its progress card at any
+point after the destination is chosen and before the package is published.
+Wisp stops at the next file or 64 KiB block, removes the partial ZIP or staged
+folder, and leaves the destination as it was: no new file or folder, and a
+previous ZIP at the same path is kept. The card shows "Cancelling" and the
+project stays read-only until that cleanup is finished. Once publishing has
+started the export completes, so the button is no longer shown. Cancelling
+applies to the desktop export; exports started from the native project browser
+or the mobile web host run to completion.
+
 ## Recovering conversations from an orphaned workspace
 
 Choose **Import project → Recover conversations from a workspace** only when the

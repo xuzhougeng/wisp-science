@@ -16754,6 +16754,33 @@ test("project transfers stay in a lower-right progress card without blocking oth
   await expect(importProgress).toBeHidden();
 });
 
+test("a running project export can be cancelled from its progress card", async ({ page }) => {
+  await page.goto("/");
+  await expect.poll(async () => page.evaluate(() =>
+    (window as any).__tauriListenerReady?.("project-transfer-progress"),
+  )).toBe(true);
+  const projectCard = page.locator(".proj-card:not(.proj-example)").first();
+  await projectCard.hover();
+  await page.evaluate(() => (window as any).__delayNextProjectTransfer("export", 10_000));
+  await projectCard.getByRole("button", { name: "Export project" }).click();
+  await page.getByTestId("project-export-options")
+    .getByRole("button", { name: "Export ZIP" }).click();
+  const transferProgress = page.getByTestId("project-transfer-progress");
+  await expect(transferProgress).toContainText("Compressing workspace files");
+  await expect(projectCard.locator(".proj-card-main")).toBeDisabled();
+
+  await transferProgress.getByRole("button", { name: "Cancel export" }).click();
+  await expect.poll(() => lastInvokeArgs(page, "cancel_project_export")).toMatchObject({ id: "default" });
+  // Late progress does not bring back the running stage or a second Cancel.
+  await expect(transferProgress).toContainText("Cancelling the export");
+  await expect(transferProgress.getByRole("button", { name: "Cancel export" })).toHaveCount(0);
+  await expect(projectCard.locator(".proj-card-main")).toBeDisabled();
+
+  await expect(transferProgress).toBeHidden();
+  await expect(page.locator(".copy-toast")).toContainText("Project export cancelled");
+  await expect(projectCard.locator(".proj-card-main")).toBeEnabled();
+});
+
 test("project cards show the workspace path and aligned action icons", async ({ page }) => {
   await page.goto("/");
   const cards = page.locator(".proj-card:not(.proj-example)");

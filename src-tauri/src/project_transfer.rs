@@ -4,10 +4,11 @@ use super::{
 };
 use crate::workspace_surface::WorkspaceSurface;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
@@ -20,6 +21,66 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const PROJECT_TRANSFER_PROGRESS_EVENT: &str = "project-transfer-progress";
 const COPY_PROGRESS_INTERVAL: u64 = 1024 * 1024;
 const PROGRESS_EVENT_INTERVAL: Duration = Duration::from_millis(100);
+const EXPORT_CANCELLED: &str = "Project export cancelled.";
+
+/// Cancel flags of the WebView exports in flight, by project. The project's
+/// exclusive activity lock allows at most one export per project at a time.
+static EXPORT_CANCELS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    LazyLock::new(Default::default);
+
+/// Makes a project's export cancellable for as long as it is alive.
+struct ExportCancelRegistration {
+    project_id: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl ExportCancelRegistration {
+    fn register(project_id: &str) -> Self {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut cancels) = EXPORT_CANCELS.lock() {
+            cancels.insert(project_id.to_owned(), flag.clone());
+        }
+        Self {
+            project_id: project_id.to_owned(),
+            flag,
+        }
+    }
+}
+
+impl Drop for ExportCancelRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut cancels) = EXPORT_CANCELS.lock() {
+            if cancels
+                .get(&self.project_id)
+                .is_some_and(|flag| Arc::ptr_eq(flag, &self.flag))
+            {
+                cancels.remove(&self.project_id);
+            }
+        }
+    }
+}
+
+/// Ask the project's running export to stop. Returns false when none runs.
+fn request_export_cancel(project_id: &str) -> bool {
+    let Ok(cancels) = EXPORT_CANCELS.lock() else {
+        return false;
+    };
+    let Some(flag) = cancels.get(project_id) else {
+        return false;
+    };
+    flag.store(true, Ordering::SeqCst);
+    true
+}
+
+/// Stop at the next checkpoint once the user cancelled. Staging guards then
+/// remove the partial package, and the destination is never touched.
+fn ensure_not_cancelled(reporter: Option<&TransferReporter>) -> Result<(), String> {
+    if reporter.is_some_and(TransferReporter::is_cancelled) {
+        Err(EXPORT_CANCELLED.into())
+    } else {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,12 +95,14 @@ pub(crate) struct ProjectTransferProgress {
     pub(crate) current_path: Option<String>,
 }
 
+type ProgressSink = Arc<dyn Fn(ProjectTransferProgress) + Send + Sync>;
+
 #[derive(Clone)]
 struct TransferReporter {
-    app: AppHandle,
-    window_label: String,
+    sink: ProgressSink,
     direction: &'static str,
     state: Arc<Mutex<TransferReporterState>>,
+    cancel: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -71,15 +134,32 @@ impl TransferReporter {
         direction: &'static str,
         project_id: Option<String>,
     ) -> Self {
+        let window_label = window.label().to_string();
+        let sink: ProgressSink = Arc::new(move |progress| {
+            let _ = app.emit_to(&window_label, PROJECT_TRANSFER_PROGRESS_EVENT, progress);
+        });
+        Self::with_sink(sink, direction, project_id)
+    }
+
+    fn with_sink(sink: ProgressSink, direction: &'static str, project_id: Option<String>) -> Self {
         Self {
-            app,
-            window_label: window.label().to_string(),
+            sink,
             direction,
             state: Arc::new(Mutex::new(TransferReporterState {
                 project_id,
                 ..TransferReporterState::default()
             })),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
     }
 
     fn set_project_id(&self, project_id: String) {
@@ -97,6 +177,11 @@ impl TransferReporter {
         total_bytes: Option<u64>,
         current_path: Option<&str>,
     ) {
+        // The card shows "Cancelling" until the command returns; stale
+        // progress must not replace it.
+        if self.is_cancelled() {
+            return;
+        }
         let finished = stage == "complete"
             || (total_files.is_some_and(|total| completed_files >= total)
                 && total_bytes.is_some_and(|total| completed_bytes >= total));
@@ -109,20 +194,16 @@ impl TransferReporter {
             }
             state.project_id.clone()
         };
-        let _ = self.app.emit_to(
-            &self.window_label,
-            PROJECT_TRANSFER_PROGRESS_EVENT,
-            ProjectTransferProgress {
-                direction: self.direction,
-                stage,
-                project_id,
-                completed_files,
-                total_files,
-                completed_bytes,
-                total_bytes,
-                current_path: current_path.map(str::to_owned),
-            },
-        );
+        (self.sink)(ProjectTransferProgress {
+            direction: self.direction,
+            stage,
+            project_id,
+            completed_files,
+            total_files,
+            completed_bytes,
+            total_bytes,
+            current_path: current_path.map(str::to_owned),
+        });
     }
 }
 
@@ -320,6 +401,12 @@ fn copy_with_progress<R: Read, W: Write>(
     let mut copied = 0u64;
     let mut last_reported = 0u64;
     loop {
+        if reporter.is_some_and(TransferReporter::is_cancelled) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                EXPORT_CANCELLED,
+            ));
+        }
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -395,6 +482,7 @@ fn write_project_archive(
         .filter(|entry| matches!(entry.kind, WorkspaceEntryKind::File))
         .fold(0u64, |bytes, entry| bytes.saturating_add(entry.size));
     let result = (|| -> Result<(), String> {
+        ensure_not_cancelled(reporter)?;
         let output = std::fs::File::create(destination)
             .map_err(|error| format!("cannot create export: {error}"))?;
         let mut zip = zip::ZipWriter::new(output);
@@ -415,6 +503,7 @@ fn write_project_archive(
             reporter.report("writing", 0, Some(total_files), 0, Some(total_bytes), None);
         }
         for entry in &collected.entries {
+            ensure_not_cancelled(reporter)?;
             let archive_path = format!("{WORKSPACE_PREFIX}/{}", entry.archive_path);
             match entry.kind {
                 WorkspaceEntryKind::Directory => {
@@ -534,6 +623,7 @@ fn stage_project_directory(
         reporter.report("scanning", 0, None, 0, None, None);
     }
     let collected = collect_workspace(&workspace, &staging.0)?;
+    ensure_not_cancelled(reporter)?;
     let total_files = collected
         .entries
         .iter()
@@ -543,6 +633,7 @@ fn stage_project_directory(
     let mut files = 0;
     let mut bytes = 0;
     for entry in &collected.entries {
+        ensure_not_cancelled(reporter)?;
         let target = staging.0.join(WORKSPACE_PREFIX).join(&entry.archive_path);
         match entry.kind {
             WorkspaceEntryKind::Directory => {
@@ -797,6 +888,7 @@ fn verify_project_archive(
     }
 
     for index in 0..zip.len() {
+        ensure_not_cancelled(reporter)?;
         let mut file = zip.by_index(index).map_err(|error| error.to_string())?;
         let name = file.name().to_string();
         if name.contains('\\') {
@@ -1110,7 +1202,9 @@ pub(super) async fn export_project(
         .await
         .map_err(wisp_store::project_export_source_error)?
         .ok_or("Project not found")?;
-    let reporter = TransferReporter::new(app.clone(), &window, "export", Some(id.clone()));
+    let cancel = ExportCancelRegistration::register(&id);
+    let reporter = TransferReporter::new(app.clone(), &window, "export", Some(id.clone()))
+        .with_cancel(cancel.flag.clone());
     reporter.report("selecting_export_destination", 0, None, 0, None, None);
     let directory = directory.unwrap_or(false);
     let destination = if directory {
@@ -1138,7 +1232,8 @@ pub(super) async fn export_project(
         return Ok(None);
     };
 
-    export_project_contents(
+    let cancelled = reporter.clone();
+    match export_project_contents(
         &state.store,
         &state.app_data,
         &id,
@@ -1146,8 +1241,21 @@ pub(super) async fn export_project(
         directory,
         Some(reporter),
     )
-    .await?;
-    Ok(Some(destination.to_string_lossy().into_owned()))
+    .await
+    {
+        Ok(()) => Ok(Some(destination.to_string_lossy().into_owned())),
+        // A cancelled export ends like a dismissed save dialog: nothing written.
+        Err(_) if cancelled.is_cancelled() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Stop the project's export at its next checkpoint. Returns false when no
+/// export of that project is running. Once the package is being published the
+/// export completes regardless.
+#[tauri::command]
+pub(super) fn cancel_project_export(id: String) -> bool {
+    request_export_cancel(&id)
 }
 
 async fn begin_project_export(
@@ -1242,6 +1350,7 @@ async fn export_project_contents(
         .export_project_database_for_package(id, &database.0)
         .await
         .map_err(|error| format!("{error:#}"))?;
+    ensure_not_cancelled(reporter.as_ref())?;
     let workspace = PathBuf::from(workspace_dir);
     let project = ArchivedProject {
         id: id.to_owned(),
@@ -1331,6 +1440,8 @@ async fn publish_project_package(
     )
     .await
     .map_err(|error| package_verification_error(format!("{error:#}")))?;
+    // Last checkpoint: after this the package replaces the destination.
+    ensure_not_cancelled(reporter.as_ref())?;
     if let Some(progress) = &reporter {
         progress.report("publishing", 0, None, 0, None, None);
     }
@@ -1503,6 +1614,117 @@ pub(crate) async fn export_project_archive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_request_reaches_only_the_running_export_of_that_project() {
+        let project = format!("cancel-{}", uuid::Uuid::new_v4());
+        assert!(!request_export_cancel(&project));
+        let registration = ExportCancelRegistration::register(&project);
+        assert!(!request_export_cancel(&format!("{project}-other")));
+        assert!(!registration.flag.load(Ordering::SeqCst));
+        assert!(request_export_cancel(&project));
+        assert!(registration.flag.load(Ordering::SeqCst));
+        drop(registration);
+        assert!(!request_export_cancel(&project));
+    }
+
+    #[test]
+    fn cancelled_reporter_stops_copying_and_emits_nothing_more() {
+        let emitted = Arc::new(Mutex::new(0usize));
+        let counter = emitted.clone();
+        let reporter = TransferReporter::with_sink(
+            Arc::new(move |_| *counter.lock().unwrap() += 1),
+            "export",
+            Some("project-1".into()),
+        );
+        reporter.cancel.store(true, Ordering::SeqCst);
+        reporter.report("writing", 0, Some(1), 0, Some(1), None);
+        assert_eq!(*emitted.lock().unwrap(), 0);
+        let mut output = Vec::new();
+        let error = copy_with_progress(
+            &mut &b"payload"[..],
+            &mut output,
+            Some(&reporter),
+            "writing",
+            "data.txt",
+            0,
+            1,
+            0,
+            7,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert!(output.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_export_leaves_no_package_and_keeps_the_destination() {
+        let base = tempfile::tempdir().unwrap();
+        let workspace = base.path().join("workspace");
+        std::fs::create_dir_all(workspace.join("data")).unwrap();
+        for index in 0..3 {
+            std::fs::write(workspace.join(format!("data/{index}.txt")), b"payload").unwrap();
+        }
+        for directory in [false, true] {
+            let database = TempFile(base.path().join("snapshot.sqlite"));
+            std::fs::write(&database.0, b"snapshot").unwrap();
+            let destination = base
+                .path()
+                .join(if directory { "folder" } else { "project.zip" });
+            if !directory {
+                std::fs::write(&destination, b"previous export").unwrap();
+            }
+            // Cancel as soon as workspace files start to be packaged, the way
+            // the card's Cancel button would during a long copy.
+            let cancel = Arc::new(AtomicBool::new(false));
+            let trigger = cancel.clone();
+            let stages = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+            let seen = stages.clone();
+            let reporter = TransferReporter::with_sink(
+                Arc::new(move |progress: ProjectTransferProgress| {
+                    seen.lock().unwrap().push(progress.stage);
+                    if matches!(progress.stage, "writing" | "copying") {
+                        trigger.store(true, Ordering::SeqCst);
+                    }
+                }),
+                "export",
+                Some("project-1".into()),
+            )
+            .with_cancel(cancel);
+            let error = publish_project_package(
+                database,
+                workspace.clone(),
+                sample_manifest().project,
+                wisp_store::ProjectTransferStats::default(),
+                &destination,
+                directory,
+                Some(reporter.clone()),
+            )
+            .await
+            .unwrap_err();
+            assert!(reporter.is_cancelled());
+            assert!(error.contains(EXPORT_CANCELLED), "{error}");
+            let stages = stages.lock().unwrap();
+            assert!(
+                !stages
+                    .iter()
+                    .any(|stage| matches!(*stage, "validating" | "publishing" | "complete")),
+                "{stages:?}"
+            );
+            if directory {
+                assert!(!destination.exists());
+            } else {
+                assert_eq!(std::fs::read(&destination).unwrap(), b"previous export");
+            }
+            assert!(!std::fs::read_dir(base.path()).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with('.')
+            }));
+        }
+    }
 
     #[tokio::test]
     async fn damaged_packaged_database_never_reaches_the_destination() {

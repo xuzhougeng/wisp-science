@@ -5303,6 +5303,15 @@ fn App() -> impl IntoView {
         else {
             return;
         };
+        // Progress already in flight when Cancel was pressed must not bring the
+        // card back to a running stage; the export command's result ends it.
+        if project_transfer.get_untracked().is_some_and(|current| {
+            current.is_cancelling()
+                && current.direction == progress.direction
+                && current.project_id == progress.project_id
+        }) {
+            return;
+        }
         project_transfer.set(Some(progress));
     }) as Box<dyn FnMut(JsValue)>);
     let project_transfer_js: js_sys::Function = project_transfer_cb
@@ -12852,7 +12861,16 @@ fn App() -> impl IntoView {
                             Some(path),
                         )));
                     } else {
+                        let cancelled = project_transfer
+                            .get_untracked()
+                            .is_some_and(|transfer| transfer.is_cancelling());
                         project_transfer.set(None);
+                        if cancelled {
+                            show_toast(&t(
+                                locale.get_untracked(),
+                                "projects.transfer.export_cancelled",
+                            ));
+                        }
                     }
                 }
                 Err(error) => {

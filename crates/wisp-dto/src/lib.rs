@@ -245,6 +245,29 @@ impl ProjectTransferProgress {
             && self.project_id.as_deref() == Some(project_id)
     }
 
+    /// The export has a destination and its package is not published yet, so
+    /// the user can still stop it without anything being written there.
+    pub fn can_cancel_export(&self) -> bool {
+        self.is_active()
+            && self.direction == "export"
+            && self.project_id.is_some()
+            && !matches!(
+                self.stage.as_str(),
+                "selecting_export_destination" | "publishing" | "cancelling"
+            )
+    }
+
+    /// The user asked to stop this transfer; it stays active (and the project
+    /// read-only) until the backend has removed the partial package.
+    pub fn is_cancelling(&self) -> bool {
+        self.stage == "cancelling"
+    }
+
+    pub fn cancelling(mut self) -> Self {
+        self.stage = "cancelling".into();
+        self
+    }
+
     pub fn complete(
         direction: &str,
         project_id: Option<String>,
@@ -6674,4 +6697,40 @@ pub struct McpAppBinding {
     pub project_id: String,
     pub frame_id: String,
     pub connector_id: String,
+}
+
+#[cfg(test)]
+mod project_transfer_tests {
+    use super::ProjectTransferProgress;
+
+    fn export_at(stage: &str) -> ProjectTransferProgress {
+        ProjectTransferProgress {
+            stage: stage.into(),
+            ..ProjectTransferProgress::selecting("export", Some("project-1".into()))
+        }
+    }
+
+    #[test]
+    fn only_an_export_with_a_destination_and_no_published_package_can_be_cancelled() {
+        for stage in ["preparing", "scanning", "writing", "copying", "validating"] {
+            assert!(export_at(stage).can_cancel_export(), "{stage}");
+        }
+        for stage in ["selecting_export_destination", "publishing", "complete"] {
+            assert!(!export_at(stage).can_cancel_export(), "{stage}");
+        }
+        let import = ProjectTransferProgress {
+            stage: "extracting".into(),
+            ..ProjectTransferProgress::selecting("import", Some("project-1".into()))
+        };
+        assert!(!import.can_cancel_export());
+    }
+
+    #[test]
+    fn a_cancelling_export_stays_active_and_cannot_be_cancelled_twice() {
+        let cancelling = export_at("writing").cancelling();
+        assert!(cancelling.is_cancelling());
+        assert!(cancelling.is_active());
+        assert!(cancelling.is_exporting_project("project-1"));
+        assert!(!cancelling.can_cancel_export());
+    }
 }
