@@ -7820,13 +7820,15 @@ test("research relationships remain available inside the daily journey", async (
   await expect(journey).toHaveCount(0);
   await openSidebarEntry(page, "Research journey");
   await journey.getByRole("tab", { name: "Relationships", exact: true }).click();
-  await expect(journey).toContainText("5 nodes · 3 relationships");
+  await expect(journey.getByTestId("graph-filters").getByRole("button", { name: /All/ })).toHaveText("All5");
+  await journey.getByTestId("research-graph-list").getByRole("button", { name: "Use DESeq2 over edgeR" }).click();
   await journey.getByRole("button", { name: "cites: Love et al. 2014" }).click();
   await expect(journey.getByTestId("research-edge-detail")).toContainText("Methods section");
   await page.keyboard.press("Escape");
   await expect(journey.getByTestId("research-edge-detail")).toHaveCount(0);
   await expect(journey).toBeVisible();
   await journey.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(journey).toContainText("5 nodes · 3 relationships");
   await expect(journey.locator(".research-graph-node")).toHaveCount(5);
   await journey.getByTestId("research-graph-canvas").getByRole("button", { name: /cites.*confidence: high/ }).click();
   await page.keyboard.press("Escape");

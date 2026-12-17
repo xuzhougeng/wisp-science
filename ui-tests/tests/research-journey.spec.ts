@@ -389,7 +389,7 @@ test("research journey does not reserve classic scrollbar gutters", async ({ pag
   });
 });
 
-test("relationship list scrolls under the wheel over a middle column", async ({ page }) => {
+test("relationship index scrolls under the wheel", async ({ page }) => {
   await page.setViewportSize({ width: 1488, height: 900 });
   await open(page, "?mockLocale=zh&mockGraph=dense");
   const journey = page.getByTestId("research-journey");
@@ -510,7 +510,13 @@ test("an output leads to its upstream inputs, paper and imported session, one la
   await expect(focus.locator('[data-direction="graph.up"]')).toContainText("Inferred");
   await page.keyboard.press("Escape");
   await expect(focus.locator("h2")).toHaveText("deseq2_results.tsv");
+  // The paper has this file, and nobody checked how it was derived.
+  await expect(focus.getByTestId("graph-paper-use")).toContainText("Used by paper · Love et al. 2014");
+  await expect(focus.getByTestId("graph-paper-use")).toContainText("Derivation not checked");
   await page.keyboard.press("Escape");
+  // Nothing is chosen any more; the index stayed where it was.
+  await expect(focus).toHaveCount(0);
+  await expect(board.getByTestId("graph-pick")).toBeVisible();
   await expect(board.getByTestId("research-graph-list")).toBeVisible();
   await board.getByRole("button", { name: "Graph", exact: true }).click();
   await board.locator('[data-node-id="artifact:h1"]').click();
@@ -530,16 +536,19 @@ test("script provenance traces a figure to a data file and keeps the visited pat
   await expect(up).toContainText("plot.py:9");
   await expect(up).toContainText("调用行 18");
   await expect(up).toContainText("推断");
-  await up.locator(".journey-icon").click();
+  // Read from the script, not from a record: the row is drawn apart.
+  await expect(up.locator(".graph-link-line")).toHaveAttribute("data-origin", "graph.origin.inferred");
+  await up.locator(".graph-link-open").click();
   await expect(focus.locator("header")).toContainText("analysis/scripts/plot.py");
   await expect(up).toContainText("values.npz");
-  await up.locator(".journey-icon").click();
+  await up.locator(".graph-link-open").click();
   await expect(focus.locator("header")).toContainText("data/values.npz");
   const trail = focus.getByTestId("graph-trail");
   await expect(trail.getByRole("button")).toHaveText(["panel.png", "plot.py", "values.npz"]);
   await trail.getByRole("button", { name: "panel.png" }).click();
   await expect(focus.locator("h2")).toHaveText("panel.png");
   await page.keyboard.press("Escape");
+  await expect(focus).toHaveCount(0);
   await expect(journey.getByTestId("research-graph-list")).toBeVisible();
 });
 
@@ -554,22 +563,78 @@ test("script provenance follows a single RDS sample in both directions", async (
   const down = focus.locator('[data-direction="graph.down"]');
   await expect(down).toContainText("export.R:3");
   await expect(down).toContainText("调用行 9");
-  await down.locator(".journey-icon").click();
+  await down.locator(".graph-link-open").click();
   await expect(down).toContainText("A.csv");
   await expect(down).not.toContainText("B.csv");
   await expect(down).toContainText("common.R:5");
-  await down.locator(".graph-edge-summary").click();
+  await down.locator(".graph-evidence").click();
   const detail = journey.getByTestId("research-edge-detail");
   await expect(detail).toContainText("A.rds");
   await expect(detail).not.toContainText("input_ids");
   await page.keyboard.press("Escape");
   await expect(detail).toBeHidden();
   await expect(focus.locator("h2")).toHaveText("export.R");
-  await down.locator(".journey-icon").click();
+  await down.locator(".graph-link-open").click();
   await expect(focus.locator("h2")).toHaveText("A.csv");
-  await up.locator(".journey-icon").click();
+  await up.locator(".graph-link-open").click();
   await expect(up).toContainText("A.rds");
   await expect(up).not.toContainText("B.rds");
   await focus.getByTestId("graph-trail").getByRole("button", { name: "A.rds" }).click();
   await expect(focus.locator("h2")).toHaveText("A.rds");
+});
+
+test("the index lists every record on one line and stays put while a chain is followed", async ({ page }) => {
+  await open(page, "?mockLocale=zh&mockGraph=scripts");
+  const journey = page.getByTestId("research-journey");
+  await journey.getByRole("tab", { name: "关系图" }).click();
+  const list = journey.getByTestId("research-graph-list");
+  // In the order research goes: data, the code that reads it, what it leaves, the paper.
+  await expect(list.locator(".control-section-head > span:first-child"))
+    .toHaveText(["数据资产", "分析脚本", "运行", "产物", "决策", "论文"]);
+  // Each record once, with no relations repeated under it.
+  await expect(list.locator(".graph-node")).toHaveCount(13);
+  await expect(list.locator(".graph-link-line")).toHaveCount(0);
+  await expect(journey.getByTestId("graph-pick")).toBeVisible();
+  // A question that would leave nothing is not offered.
+  await expect(journey.getByTestId("graph-filters").getByRole("button")).toHaveText(["全部13"]);
+
+  await list.getByRole("button", { name: "A.rds" }).click();
+  const focus = journey.getByTestId("graph-focus");
+  await expect(focus.locator("h2")).toHaveText("A.rds");
+  await expect(list.getByRole("button", { name: "A.rds" })).toHaveAttribute("aria-current", "true");
+  // Relations of a kind share one heading.
+  await expect(focus.locator('[data-direction="graph.down"] .graph-rel-head')).toHaveText("被脚本读取");
+  // Following the chain moves the mark in the index, which is not drawn again.
+  await list.evaluate((el) => { (el as any).__kept = true; });
+  await focus.locator('[data-direction="graph.down"] .graph-link-open').click();
+  await expect(focus.locator("h2")).toHaveText("export.R");
+  await expect(list.locator('.graph-node.selected')).toHaveText("export.R");
+  expect(await list.evaluate((el) => (el as any).__kept)).toBe(true);
+  // Reached through A.rds, the script shows that sample only. Chosen from the
+  // index, it shows everything it writes.
+  await expect(focus.locator('[data-direction="graph.down"]')).not.toContainText("B.csv");
+  await list.getByRole("button", { name: "export.R" }).click();
+  await expect(focus.locator('[data-direction="graph.down"]')).toContainText("B.csv");
+  await expect(focus.getByTestId("graph-trail")).toHaveCount(0);
+  // One press leaves the record, the page stays.
+  await page.keyboard.press("Escape");
+  await expect(focus).toHaveCount(0);
+  await expect(journey).toBeVisible();
+});
+
+test("a narrow window shows the index and the chosen record one at a time", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await open(page, "?mockGraph=scripts");
+  const journey = page.getByTestId("research-journey");
+  await journey.getByRole("tab", { name: "Relationships" }).click();
+  const list = journey.getByTestId("research-graph-list");
+  await expect(list).toBeVisible();
+  await expect(journey.getByTestId("graph-pick")).toBeHidden();
+  await list.getByRole("button", { name: "panel.png" }).click();
+  const focus = journey.getByTestId("graph-focus");
+  await expect(focus).toBeVisible();
+  await expect(list).toBeHidden();
+  await focus.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(list).toBeVisible();
+  await expect(focus).toHaveCount(0);
 });

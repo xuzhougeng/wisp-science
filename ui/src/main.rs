@@ -2573,6 +2573,17 @@ fn App() -> impl IntoView {
         },
     )));
     let publication_binding_source = create_rw_signal::<Option<PublicationEvidenceSource>>(None);
+    // A figure or table the paper's page opens on, asked for by the journey's
+    // relationship view.
+    let publication_initial_item = create_rw_signal(None::<research::relationships::PaperItem>);
+    provide_context(research::relationships::OpenDerivation(Callback::new(
+        move |item| {
+            publication_initial_item.set(Some(item));
+            show_research_graph.set(false);
+            publication_binding_source.set(None);
+            show_publication_workspace.set(true);
+        },
+    )));
     // The ordinary conversation, docked beside the publication page.
     let paper_chat = paper_chat::PaperChat::new();
     provide_context(paper_chat);
@@ -13959,6 +13970,12 @@ fn App() -> impl IntoView {
             <PublicationWorkspacePage
                 locale=locale.read_only()
                 binding_source=publication_binding_source
+                // Asked for once: the next opening shows the paper as always.
+                initial_item={
+                    let item = publication_initial_item.get_untracked();
+                    publication_initial_item.set_untracked(None);
+                    item
+                }
                 on_preview=Callback::new(move |(file, images): (ModalArtifact, Vec<ModalArtifact>)| {
                     modal_folder_images.set(images);
                     modal_artifact.set(Some(file));

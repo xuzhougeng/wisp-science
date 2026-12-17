@@ -720,7 +720,7 @@ impl Store {
         // Re-read selection and purpose: they can change without rewriting
         // the compatibility edge. A rejected candidate is not paper evidence.
         let rows = sqlx::query("SELECT b.id,b.source_kind,b.source_id,b.revision_id,b.item_id,
-            b.selection_state,b.purpose,b.created_at,p.id AS paper,p.title,i.title AS item,i.metadata_json AS item_meta,c.id AS claim_id,c.title AS claim_title
+            b.selection_state,b.purpose,b.created_at,r.revision_number,p.id AS paper,p.title,i.title AS item,i.metadata_json AS item_meta,c.id AS claim_id,c.title AS claim_title
             FROM evidence_bindings b JOIN publication_revisions r ON r.id=b.revision_id
             JOIN publications p ON p.id=r.publication_id LEFT JOIN publication_items i ON i.id=b.item_id
             LEFT JOIN publication_items c ON c.id=b.supported_claim_item_id AND c.revision_id=r.id AND c.kind='claim'
@@ -761,7 +761,8 @@ impl Store {
                 "candidate_evidence"
             };
             let mut data = json!({"origin":"recorded","binding_id":binding,"selection":selection,
-                "revision_id":row.try_get::<String,_>("revision_id")?,"item_id":row.try_get::<Option<String>,_>("item_id")?,
+                "revision_id":row.try_get::<String,_>("revision_id")?,
+                "revision_number":row.try_get::<i64,_>("revision_number")?,"item_id":row.try_get::<Option<String>,_>("item_id")?,
                 "item":row.try_get::<Option<String>,_>("item")?,"purpose":row.try_get::<String,_>("purpose")?,
                 "source_kind":kind,"source_id":source});
             // How far the figure's derivation went when the paper's page
@@ -1264,6 +1265,9 @@ mod tests {
         assert_eq!(used["derivation_gaps"], 1);
         assert_eq!(used["derivation_of_this_file"], true);
         assert_eq!(used["origin"], "recorded");
+        // A later version repeats this relation with the same date, so the
+        // version is what tells the two apart.
+        assert_eq!(used["revision_number"], 1);
         let table = of("table");
         assert_eq!(table["derivation_level"], "closed");
         assert_eq!(table["derivation_gaps"], 0);

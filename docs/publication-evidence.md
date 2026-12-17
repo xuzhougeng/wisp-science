@@ -278,7 +278,10 @@ larger scripts than are read.
 **Relationships** (**关系图**) in the unfolded derivation opens the Research
 journey on the figure's file: what made it, what that was made from, and what
 uses it, including what was only inferred. When that view has no record of the
-file, it searches for the file's name instead.
+file, it searches for the file's name instead. There the file carries the level
+of its last check, in the index and on the record, and **See the derivation in
+Publication** (**在论文整理中查看推导**) leads back to its card with the
+derivation unfolded. The Relationships view never checks a derivation itself.
 
 The rule is borrowed from proof assistants such as Lean, without using one: the
 assistant that states a derivation does not grade it. It says what each step
