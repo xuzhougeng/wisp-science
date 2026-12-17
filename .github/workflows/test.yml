@@ -462,6 +462,11 @@ jobs:
         run: |
           echo "changes: ${CHANGES}; all jobs: ${RESULTS}"
           [ "${CHANGES}" = success ] || exit 1
-          case " ${RESULTS} " in
-            *" failure "*|*" cancelled "*) exit 1 ;;
-          esac
+          # Name what passes, not what fails: a job that no runner picked up
+          # ends as "abandoned", which is neither failure nor cancelled.
+          for result in ${RESULTS}; do
+            case "${result}" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

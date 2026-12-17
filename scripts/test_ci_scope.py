@@ -202,6 +202,8 @@ class WorkflowTriggerTests(unittest.TestCase):
         names = set(re.findall(r"^  ([a-z0-9-]+):$", jobs[jobs.index("\njobs:\n"):], re.M))
         gate = jobs[jobs.index("\n  tests-passed:\n"):]
         self.assertEqual(set(re.findall(r"^      - ([a-z0-9-]+)$", gate, re.M)), names - {"tests-passed"})
+        # A job that no runner picked up ends as "abandoned".
+        self.assertIn("success|skipped) ;;\n              *) exit 1 ;;", gate)
 
     def test_a_push_that_changes_a_tested_file_starts_the_complete_run(self):
         patterns = re.findall(r'^      - "?([^"\n]+)"?$', self.triggers("test.yml"), re.M)
