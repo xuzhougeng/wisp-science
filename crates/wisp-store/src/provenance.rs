@@ -107,6 +107,9 @@ pub struct ProducingExecution {
 /// An execution that wrote a path.
 struct Writer {
     id: String,
+    /// Its conversation and its place among the executions there.
+    frame_id: String,
+    cell_index: i64,
     created_at: i64,
     /// The content it left there, when that was kept.
     left: Option<String>,
@@ -335,7 +338,8 @@ impl Store {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let rows = sqlx::query(
-            "SELECT e.id,e.files_written,e.created_at,o.path AS output_path,o.sha256 \
+            "SELECT e.id,e.frame_id,e.cell_index,e.files_written,e.created_at,\
+                    o.path AS output_path,o.sha256 \
              FROM execution_log e JOIN frames f ON f.id=e.frame_id \
              LEFT JOIN execution_outputs o ON o.execution_id=e.id \
              WHERE f.project_id=? AND f.exploration_id IS NULL \
@@ -365,6 +369,8 @@ impl Store {
             if written.iter().any(|file| same_workspace_path(file, path)) {
                 writers.push(Writer {
                     id,
+                    frame_id: row.try_get("frame_id")?,
+                    cell_index: row.try_get("cell_index")?,
                     created_at: row.try_get("created_at")?,
                     left,
                 });
@@ -374,23 +380,37 @@ impl Store {
     }
 
     /// The last execution in one of the project's own conversations that
-    /// wrote `path` no later than `before`, whatever it left there. `skip`
-    /// names executions that are not meant, such as the one asking.
+    /// wrote `path` no later than `before`, whatever it left there. `later`
+    /// names executions known to have run after the one meant, such as the one
+    /// asking. Times are whole seconds, so within a conversation the order of
+    /// its executions decides what ran after those as well.
     pub async fn last_writer(
         &self,
         project_id: &str,
         path: &str,
         before: i64,
-        skip: &[String],
+        later: &[String],
     ) -> Result<Option<LastWriter>> {
         if let Some(store) = self.route_project(project_id).await? {
-            return Box::pin(store.last_writer(project_id, path, before, skip)).await;
+            return Box::pin(store.last_writer(project_id, path, before, later)).await;
         }
         let writers = self.writers_of(project_id, path).await?;
-        let Some(found) = writers
-            .into_iter()
-            .find(|writer| writer.created_at <= before && !skip.contains(&writer.id))
-        else {
+        let mut limits: Vec<(String, i64)> = Vec::new();
+        for id in later {
+            limits.extend(
+                sqlx::query_as("SELECT frame_id,cell_index FROM execution_log WHERE id=?")
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await?,
+            );
+        }
+        let Some(found) = writers.into_iter().find(|writer| {
+            writer.created_at <= before
+                && !later.contains(&writer.id)
+                && !limits
+                    .iter()
+                    .any(|(frame, cell)| *frame == writer.frame_id && writer.cell_index > *cell)
+        }) else {
             return Ok(None);
         };
         let row = sqlx::query("SELECT * FROM execution_log WHERE id=?")
@@ -882,6 +902,13 @@ mod output_tests {
             Some(("first".into(), Some(kept)))
         );
         assert_eq!(writer(50, &[]).await, None);
+        // One that ran after the execution asking, in the same second.
+        record(&store, cell("third", "f", 3, &[path]), 200, &[]).await;
+        assert_eq!(writer(200, &[]).await, Some(("third".into(), None)));
+        assert_eq!(
+            writer(200, &["second"]).await,
+            Some(("first".into(), Some("1".repeat(64))))
+        );
         assert!(store
             .last_writer("p", "results/other.csv", 300, &[])
             .await
