@@ -249,6 +249,7 @@ pub(super) fn PublicationWorkspacePage(
         on_preview,
     );
     board.watch_offered();
+    board.watch_derivations();
     let chat = expect_context::<PaperChat>();
     create_effect(move |_| {
         let shown = revision_id.get();

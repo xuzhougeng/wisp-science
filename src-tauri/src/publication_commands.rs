@@ -903,6 +903,30 @@ pub(super) async fn change_paper_evidence(
         .map_err(|error| error.to_string())
 }
 
+/// Checks how these figures and tables of a draft were derived, against the
+/// records as they are now, and returns the derivations of the whole version.
+/// Nothing new is stated: what the assistant said in an earlier check stands.
+#[tauri::command]
+pub(super) async fn check_paper_derivations(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    revision_id: String,
+    item_ids: Vec<String>,
+) -> Result<Vec<ItemDerivation>, String> {
+    let (project, _activity) =
+        writable_publication_mainline_project(&state, window.label()).await?;
+    own_revision(&state.store, &revision_id, &project.id).await?;
+    paper_derivation::recheck(
+        &state.store,
+        &project.id,
+        &project.root,
+        &revision_id,
+        &item_ids,
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// Writes the paper's figures and tables, with their source data and code,
 /// into a folder the person picks, and shows it. `None` when none was picked.
 #[tauri::command]

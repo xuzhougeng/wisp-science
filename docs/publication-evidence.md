@@ -186,10 +186,21 @@ to date:
 
 ### How a figure was derived, and what is missing
 
+Each figure and table card of a draft shows a derivation level with the number
+of gaps; click it for the steps, the starting points and each gap. Wisp checks a
+figure against the project's records by itself when it is added to the paper and
+when it takes a new file, so a level is there without asking. That check states
+nothing: a figure nobody described is graded from the records alone.
+
 Ask the assistant how a figure or table came about ("how was Figure 2 made, and
-what is missing?"). It calls `paper_evidence` with the `derive` action, and the
-card then shows a derivation level with the number of gaps; click it for the
-steps, the starting points and each gap.
+what is missing?") to have the steps described and the starting data declared.
+It calls `paper_evidence` with the `derive` action, and what it states is kept
+with the figure and stands in every later check.
+
+**Check again** (**重新核查**), in the unfolded derivation, checks the figure
+against the records as they are now, with the time of the last check beside it.
+Use it after a step was run again or a starting file was restored: the level on
+the card is that of the last check and does not move by itself for those.
 
 The rule is borrowed from proof assistants such as Lean, without using one: the
 assistant that states a derivation does not grade it. It says what each step
@@ -255,15 +266,20 @@ that appears in the figure but not in the code, is listed separately as **To
 confirm** and never changes the level.
 
 A derivation belongs to the item and is checked for the files it has. When the
-figure is made again and updated in the paper, the card says the check was for
-earlier files until the assistant checks again. A new version of the paper
-starts with its figures' derivations, and a finalized version keeps them in its
-manifest.
+figure is made again and updated in the paper, it is checked again for the new
+file by itself. What the assistant said of a step stays with the file that step
+made: files it said were read are compared with the new code, and a step said to
+read no data has to be declared again, because that held for one execution only.
+If such a check cannot be done, the card says the check was for earlier files,
+and **Check again** tells why. A new version of the paper starts with its
+figures' derivations. A finalized version keeps them in its manifest and is
+never checked again: a figure that had no derivation when the version was
+finalized shows "Derivation not checked" there.
 
 A level is the one of the last check. A chain through a Run that an earlier
-version of Wisp called closed keeps that level until the assistant checks it
-again; then it is "last step verified", with the environment as a gap. The same
-goes for a chain with a step whose inputs are not on record.
+version of Wisp called closed keeps that level until it is checked again; then
+it is "last step verified", with the environment as a gap. The same goes for a
+chain with a step whose inputs are not on record.
 
 To close a chain at such a step:
 
@@ -520,10 +536,12 @@ reproducibility.
    Open **AI assistant**, attach two results with their speech-bubble buttons and
    ask which is clearer. Ask it to add one, and confirm the card appears without
    a refresh. Close the page and confirm the earlier conversation is back.
-   Ask the assistant how one figure was made and what is missing. Confirm the
-   card shows a level and a count, and that clicking it lists the steps, the
-   starting points and the gaps. Draw the figure again, update it, and confirm
-   the card says the check was for earlier files.
+   Confirm the added card shows a derivation level and a count without asking,
+   and that clicking it lists the steps, the starting points and the gaps. Ask
+   the assistant how the figure was made and what is missing, and confirm its
+   description appears on the steps. Draw the figure again, update it, and
+   confirm the derivation stays unfolded, is about the new file and keeps the
+   description. Choose **Check again** and confirm the time beside it changes.
 3. Confirm the draft's Evidence section shows the hint. From a registered Artifact tile choose **Use in publication** and
    press Escape immediately; only the binding form should close and the
    project page should remain on Evidence. Choose it again and bind it.

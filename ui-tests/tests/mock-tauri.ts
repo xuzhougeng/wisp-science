@@ -2622,6 +2622,30 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             else publicationBindings = publicationBindings.filter((other) => other !== binding);
             return publicationWorkspace();
           }
+          case "check_paper_derivations": {
+            // A check reads files and can take a while; a spec holds it back to act meanwhile.
+            await (window as any).__holdPaperDerivationCheck;
+            if ((window as any).__failPaperDerivationCheck) throw new Error("The project's records could not be read");
+            if (publicationRevisionState !== "draft") throw new Error("A finalized version of the paper keeps the derivations it was finalized with");
+            for (const id of plain(arg("itemIds") ?? []) as string[]) {
+              const item = publicationItems.find((item) => item.id === id);
+              const file = publicationBindings.find((binding) => binding.item_id === id
+                && binding.source_kind === "artifact_version" && binding.selection_state === "selected");
+              if (!item || !file) continue;
+              const path = file.mock_path ?? "plddt_profile.png";
+              // What was stated before stands; a figure nobody asked about is graded from the records alone.
+              paperDerivations.set(item.title, {
+                ...(paperDerivations.get(item.title) ?? {
+                  level: "last_step",
+                  steps: [{ produces: path, proof: "verified", made_by: "Survival by treatment group · python #1", does: "", reads: [] }],
+                  premises: [],
+                  gaps: [{ code: "inputs_unrecorded", subject: path, by: "checker" }],
+                }),
+                stale: false, checked_at: Math.floor(Date.now() / 1000),
+              });
+            }
+            return publicationWorkspace().derivations;
+          }
           case "export_paper":
             return (window as any).__cancelPaperExport ? null : {
               folder: "/mock/Desktop/T-cell treatment response - Submission", items: 1, files: 7,
