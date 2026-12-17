@@ -49,11 +49,29 @@ enum Use {
     Ignored,
 }
 
+/// When something happens in a call: the place in its own code, then the place
+/// in the script that is started there, and so on. Scripts are read one after
+/// another, but run where they are started.
+type Moment = Vec<usize>;
+
 #[derive(Default)]
 struct Uses {
-    read: bool,
-    write: bool,
+    /// The first time.
+    read: Option<Moment>,
+    /// The first time.
+    write: Option<Moment>,
     unknown: bool,
+}
+
+/// A file the code of a call opened.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Opened {
+    pub path: String,
+    /// The code read it, and wrote it only later, if at all. So it read what
+    /// the file held before the call.
+    pub as_before: bool,
+    /// The code also writes it, or passes it to something unknown.
+    pub may_write: bool,
 }
 
 /// Code to look at, and how it was started.
@@ -64,6 +82,8 @@ struct Job {
     /// The script's own absolute path; none for code in the call itself.
     file: Option<String>,
     args: Vec<String>,
+    /// The moment before its first one.
+    start: Moment,
 }
 
 /// The project-relative files that the code of a `tool` call, and the scripts
@@ -75,7 +95,7 @@ pub(crate) fn opened<'a>(
     script: Option<&str>,
     root: &Path,
     files: impl Iterator<Item = &'a String>,
-) -> Vec<String> {
+) -> Vec<Opened> {
     let language = match tool {
         "shell" => Language::Shell,
         "python" => Language::Python,
@@ -92,6 +112,7 @@ pub(crate) fn opened<'a>(
         followed: HashSet::new(),
         jobs: VecDeque::new(),
         disk: root,
+        now: vec![0],
     };
     match script {
         Some(script) => scan.follow(&root_text, script, Vec::new()),
@@ -101,24 +122,33 @@ pub(crate) fn opened<'a>(
             cwd: root_text,
             file: None,
             args: Vec::new(),
+            start: vec![0],
         }),
     }
     while let Some(job) = scan.jobs.pop_front() {
+        scan.now.clone_from(&job.start);
         match job.language {
             Language::Shell => Shell::new(&mut scan, &job).run(&job.text),
             _ => Code::new(&mut scan, &job).run(),
         }
     }
-    let mut opened: Vec<String> = scan
+    let mut opened: Vec<Opened> = scan
         .uses
         .into_iter()
         .filter(|(path, uses)| {
             // A figure is seldom read, and often named without being drawn.
-            uses.read || (uses.unknown && !uses.write && !is_figure(path))
+            uses.read.is_some() || (uses.unknown && uses.write.is_none() && !is_figure(path))
         })
-        .map(|(path, _)| path.to_owned())
+        .map(|(path, uses)| Opened {
+            path: path.to_owned(),
+            as_before: uses
+                .read
+                .as_ref()
+                .is_some_and(|read| uses.write.as_ref().is_none_or(|write| read < write)),
+            may_write: uses.write.is_some() || uses.unknown,
+        })
         .collect();
-    opened.sort();
+    opened.sort_by(|a, b| a.path.cmp(&b.path));
     opened
 }
 
@@ -176,6 +206,7 @@ struct Scan<'a> {
     followed: HashSet<&'a str>,
     jobs: VecDeque<Job>,
     disk: &'a Path,
+    now: Moment,
 }
 
 impl<'a> Scan<'a> {
@@ -186,13 +217,34 @@ impl<'a> Scan<'a> {
         self.files.get(&absolute(cwd, path)).copied()
     }
 
+    /// Moves to `place` in the code being looked at.
+    fn at(&mut self, place: usize) {
+        if let Some(last) = self.now.last_mut() {
+            *last = place;
+        }
+    }
+
+    /// Where code that is started now begins.
+    fn start(&self) -> Moment {
+        let mut start = self.now.clone();
+        start.push(0);
+        start
+    }
+
     fn mention(&mut self, file: &'a str, how: Use) {
+        let now = self.now.clone();
         let uses = self.uses.entry(file).or_default();
-        match how {
-            Use::Read => uses.read = true,
-            Use::Write => uses.write = true,
-            Use::Unknown => uses.unknown = true,
-            Use::Ignored => {}
+        let first = match how {
+            Use::Read => &mut uses.read,
+            Use::Write => &mut uses.write,
+            Use::Unknown => {
+                uses.unknown = true;
+                return;
+            }
+            Use::Ignored => return,
+        };
+        if first.as_ref().is_none_or(|first| now < *first) {
+            *first = Some(now);
         }
     }
 
@@ -215,12 +267,14 @@ impl<'a> Scan<'a> {
         let Ok(text) = std::fs::read_to_string(&on_disk) else {
             return;
         };
+        let start = self.start();
         self.jobs.push_back(Job {
             language,
             text,
             cwd: cwd.to_owned(),
             file: Some(absolute(&self.root, file)),
             args,
+            start,
         });
     }
 }
@@ -545,6 +599,7 @@ impl<'s, 'a> Code<'s, 'a> {
         let Some(file) = self.scan.find(&self.cwd, &value) else {
             return Some(end);
         };
+        self.scan.at(i);
         let first = self.open.last().is_some_and(|open| open.argument == 0);
         if (first && matches!(call, "source" | "sys.source" | "run_path"))
             || self.open.iter().any(|open| open.call == "exec")
@@ -553,23 +608,46 @@ impl<'s, 'a> Code<'s, 'a> {
             self.scan.follow(&cwd, &value, Vec::new());
             return Some(end);
         }
-        let how = self.use_of(end);
+        let (how, call) = self.use_of(end);
+        if how == Use::Write {
+            // What the call is given is read before it writes.
+            let end = self.end_of(call);
+            self.scan.at(end);
+        }
         self.scan.mention(file, how);
         Some(end)
     }
 
-    /// What happens to the path that ends before `end`.
-    fn use_of(&self, mut end: usize) -> Use {
+    /// Where the call whose bracket is at `start` ends.
+    fn end_of(&self, start: usize) -> usize {
+        let mut depth = 0_usize;
+        for at in start..self.tokens.len() {
+            match self.sign(at) {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if depth == 0 {
+                return at;
+            }
+        }
+        self.tokens.len()
+    }
+
+    /// What happens to the path that ends before `end`, and the bracket of the
+    /// call that does it.
+    fn use_of(&self, mut end: usize) -> (Use, usize) {
         let method = |end: usize| {
             let name = self.name(end + 1).filter(|_| self.sign(end) == '.')?;
-            Some(self.use_by(&name.to_lowercase(), 0, end + 2)).filter(|how| *how != Use::Unknown)
+            let how = self.use_by(&name.to_lowercase(), 0, end + 2);
+            (how != Use::Unknown).then_some((how, end + 2))
         };
         if let Some(how) = method(end) {
             return how;
         }
         for open in self.open.iter().rev() {
             if open.sign == '{' {
-                return Use::Unknown;
+                return (Use::Unknown, open.start);
             }
             // (folder / "fit.csv").write_text(...)
             if open.call.is_empty() && self.sign(end) == ')' {
@@ -579,14 +657,14 @@ impl<'s, 'a> Code<'s, 'a> {
                 }
             }
             if open.keyword.starts_with("out") {
-                return Use::Write;
+                return (Use::Write, open.start);
             }
             if matches!(open.call.as_str(), "" | "c" | "list" | "sorted") {
                 continue;
             }
             // Only reached when the rest of the path is not known.
             if builds_path(&open.call) {
-                return Use::Ignored;
+                return (Use::Ignored, open.start);
             }
             // The default of an option the script was started with.
             if self.texts_in(open.start).any(|text| {
@@ -596,11 +674,14 @@ impl<'s, 'a> Code<'s, 'a> {
                             .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
                     })
             }) {
-                return Use::Ignored;
+                return (Use::Ignored, open.start);
             }
-            return self.use_by(&open.call, open.argument, open.start);
+            return (
+                self.use_by(&open.call, open.argument, open.start),
+                open.start,
+            );
         }
-        Use::Unknown
+        (Use::Unknown, end)
     }
 
     /// What `function`, called at the bracket `start`, does with the file that
@@ -846,6 +927,7 @@ impl<'s, 'a> Code<'s, 'a> {
                 _ => {}
             }
         }
+        self.scan.at(i);
         for module in modules.iter().filter(|module| !module.is_empty()) {
             for file in [format!("{module}.py"), format!("{module}/__init__.py")] {
                 if let Some(file) = self.scan.find(&base, &file) {
@@ -903,6 +985,8 @@ struct Shell<'s, 'a> {
     /// The marks that end the here-documents of this line.
     documents: Vec<String>,
     document_next: bool,
+    /// How many commands came before.
+    commands: usize,
 }
 
 impl<'s, 'a> Shell<'s, 'a> {
@@ -924,6 +1008,7 @@ impl<'s, 'a> Shell<'s, 'a> {
             output: false,
             documents: Vec::new(),
             document_next: false,
+            commands: 0,
         }
     }
 
@@ -1104,6 +1189,9 @@ impl<'s, 'a> Shell<'s, 'a> {
     }
 
     fn command(&mut self, words: &[Word]) {
+        // What a command is given, then what it writes.
+        self.commands += 2;
+        self.scan.at(self.commands);
         let command = program(&words[0].text);
         if matches!(command.as_str(), "cd" | "pushd" | "set-location") {
             if let Some(folder) = words.get(1) {
@@ -1129,12 +1217,14 @@ impl<'s, 'a> Shell<'s, 'a> {
                 .position(|word| matches!(word.text.as_str(), "-c" | "-e" | "-lc"));
             if let Some(code) = code.filter(|code| script.is_none_or(|script| *code < script)) {
                 if let Some(word) = rest.get(code + 1) {
+                    let start = self.scan.start();
                     self.scan.jobs.push_back(Job {
                         language,
                         text: word.text.clone(),
                         cwd: self.cwd.clone(),
                         file: None,
                         args: Vec::new(),
+                        start,
                     });
                 }
             } else if let Some(script) = script {
@@ -1161,6 +1251,7 @@ impl<'s, 'a> Shell<'s, 'a> {
                     _ => Use::Unknown,
                 }
             };
+            self.scan.at(self.commands + usize::from(how == Use::Write));
             self.scan.mention(file, how);
         }
     }
@@ -1236,7 +1327,7 @@ mod tests {
 
     /// What a `tool` call opens in a project of `files`, all of them there
     /// before the call.
-    fn opened_in(tool: &str, source: &str, files: &[(&str, &str)]) -> Vec<String> {
+    fn uses_in(tool: &str, source: &str, files: &[(&str, &str)]) -> Vec<Opened> {
         let root = std::env::temp_dir().join(format!("wisp_scripts_{}", uuid::Uuid::new_v4()));
         for (path, text) in files {
             let file = root.join(path);
@@ -1247,6 +1338,13 @@ mod tests {
         let opened = opened(tool, source, None, &root, names.iter());
         std::fs::remove_dir_all(&root).ok();
         opened
+    }
+
+    fn opened_in(tool: &str, source: &str, files: &[(&str, &str)]) -> Vec<String> {
+        uses_in(tool, source, files)
+            .into_iter()
+            .map(|file| file.path)
+            .collect()
     }
 
     const DATA: [(&str, &str); 4] = [
@@ -1339,6 +1437,87 @@ mod tests {
         let script = "if (!file.exists('results/fit.csv')) write.csv(f(), 'results/fit.csv')\n\
                       x <- read.csv('results/fit.csv')";
         assert_eq!(script_opens("plot.R", script), ["results/fit.csv"]);
+    }
+
+    #[test]
+    fn what_a_file_held_before_the_call_was_read_only_when_it_was_read_first() {
+        let path = "data/counts.csv";
+        let script = |text| [(path, ""), ("load.R", text), ("make.py", text)];
+        // The code, the script beside it, and whether it read the file as it
+        // was before.
+        for (tool, code, beside, as_before) in [
+            (
+                "python",
+                "df = pd.read_csv('data/counts.csv')\ndf.to_csv('data/counts.csv')",
+                "",
+                true,
+            ),
+            (
+                "python",
+                "df.to_csv('data/counts.csv')\ndf = pd.read_csv('data/counts.csv')",
+                "",
+                false,
+            ),
+            // What a call is given is read before it writes, unless the file
+            // was already opened for it.
+            (
+                "python",
+                "p = Path('data/counts.csv')\np.write_text(p.read_text().upper())",
+                "",
+                true,
+            ),
+            (
+                "r",
+                "write.csv(file = 'data/counts.csv', x = f(read.csv('data/counts.csv')))",
+                "",
+                true,
+            ),
+            (
+                "python",
+                "open('data/counts.csv', 'w').write(open('data/counts.csv').read())",
+                "",
+                false,
+            ),
+            // A script runs where it is started, in the middle of the others.
+            (
+                "r",
+                "source('load.R')\nwrite.csv(x, 'data/counts.csv')",
+                "x <- read.csv('data/counts.csv')",
+                true,
+            ),
+            (
+                "r",
+                "write.csv(x, 'data/counts.csv')\nsource('load.R')",
+                "x <- read.csv('data/counts.csv')",
+                false,
+            ),
+            (
+                "shell",
+                "python make.py && mv new.csv data/counts.csv",
+                "pd.read_csv('data/counts.csv')",
+                true,
+            ),
+            (
+                "shell",
+                "curl x -o data/counts.csv; python make.py",
+                "pd.read_csv('data/counts.csv')",
+                false,
+            ),
+        ] {
+            let opened = uses_in(tool, code, &script(beside));
+            let file = opened.iter().find(|file| file.path == path).unwrap();
+            assert!(file.may_write, "{code}");
+            assert_eq!(file.as_before, as_before, "{code}");
+        }
+        let read = uses_in("python", "pd.read_csv('data/counts.csv')", &script(""));
+        assert_eq!(
+            read,
+            [Opened {
+                path: path.into(),
+                as_before: true,
+                may_write: false,
+            }]
+        );
     }
 
     #[test]

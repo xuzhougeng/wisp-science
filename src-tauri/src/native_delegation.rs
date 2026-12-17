@@ -273,6 +273,7 @@ pub(crate) async fn run_native_agent_with_approval(
                 &provenance_root,
                 &record.files_written,
                 &record.files_read,
+                &record.files_before,
             )
             .await;
             let env_hash = wisp_runs::execution_outputs::keep_environment(

@@ -216,7 +216,8 @@ impl Store {
 
     /// What the execution that left exactly the content `checksum` at `path`
     /// had read, the last one when several did. Empty when no execution is
-    /// known to have left it, or its inputs were not kept.
+    /// known to have left it, or its inputs were not kept. A file that it
+    /// wrote again is left out: that this has other content now is its doing.
     pub async fn inputs_of_execution_result(
         &self,
         project_id: &str,
@@ -227,8 +228,8 @@ impl Store {
             return Box::pin(store.inputs_of_execution_result(project_id, path, checksum)).await;
         }
         // The same choice as `producing_execution` makes by content.
-        let made: Vec<(String, String)> = sqlx::query_as(
-            "SELECT e.id,o.path FROM execution_outputs o \
+        let made: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT e.id,o.path,e.files_written FROM execution_outputs o \
              JOIN execution_log e ON e.id=o.execution_id JOIN frames f ON f.id=e.frame_id \
              WHERE o.sha256=? AND f.project_id=? AND f.exploration_id IS NULL \
              ORDER BY e.created_at DESC,e.cell_index DESC,e.id",
@@ -237,13 +238,20 @@ impl Store {
         .bind(project_id)
         .fetch_all(&self.pool)
         .await?;
-        let Some((execution, _)) = made
+        let Some((execution, _, written)) = made
             .iter()
-            .find(|(_, output)| same_workspace_path(output, path))
+            .find(|(_, output, _)| same_workspace_path(output, path))
         else {
             return Ok(Vec::new());
         };
-        self.inputs_of_execution(execution).await
+        let written: Vec<String> = serde_json::from_str(written).unwrap_or_default();
+        let mut inputs = self.inputs_of_execution(execution).await?;
+        inputs.retain(|input| {
+            !written
+                .iter()
+                .any(|written| same_workspace_path(written, &input.path))
+        });
+        Ok(inputs)
     }
 
     /// The content of the project files `execution_id` read, where that was
@@ -741,6 +749,30 @@ mod output_tests {
             .await
             .unwrap();
         assert_eq!(inputs("a.png", same).await, [input("b")]);
+
+        // What a file held before the execution wrote it again stays with the
+        // execution, but is nothing that could have changed since.
+        let drawn = "e".repeat(64);
+        record(
+            &store,
+            cell("three", "f", 2, &["b.png", "cells.h5ad"]),
+            20,
+            &[("b.png", &drawn)],
+        )
+        .await;
+        let cells = ExecutionFile {
+            path: "cells.h5ad".into(),
+            ..input("f")
+        };
+        store
+            .record_execution_inputs("three", &[cells.clone(), input("b")])
+            .await
+            .unwrap();
+        assert_eq!(inputs("b.png", drawn).await, [input("b")]);
+        assert_eq!(
+            store.inputs_of_execution("three").await.unwrap(),
+            [cells, input("b")]
+        );
     }
 
     #[test]

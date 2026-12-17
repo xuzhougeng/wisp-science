@@ -103,6 +103,12 @@ lies between two steps, such as an `.rds` or `.h5ad` object or a script. Files
 are only read for this, never copied. The limits are 64 MiB for a file, and 100
 files and 1 GiB for a call, figures and tables first. A file beyond them has no
 checksum, is traced by path and time, and never counts as verified.
+
+A call may read a file and write it again under the same path, as is common for
+`.h5ad`. When its code or a script it runs shows this, Wisp also keeps the
+SHA-256 of what the file held **before** the call, within the same limits. A file
+that the call writes first and then reads back is its own, and no input.
+
 A file in the paper is then traced, in this order:
 
 1. to the Run that registered it;
@@ -144,7 +150,9 @@ declared inputs. A draft compares these with the project folder. When one has
 other content, the card says **May need redoing** (**可能需要重做**) and names
 it; hover for the full list. `paper_evidence` tells the assistant the same, and
 the export lists it among what to check, because the source data it copies is
-then not what the figure was drawn from.
+then not what the figure was drawn from. A file that the same call read and wrote
+again is left out, since the call itself changed it, and the export does not copy
+it as source data.
 
 Wisp only knows that the content changed, not whether the change matters: a
 script that gained a section for another figure counts too. Running the code
@@ -204,6 +212,12 @@ only** when the assistant describes it and nothing on record made the file.
 Where the next step's record holds what it read, the two are compared: a file
 that was changed between being written and being read is a gap at that file.
 
+Where a step read a file and wrote it again, the chain goes on to the step that
+left what the file held before. The same path is then listed once for each step
+that wrote it. When nothing on record wrote it before, the content it had then is
+the starting data. What the assistant says of such a file is taken to be about
+the step that wrote it last; only "reads no data" can be said of an earlier one.
+
 A chain ends at its starting points, which the derivation rests on without
 explaining them: data the assistant declares as having entered the project from
 outside (with where it came from), the scripts a step ran, and external
@@ -228,9 +242,9 @@ Gaps found on record:
 | Nothing on record made it | The paper's file has no recorded code and no stated step |
 | Changed after the recorded code wrote it | Code wrote this path but left other content than the paper has, or than the next step read: the file was edited afterwards |
 | The step is only stated | The assistant describes the step; no record backs it |
-| Its content was not kept | The record was matched by path and time alone, because the file is over the limits or the record is older than its checksums, or a Run registered the output by its address without a checksum |
+| Its content was not kept | The record was matched by path and time alone, because the file is over the limits or the record is older than its checksums, or a Run registered the output by its address without a checksum. Also when a step rewrote the file and what it held before was not kept |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
-| What the step that made it read is not on record | Conversation code made the file and its record names no input at all. The data may have been in the memory of the session, in the same file before the step rewrote it, outside the project or online. A script that was written down is not reported, as it holds no data |
+| What the step that made it read is not on record | Conversation code made the file and its record names no input at all. The data may have been in the memory of the session, outside the project or online, or, in an older record, in the same file before the step rewrote it. A script that was written down is not reported, as it holds no data |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
 | The code was not kept / the environment was not recorded | The step's record is incomplete. The environment of a command or a Run is never recorded (see How a file is traced to a conversation) |
@@ -255,10 +269,11 @@ To close a chain at such a step:
 
 - When its code names what it read, for example a file outside the project, the
   assistant states that file and you say where it came from.
-- When it used data an earlier call had loaded, or rewrote the file it read, have
-  the result made again in one call that reads the data from its file and writes
-  another. The record of the old step lacks the code that loaded the data, so
-  nothing said about it can close the chain.
+- When it used data an earlier call had loaded, have the result made again in one
+  call that reads the data from its file. The record of the old step lacks the
+  code that loaded the data, so nothing said about it can close the chain.
+- When it is an older record of a step that rewrote the file it read, run that
+  step again from the original file.
 - When it reads no data at all, the assistant declares that, as above.
 
 A starting file that changed after a recorded step read it does not change the
@@ -270,16 +285,22 @@ checksum, so a chain through it cannot close. Neither can one through an `.rds`,
 `.h5ad` or other file that is no figure or table and was written before Wisp kept
 checksums of those: run the steps again to have them on record. The chain follows
 files: data that a step took from the memory of the session, where an earlier
-call had loaded it, or that it read from the same path it then wrote, is not seen
-as an input. That is reported as a gap only when the step has no input on record
-at all. **A step that also read another data file can still count as closed**, for
-example one that joins a table in memory with `groups.csv`, so have each figure
-made by code that reads all of its data from files. What a script opened is on record
-only where Wisp could read it from the script (see How a file is traced to a
-conversation); the rest is what the assistant states, checked against the
-script's text. A chain is followed for at most 40 steps. Rerunning the chain in
-a clean workspace is not part of the level; see Precise evidence and clean
-verification below.
+call had loaded it, is not seen as an input. That is reported as a gap only when
+the step has no input on record at all. **A step that also read another data file
+can still count as closed**, for example one that joins a table in memory with
+`groups.csv`, so have each figure made by code that reads all of its data from
+files. The same holds for a step that read a file and wrote it again **before Wisp
+kept what such a file held**: its record does not name the file as an input, so
+run those steps again from the original file. Code that only adds to a file, such
+as `to_csv(mode="a")`, or that hands it to a function Wisp does not know, does not
+read it as far as Wisp can tell, so what was there before is not followed. When
+two steps read different contents of one path, only the one the chain comes to
+first is followed, except for what a file held before a step rewrote it. What a
+script opened is on record only where Wisp could read it from the script (see How
+a file is traced to a conversation); the rest is what the assistant states,
+checked against the script's text. A chain is followed for at most 40 steps.
+Rerunning the chain in a clean workspace is not part of the level; see Precise
+evidence and clean verification below.
 
 ### Exporting for submission
 

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 use wisp_store::publication_lineage::recorded_execution;
 use wisp_store::{
-    workspace_path_of, ArtifactMaterialization, ArtifactVersionContext, EvidenceSelectionState,
-    EvidenceSourceKind, PublicationItem, PublicationItemKind, Store,
+    same_workspace_path, workspace_path_of, ArtifactMaterialization, ArtifactVersionContext,
+    EvidenceSelectionState, EvidenceSourceKind, PublicationItem, PublicationItemKind, Store,
 };
 
 use crate::execution_outputs::hash_file;
@@ -310,7 +310,16 @@ async fn source_of(store: &Store, result: &ArtifactVersionContext) -> Result<Opt
                 log.source,
             )]
         },
-        inputs: log.files_read,
+        // One that the code wrote again no longer holds what it read.
+        inputs: log
+            .files_read
+            .into_iter()
+            .filter(|read| {
+                !log.files_written
+                    .iter()
+                    .any(|written| same_workspace_path(written, read))
+            })
+            .collect(),
     }))
 }
 
@@ -963,6 +972,29 @@ mod tests {
                 file: Some("data/counts.csv".into()),
             }]
         );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_table_the_code_rewrote_is_not_copied_as_what_it_read() {
+        let project = Project::new().await;
+        project.write("data/groups.csv", b"a,b");
+        project
+            .execute(
+                "cell",
+                "plot()",
+                &["data/groups.csv", "results/table.csv"],
+                &[("figures/a.png", b"png"), ("results/table.csv", b"1,2")],
+            )
+            .await;
+        project.place(&["figures/a.png"], Place::default()).await;
+        let parent = tempfile_folder();
+        let exported = export(&project, &parent).await.unwrap();
+        let copied: Vec<String> = files(&exported.folder)
+            .into_iter()
+            .filter(|file| file.starts_with("Source data/"))
+            .collect();
+        assert_eq!(copied, ["Source data/Figure 1 - groups.csv"]);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
