@@ -39,14 +39,20 @@ pub struct PublicationLineageSummary {
     pub environment_captured: bool,
 }
 
-/// Whether a run's environment snapshot holds anything.
+/// Whether a run's environment snapshot names the interpreter that ran the
+/// code and its packages, the way a Python or R session reports them.
+///
+/// What runs keep today never does: it holds the settings of the context and
+/// of the host. The versions in there, from probing the context or checking it
+/// before the run, are of the context's default interpreter, and nobody knows
+/// whether the command started that one.
 pub fn environment_captured(snapshot: &str) -> bool {
-    match serde_json::from_str::<serde_json::Value>(snapshot) {
-        Ok(serde_json::Value::Object(values)) => !values.is_empty(),
-        Ok(serde_json::Value::Array(values)) => !values.is_empty(),
-        Ok(value) => !value.is_null(),
-        Err(_) => !snapshot.trim().is_empty(),
-    }
+    serde_json::from_str::<serde_json::Value>(snapshot).is_ok_and(|snapshot| {
+        snapshot["version"]
+            .as_str()
+            .is_some_and(|version| !version.trim().is_empty())
+            && snapshot["packages"].is_array()
+    })
 }
 
 /// The execution in a conversation that made a result no run claims.
@@ -102,7 +108,6 @@ pub async fn lineage_summary(
             checksum = context.version.checksum;
             capture_timing = Some(context.version.capture_timing);
             producing_run_id = context.version.producing_run_id;
-            environment = context.version.env_snapshot_hash.is_some();
         }
     } else if matches!(
         binding.source_kind,
@@ -263,16 +268,30 @@ mod tests {
     };
 
     #[test]
-    fn an_environment_counts_as_captured_only_when_something_was_kept() {
+    fn an_environment_counts_as_captured_only_with_an_interpreter_and_its_packages() {
         for (snapshot, captured) in [
             ("{}", false),
             ("[]", false),
             ("null", false),
             ("  ", false),
-            (r#"{"python":"3.12"}"#, true),
-            ("[1]", true),
-            ("\"linux\"", true),
-            ("not json", true),
+            ("not json", false),
+            (r#"{"version":"4.5.1"}"#, false),
+            (r#"{"version":" ","packages":[]}"#, false),
+            // What a run keeps, with a probed and a preflighted interpreter.
+            (
+                r#"{"schema_version":2,
+                    "context":{"id":"local","kind":"local","config":{},
+                               "capabilities":{"python_version":"Python 3.12.2"}},
+                    "process":{"LANG":"C"},
+                    "wisp_host":{"os":"linux","arch":"x86_64"},
+                    "preflight":{"language":"python","checks":[]}}"#,
+                false,
+            ),
+            (
+                r#"{"language":"r","version":"4.5.1","platform":"",
+                    "packages":[{"name":"ggplot2","version":"3.5.2"}]}"#,
+                true,
+            ),
         ] {
             assert_eq!(environment_captured(snapshot), captured, "{snapshot}");
         }
@@ -287,8 +306,15 @@ mod tests {
         let store = Store::open(&path).await.unwrap();
         store.create_project("p", "p", "").await.unwrap();
         store.create_frame("f", "p", "OPERON", "m").await.unwrap();
-        store
-            .create_run(&RunRecord::new("run", "p", "local", "Fit", "command"))
+        let settings = serde_json::json!({
+            "context": { "id": "local", "capabilities": { "python_version": "Python 3.12.2" } },
+            "process": { "LANG": "C" },
+        });
+        let mut run = RunRecord::new("run", "p", "local", "Fit", "command");
+        run.env_snapshot_json = settings.to_string();
+        store.create_run(&run).await.unwrap();
+        let settings = store
+            .record_run_environment_snapshot("run", Some("local"), &settings)
             .await
             .unwrap();
         let version = store
@@ -304,7 +330,7 @@ mod tests {
                 size_bytes: Some(8),
                 checksum: Some("a".repeat(64)),
                 producing_run_id: Some("run".into()),
-                env_snapshot_hash: None,
+                env_snapshot_hash: Some(settings),
                 materialization: ArtifactMaterialization::Snapshot,
                 capture_timing: ArtifactCaptureTiming::AtCreation,
             })
@@ -347,7 +373,8 @@ mod tests {
         );
         assert_eq!(summary.producing_run_id.as_deref(), Some("run"));
         assert_eq!(summary.producing_run_title.as_deref(), Some("Fit"));
-        // No inputs or environment were recorded for the run.
+        // No inputs were recorded for the run, and the settings of its
+        // context are no environment, though the result names them.
         assert_eq!(summary.quality, LineageConfidence::Likely);
         assert!(!summary.environment_captured);
         assert_eq!(summary.run_input_count, 0);
