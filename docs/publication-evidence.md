@@ -212,6 +212,15 @@ that read it is recorded to have read. Where no record holds that, as for a file
 only the assistant says a step read, it is held at the content it had when it
 was declared, up to 64 MiB, and a later check notices that it changed.
 
+A step that reads no data, such as a diagram drawn by its code, simulated values
+or a data set that ships with a package, can be a starting point as well. The
+assistant has to declare it and say where the content comes from. The card lists
+it under **Starts from** as "declared to read no data" (**声明：无输入数据**) with
+that sentence: Wisp cannot verify it, so check it as you would the origin of a
+data file. The declaration holds for the execution it was made about. Once the
+file is made again it has to be declared again, and it counts for nothing when
+the record names a data file the step read.
+
 Gaps found on record:
 
 | Gap | Meaning |
@@ -221,6 +230,7 @@ Gaps found on record:
 | The step is only stated | The assistant describes the step; no record backs it |
 | Its content was not kept | The record was matched by path and time alone, because the file is over the limits or the record is older than its checksums, or a Run registered the output by its address without a checksum |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
+| What the step that made it read is not on record | Conversation code made the file and its record names no input at all. The data may have been in the memory of the session, in the same file before the step rewrote it, outside the project or online. A script that was written down is not reported, as it holds no data |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
 | The code was not kept / the environment was not recorded | The step's record is incomplete. The environment of a command or a Run is never recorded (see How a file is traced to a conversation) |
@@ -238,7 +248,18 @@ manifest.
 
 A level is the one of the last check. A chain through a Run that an earlier
 version of Wisp called closed keeps that level until the assistant checks it
-again; then it is "last step verified", with the environment as a gap.
+again; then it is "last step verified", with the environment as a gap. The same
+goes for a chain with a step whose inputs are not on record.
+
+To close a chain at such a step:
+
+- When its code names what it read, for example a file outside the project, the
+  assistant states that file and you say where it came from.
+- When it used data an earlier call had loaded, or rewrote the file it read, have
+  the result made again in one call that reads the data from its file and writes
+  another. The record of the old step lacks the code that loaded the data, so
+  nothing said about it can close the chain.
+- When it reads no data at all, the assistant declares that, as above.
 
 A starting file that changed after a recorded step read it does not change the
 derivation of the figure the paper has; the card's own status says that the
@@ -250,7 +271,10 @@ checksum, so a chain through it cannot close. Neither can one through an `.rds`,
 checksums of those: run the steps again to have them on record. The chain follows
 files: data that a step took from the memory of the session, where an earlier
 call had loaded it, or that it read from the same path it then wrote, is not seen
-as an input and is not reported as a gap. What a script opened is on record
+as an input. That is reported as a gap only when the step has no input on record
+at all. **A step that also read another data file can still count as closed**, for
+example one that joins a table in memory with `groups.csv`, so have each figure
+made by code that reads all of its data from files. What a script opened is on record
 only where Wisp could read it from the script (see How a file is traced to a
 conversation); the rest is what the assistant states, checked against the
 script's text. A chain is followed for at most 40 steps. Rerunning the chain in

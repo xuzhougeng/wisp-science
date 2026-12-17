@@ -819,8 +819,8 @@ impl Tool for PaperEvidenceTool {
              code that wrote those) and returns the steps, a level and every gap. The level is \
              computed from the records, never by you. Call it first with `item` alone, then \
              read the code and scripts involved and call it again with what you found: `steps` \
-             says what each step does and, for a step that ran a script, which files the \
-             script reads; `origins` declares the data that entered the project from outside \
+             says what each step does and, where the record does not list them, which files \
+             it reads, or that it reads no data; `origins` declares the data that entered the project from outside \
              and where it came from; `open` lists what you could not confirm, such as a \
              threshold, a sample size or a test named in the figure but absent from the code. \
              A part you leave out stays as you stated it before. Tell the user the level and \
@@ -882,7 +882,11 @@ impl Tool for PaperEvidenceTool {
                                 "reads": {
                                     "type": "array",
                                     "items": { "type": "string" },
-                                    "description": "Project files the step reads that its record does not list, e.g. the inputs of a script it ran. Each is checked against the code."
+                                    "description": "Files the step reads that its record does not list, e.g. the inputs of a script it ran, or a file outside the project. Each is checked against the code."
+                                },
+                                "no_inputs": {
+                                    "type": "string",
+                                    "description": "Only for a step that reads no data from anywhere: where the content comes from, e.g. a diagram drawn by the code, values simulated with a seed, a data set that ships with a package. Shown to the user as your declaration. Never for code that uses a variable an earlier call loaded, or that read the file it rewrote: make that result again in one call that reads the data from its file. State it again once the file was made again."
                                 }
                             },
                             "required": ["file"]

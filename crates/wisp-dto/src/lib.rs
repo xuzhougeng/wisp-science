@@ -5233,7 +5233,8 @@ pub struct PaperDerivationStepInfo {
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct PaperDerivationPremiseInfo {
     pub path: String,
-    /// `data`, `code` or `external`.
+    /// `data`, `code`, `external`, or `no_input` for a file whose step is
+    /// declared to read no data.
     pub kind: String,
     #[serde(default)]
     pub what: String,
