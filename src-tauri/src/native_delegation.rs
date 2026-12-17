@@ -275,6 +275,11 @@ pub(crate) async fn run_native_agent_with_approval(
                 &record.files_read,
             )
             .await;
+            let env_hash = wisp_runs::execution_outputs::keep_environment(
+                &provenance_store,
+                record.environment.as_ref(),
+            )
+            .await;
             let log = ExecLog {
                 id: uuid::Uuid::new_v4().to_string(),
                 frame_id: provenance_frame_id.clone(),
@@ -294,7 +299,7 @@ pub(crate) async fn run_native_agent_with_approval(
                 wall_s: None,
                 files_written: record.files_written,
                 files_read: record.files_read,
-                env_hash: None,
+                env_hash,
             };
             provenance_store.insert_execution_log(&log).await?;
             wisp_runs::execution_outputs::keep(&provenance_store, &log.id, &files).await;

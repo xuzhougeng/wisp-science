@@ -813,8 +813,8 @@ impl<'a> AgentLoop<'a> {
         };
         let capture = if blocked.is_none() && provenance::is_producing(name) {
             let scope = self.output.provenance_scope();
-            let source = provenance::source_of(name, &args);
-            Some(provenance::Capture::begin(env.project_root(), scope.as_deref(), &source).await)
+            let source = provenance::CallSource::of(env.project_root(), name, &args);
+            Some(provenance::Capture::begin(env.project_root(), scope.as_deref(), source).await)
         } else {
             None
         };
@@ -836,14 +836,16 @@ impl<'a> AgentLoop<'a> {
         // Drain even for non-producing calls so a stale kernel report
         // cannot leak into the next call's provenance record.
         let reported = env.take_reported_writes();
+        let environment = env.take_reported_environment();
         let control = result.control;
         hash_tool_result(observation, &result);
         let duration_ms = t0.elapsed().as_millis() as u64;
         if let Some(capture) = capture {
-            if let Some(record) = capture
+            if let Some(mut record) = capture
                 .finish(name, &result.content, result.success, &reported)
                 .await
             {
+                record.environment = environment;
                 self.output.provenance(&record);
             }
         }
@@ -5276,25 +5278,26 @@ mod tests {
     /// Stands in for the `python` tool: reports paths the way a local kernel
     /// does, without touching the filesystem.
     struct ReportingTool {
+        name: &'static str,
         paths: Vec<String>,
+        environment: Option<wisp_tools::RuntimeEnvironment>,
     }
 
     #[async_trait]
     impl Tool for ReportingTool {
         fn name(&self) -> &str {
-            "python"
+            self.name
         }
 
         fn schema(&self) -> ToolSchema {
-            ToolSchema::new(
-                "python",
-                "run python",
-                serde_json::json!({"type": "object"}),
-            )
+            ToolSchema::new(self.name, "run code", serde_json::json!({"type": "object"}))
         }
 
         async fn run(&self, _args: &serde_json::Value, env: &dyn ToolEnv) -> ToolResult {
             env.report_written_paths(&self.paths);
+            if let Some(environment) = &self.environment {
+                env.report_environment(environment);
+            }
             ToolResult::ok("ran")
         }
     }
@@ -5359,10 +5362,12 @@ mod tests {
         let provider = SequenceProvider::new([tool_call_turn("call_1", "python"), final_turn()]);
         let mut tools = Registry::builtins();
         tools.add(Box::new(ReportingTool {
+            name: "python",
             paths: vec![
                 "notes.txt".into(),
                 "__pycache__/helper.cpython-312.pyc".into(),
             ],
+            environment: None,
         }));
         let output = ProvenanceRecorder::default();
         let mut ctx = ContextManager::new(100_000);
@@ -5402,7 +5407,9 @@ mod tests {
         ]);
         let mut tools = Registry::builtins();
         tools.add(Box::new(ReportingTool {
+            name: "python",
             paths: vec!["notes.txt".into()],
+            environment: None,
         }));
         let runs = Arc::new(AtomicUsize::new(0));
         tools.add(Box::new(CountingTool {
@@ -5428,6 +5435,60 @@ mod tests {
 
         assert_eq!(runs.load(Ordering::SeqCst), 1, "the r tool must have run");
         assert_eq!(output.recorded_tools(), vec!["python".to_string()]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Each record carries the environment its own interpreter reported, and
+    /// none when that call reported none.
+    #[tokio::test]
+    async fn a_record_carries_the_environment_of_its_own_call_only() {
+        let root = reported_writes_root("environment");
+        let provider = SequenceProvider::new([
+            tool_call_turn("call_1", "r"),
+            tool_call_turn("call_2", "python"),
+            final_turn(),
+        ]);
+        let environment = wisp_tools::RuntimeEnvironment {
+            language: "r".into(),
+            version: "4.5.1".into(),
+            ..Default::default()
+        };
+        let mut tools = Registry::builtins();
+        for (name, environment) in [("r", Some(environment.clone())), ("python", None)] {
+            tools.add(Box::new(ReportingTool {
+                name,
+                paths: vec!["notes.txt".into()],
+                environment,
+            }));
+        }
+        let output = ProvenanceRecorder::default();
+        let mut ctx = ContextManager::new(100_000);
+
+        agent_loop(
+            &mut ctx,
+            &provider,
+            None,
+            &tools,
+            &root,
+            &output,
+            "write the notes",
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let recorded: Vec<_> = output
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|record| (record.tool.clone(), record.environment.clone()))
+            .collect();
+        assert_eq!(
+            recorded,
+            [("r".into(), Some(environment)), ("python".into(), None)]
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 }

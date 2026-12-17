@@ -12,7 +12,10 @@ Response: {"type": "result", "id": "<uuid>", "stdout": "...", "stderr": "...",
            "usage": {"wall_s": 0.0, "cpu_s": 0.0, "rss_kb": 0},
            "files_written": ["<path>", ...],  # omitted if unobserved/truncated
            "files_written_base": "project",  # present for configured relative reports
-           "plots": ["<base64 png>", ...]}  # omitted when the cell drew nothing
+           "plots": ["<base64 png>", ...],  # omitted when the cell drew nothing
+           "environment": {"language": "python", "version": "...", "platform": "...",
+                           "packages": [{"name": "...", "version": "..."}]}}
+                                            # omitted if it could not be listed
 
 `files_written` lists the files this cell actually changed, not the ones it
 opened for writing; see `_WriteObserver`.
@@ -395,6 +398,59 @@ def _truncate(text, max_size=MAX_OUTPUT_SIZE):
     return text
 
 
+_ENVIRONMENT = {"key": None, "value": None}
+
+
+def _environment():
+    """This interpreter and its installed distributions, or None if unlisted.
+
+    Listing reads every distribution's metadata, so it is repeated only when
+    the search path changed or something was installed (which touches the
+    folder it was installed to).
+    """
+    try:
+        key = [str(entry) for entry in sys.path]
+        for entry in list(key):
+            if os.path.basename(entry) in ("site-packages", "dist-packages"):
+                try:
+                    key.append(os.stat(entry).st_mtime_ns)
+                except OSError:
+                    pass
+        if _ENVIRONMENT["key"] == key:
+            return _ENVIRONMENT["value"]
+
+        from importlib import metadata
+        import sysconfig
+
+        versions = {}
+        for distribution in metadata.distributions():
+            try:
+                described = distribution.metadata
+                name, version = described["Name"], described["Version"]
+                if not name or not version:
+                    continue
+                name, version = str(name), str(version)
+                # The host rejects a whole frame over one lone surrogate.
+                (name + version).encode("utf-8")
+            except Exception:
+                continue
+            # The first one on the search path is the one that is imported.
+            versions.setdefault(name.lower(), (name, version))
+        value = {
+            "language": "python",
+            "version": sys.version.split()[0],
+            "platform": sysconfig.get_platform(),
+            "packages": [
+                {"name": name, "version": version}
+                for _, (name, version) in sorted(versions.items())
+            ],
+        }
+        _ENVIRONMENT["key"], _ENVIRONMENT["value"] = key, value
+        return value
+    except Exception:
+        return None
+
+
 def _object_summary(value):
     value_type = type(value)
     if value is None or value_type in (bool, int, float, complex):
@@ -775,6 +831,9 @@ def main():
                 resp["files_written_base"] = _WRITE_OBSERVER.report_base
         if plots:
             resp["plots"] = plots
+        environment = _environment()
+        if environment is not None:
+            resp["environment"] = environment
         with protocol_lock:
             protocol_out.write(json.dumps(resp) + "\n")
             protocol_out.flush()

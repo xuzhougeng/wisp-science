@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
 use wisp_store::{ExecutionFile, Store};
+use wisp_tools::RuntimeEnvironment;
 
 /// A larger output is traced by its path alone, and a larger input is never
 /// compared.
@@ -90,6 +91,32 @@ pub async fn measure_in_background(
     tokio::task::spawn_blocking(move || measure(&root, &written, &read))
         .await
         .unwrap_or_default()
+}
+
+/// Keeps the environment an interpreter reported for its code and names it for
+/// the execution record.
+pub async fn keep_environment(
+    store: &Store,
+    environment: Option<&RuntimeEnvironment>,
+) -> Option<String> {
+    let environment = environment?;
+    let language = match environment.language.as_str() {
+        "python" => "Python",
+        "r" => "R",
+        other => other,
+    };
+    let name = format!("{language} {}", environment.version);
+    let kept = async {
+        let snapshot = serde_json::to_value(environment)?;
+        store.record_env_snapshot(Some(&name), &snapshot).await
+    };
+    match kept.await {
+        Ok(hash) => Some(hash),
+        Err(error) => {
+            tracing::warn!("execution environment was not kept: {error}");
+            None
+        }
+    }
 }
 
 /// Keeps `files` with the recorded execution. A failure only costs

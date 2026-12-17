@@ -166,6 +166,28 @@ collect_plots <- function() {
   encoded
 }
 
+# This R and the packages loaded in it, as sessionInfo() would name them. NULL
+# when they cannot be listed.
+runtime_environment <- function() {
+  tryCatch(
+    list(
+      language = "r",
+      version = paste(R.version$major, R.version$minor, sep = "."),
+      platform = R.version$platform,
+      packages = lapply(
+        sort(loadedNamespaces(), method = "radix"),
+        function(name) {
+          list(
+            name = name,
+            version = as.character(getNamespaceVersion(name))[[1L]]
+          )
+        }
+      )
+    ),
+    error = function(condition) NULL
+  )
+}
+
 evaluate_cell <- function(code, source_name = NULL) {
   source_file <- if (!is.null(source_name)) {
     srcfilecopy(source_name, strsplit(code, "\n", fixed = TRUE)[[1L]])
@@ -365,5 +387,7 @@ repeat {
     # I() keeps a single snapshot serialized as a JSON array, not a string.
     frame$plots <- I(result$plots)
   }
+  # Assigning NULL leaves the field out.
+  frame$environment <- runtime_environment()
   emit_frame(frame)
 }

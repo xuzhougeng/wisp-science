@@ -48,8 +48,39 @@ fn exec_log_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ExecLog> {
         wall_s: row.try_get("wall_s").ok(),
         files_written: serde_json::from_str(&written).unwrap_or_default(),
         files_read: serde_json::from_str(&read).unwrap_or_default(),
-        env_hash: row.try_get("env_hash").ok(),
+        // Asked for as text, SQLite's NULL would come back as an empty hash.
+        env_hash: row.try_get::<Option<String>, _>("env_hash").ok().flatten(),
     })
+}
+
+async fn insert_env_snapshot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    env_name: Option<&str>,
+    snapshot: &serde_json::Value,
+) -> Result<String> {
+    let (snapshot_json, hash) = canonical_json_sha256(snapshot);
+    let packages_json = snapshot
+        .get("packages")
+        .map(canonical_json)
+        .unwrap_or_else(|| "[]".into());
+    let now = chrono::Utc::now().timestamp();
+    sqlx::query(
+        "INSERT INTO env_snapshots(\
+           hash,env_name,packages_json,snapshot_json,hash_algorithm,created_at\
+         ) VALUES(?,?,?,?,?,?) \
+         ON CONFLICT(hash) DO UPDATE SET \
+           env_name=COALESCE(env_snapshots.env_name,excluded.env_name),\
+           snapshot_json=excluded.snapshot_json,hash_algorithm='sha256'",
+    )
+    .bind(&hash)
+    .bind(env_name)
+    .bind(packages_json)
+    .bind(snapshot_json)
+    .bind("sha256")
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(hash)
 }
 
 /// The content of one file an execution wrote, as it left it, or read.
@@ -468,19 +499,17 @@ impl Store {
         Ok(())
     }
 
+    /// Keep the environment some code ran in, named by its content. `snapshot`
+    /// lists the packages under `packages`.
     pub async fn record_env_snapshot(
         &self,
-        hash: &str,
         env_name: Option<&str>,
-        packages_json: &str,
-    ) -> Result<()> {
-        let now = chrono::Utc::now().timestamp();
-        sqlx::query(
-            "INSERT OR IGNORE INTO env_snapshots(hash,env_name,packages_json,created_at) VALUES(?,?,?,?)",
-        )
-        .bind(hash).bind(env_name).bind(packages_json).bind(now)
-        .execute(&self.pool).await?;
-        Ok(())
+        snapshot: &serde_json::Value,
+    ) -> Result<String> {
+        let mut tx = self.begin_write().await?;
+        let hash = insert_env_snapshot(&mut tx, env_name, snapshot).await?;
+        tx.commit().await?;
+        Ok(hash)
     }
 
     pub async fn get_env_snapshot(&self, hash: &str) -> Result<Option<(Option<String>, String)>> {
@@ -512,29 +541,8 @@ impl Store {
         if !exists {
             anyhow::bail!("Run does not exist");
         }
-        let (snapshot_json, hash) = canonical_json_sha256(snapshot);
-        let packages_json = snapshot
-            .get("packages")
-            .map(canonical_json)
-            .unwrap_or_else(|| "[]".into());
-        let now = chrono::Utc::now().timestamp();
         let mut tx = self.begin_write().await?;
-        sqlx::query(
-            "INSERT INTO env_snapshots(\
-               hash,env_name,packages_json,snapshot_json,hash_algorithm,created_at\
-             ) VALUES(?,?,?,?,?,?) \
-             ON CONFLICT(hash) DO UPDATE SET \
-               env_name=COALESCE(env_snapshots.env_name,excluded.env_name),\
-               snapshot_json=excluded.snapshot_json,hash_algorithm='sha256'",
-        )
-        .bind(&hash)
-        .bind(env_name)
-        .bind(packages_json)
-        .bind(snapshot_json)
-        .bind("sha256")
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+        let hash = insert_env_snapshot(&mut tx, env_name, snapshot).await?;
         sqlx::query(
             "INSERT INTO run_environment_snapshots(run_id,env_snapshot_hash) VALUES(?,?) \
              ON CONFLICT(run_id) DO UPDATE SET env_snapshot_hash=excluded.env_snapshot_hash",

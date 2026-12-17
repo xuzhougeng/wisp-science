@@ -915,11 +915,10 @@ mod tests {
             .create_frame("other", "p", "OPERON", "m")
             .await
             .unwrap();
-        store
+        let env_hash = store
             .record_env_snapshot(
-                "env",
-                Some("python"),
-                r#"[{"name":"numpy","version":"1.0"}]"#,
+                Some("Python 3.12.4"),
+                &serde_json::json!({"packages": [{"name": "numpy", "version": "1.0"}]}),
             )
             .await
             .unwrap();
@@ -937,7 +936,7 @@ mod tests {
                 wall_s: None,
                 files_written: vec!["out/chart.png".into(), "data/input.csv".into()],
                 files_read: vec!["data/input.csv".into(), "external.csv".into()],
-                env_hash: Some("env".into()),
+                env_hash: Some(env_hash),
             })
             .await
             .unwrap();

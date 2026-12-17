@@ -44,7 +44,25 @@ pub struct ExecLog {
     pub wall_s: Option<f64>,
     pub files_written: Vec<String>,
     pub files_read: Vec<String>,
+    /// Absent when nobody knows which environment the code ran in.
     pub env_hash: Option<String>,
+}
+
+impl ExecLog {
+    /// Whether what it ran in is on record.
+    pub fn environment_known(&self) -> bool {
+        match self.language.as_str() {
+            // A file tool wrote what it was given and ran no code.
+            "text" => true,
+            // Nobody asks the programs a command starts. Older records name
+            // the app's own Python here, whatever the command ran.
+            "bash" => false,
+            _ => self
+                .env_hash
+                .as_deref()
+                .is_some_and(|hash| !hash.trim().is_empty()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
