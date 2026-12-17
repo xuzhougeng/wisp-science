@@ -286,14 +286,14 @@ Application Support 的 `WispResearch-v1` 目录，采用原子写入和 iOS 完
 原生导航采用 Apple 的 [NavigationSplitView](https://developer.apple.com/documentation/swiftui/navigationsplitview)，
 网络采用 [URLSessionWebSocketTask](https://developer.apple.com/documentation/foundation/urlsessionwebsockettask)。
 
-## 验证（先获用户许可）
+## 验证
 
 GitHub 的 `Native Apps / ios` 检查运行远程协议包测试、编译 iOS App 及单元／UI 测试目标，
 并在 iPhone 模拟器运行 App 单元测试。UI 交互用例只编译，真机相机、OCR 和签名仍需另行验证。
 仅修改 `apps/ios/` 时跳过无关的 Rust、macOS 和 Windows 检查；涉及共享后端／协议时保留关联检查。
 具体规则见 [CI routing](../../.github/CI.md)。原有 `swiftui` 检查对应 macOS App。
 
-仓库 `AGENTS.md` 要求执行本地测试前获得明确许可。以下命令仅为参考，不表示已执行。
+按仓库 `AGENTS.md`，改动 `apps/ios/` 后可直接运行第一条；构建 App 和使用模拟器的命令仍需先获得用户许可。
 
 ```bash
 # 协议、加密、生命周期、DTO 夹具、分页、Markdown；不需要模拟器或网络

@@ -374,7 +374,7 @@ snapshot's `hotspots`, the same rows in feedback, and Settings → Usage →
 Performance diagnostics name the work that was over budget; see
 [Performance diagnostics](performance-diagnostics.md).
 
-With permission to run tests, use the store index/backup tests, shared app query
+Use the store index/backup tests, shared app query
 tests, transcript projection/cache unit tests, the `session_controls` unit tests, and
 Playwright `session-hydration.spec.ts`, `session-switch-calls.spec.ts` and
 `performance-diagnostics.spec.ts`. For polling,

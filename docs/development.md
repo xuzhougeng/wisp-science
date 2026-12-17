@@ -209,7 +209,7 @@ launcher; use `-p wisp-cli` for the agent or `--workspace` for all Rust crates.
 
 Build routing checks: `cargo test -p wisp-dev` and
 `node --test ui/build-fast.test.mjs` use no real SDKs or network in their test
-cases. Local test execution requires explicit permission.
+cases.
 
 The desktop icon uses the three-wisp design by
 [SpicyChicken6 in Discussion #1154](https://github.com/xuzhougeng/wisp-science/discussions/1154),
@@ -601,7 +601,20 @@ wisp-science/
 
 ## Testing
 
-- **Rust unit tests** — `cargo test --workspace`
+- **What to run after a change** — `python3 scripts/affected_tests.py` prints the
+  tests that belong to the files you changed compared with `origin/main`,
+  uncommitted files included; add `--run` to run them (`python` on Windows). A
+  changed crate is tested, the crates that depend on it are only compiled, and a
+  file outside a crate belongs to the crates that read it. Playwright, the
+  native window regressions and the mobile apps are listed as left to CI. CI
+  uses the same rules on pull requests; see [CI routing](../.github/CI.md).
+- **All Rust tests** — `cargo test --workspace`. CI runs this on every push to
+  `main` that touches tested files.
+- **UI unit tests** — `cd ui && cargo test` runs the native tests of the Leptos
+  crate, without a browser.
+- **SQLite in tests** — `.cargo/config.toml` builds the bundled SQLite without
+  its memory statistics. With them, every allocation in the process takes one
+  global lock, and parallel tests that each open a database mostly wait for it.
 - **Windows desktop dependency upgrades** — run
   `cargo check --locked -p wisp-tauri --all-targets --target x86_64-pc-windows-msvc`
   to cover the desktop, tests, and every native smoke example with isolated target
@@ -632,7 +645,7 @@ wisp-science/
   spreads tests across workers even within one file (`ui.spec.ts` alone holds
   half of them). Locally it uses half the CPU cores; CI runs four workers on
   each of four shards (`npx playwright test --shard=1/4`), which brings the
-  `ui-e2e` jobs from about 40 minutes to under ten. Tests must not depend on
+  `ui-e2e` jobs from about 40 minutes to about ten. Tests must not depend on
   another test having run first or on module-level state another test
   mutated. Pass `--workers=1` to run a file in order while debugging.
 

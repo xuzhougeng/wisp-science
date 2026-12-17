@@ -33,7 +33,10 @@ mod zinc;
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 use wisp_llm::ToolSchema;
 use wisp_tools::{Tool, ToolEnv, ToolResult};
 
@@ -135,10 +138,16 @@ pub fn contains_tool(name: &str) -> bool {
 }
 
 pub fn domain_for_tool(name: &str) -> Option<&'static str> {
-    catalog()
-        .into_iter()
-        .find(|(_, schema)| schema.function.name == name)
-        .map(|(domain, _)| domain)
+    // Hosts ask this for every tool of every turn, and `catalog` builds the
+    // JSON schemas of all the tools each time it is called.
+    static DOMAINS: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
+        let mut domains = HashMap::new();
+        for (domain, schema) in catalog() {
+            domains.entry(schema.function.name).or_insert(domain);
+        }
+        domains
+    });
+    DOMAINS.get(name).copied()
 }
 
 /// Only implemented operations belong in this catalog. Domain identifiers also

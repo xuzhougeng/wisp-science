@@ -1234,7 +1234,10 @@ mod mention_tests {
         assert!(slash_command_matches("s").contains(&"save-as-skill"));
         assert_eq!(slash_command_matches("shar"), vec!["share"]);
         assert_eq!(slash_command_matches("traj"), vec!["trajectory"]);
-        assert_eq!(slash_command_matches("me"), vec!["remember", "memo"]);
+        assert_eq!(
+            slash_command_matches("me"),
+            vec!["timer", "remember", "memo"]
+        );
         assert!(slash_command_matches("literature-review").is_empty());
     }
 

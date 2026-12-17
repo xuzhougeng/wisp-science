@@ -232,7 +232,11 @@ impl Http {
         build: impl Fn(Method) -> reqwest::RequestBuilder,
     ) -> Result<Response> {
         'attempts: for attempt in 0..2 {
-            pace(source).await;
+            // Unit tests send to fakes on localhost, where the real intervals
+            // only add minutes of sleeping; `pace` has a test of its own.
+            if !cfg!(test) {
+                pace(source).await;
+            }
             let mut response = match build(method.clone()).send().await {
                 Ok(response) => response,
                 Err(_) if method == Method::GET && attempt == 0 => {
