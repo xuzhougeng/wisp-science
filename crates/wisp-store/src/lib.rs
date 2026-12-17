@@ -111,6 +111,7 @@ pub use provenance::{
     LastWriter, ProducingExecution, WrittenFile,
 };
 pub use remote_staging::RemoteStagingEntry;
+pub use research_map::scripts::{script_files, ScriptFile, ScriptFiles};
 pub use run_code_retention::RUN_CODE_SNAPSHOT_RUNS_KEPT;
 pub use schedules::{
     next_slot_after, schedule_fired_by, ScheduleRecord, ScheduleRunRecord, EMBEDDED_SCHEDULE_HOST,

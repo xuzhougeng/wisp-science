@@ -11,13 +11,14 @@ use crate::app_support::{
 };
 use crate::bindings::invoke_checked;
 use crate::dto::{
-    PaperDerivationGapInfo, PaperDerivationInfo, PaperExportInfo, PaperResultInfo,
-    PaperResultsInfo, PublicationEvidenceBinding, PublicationItemInfo, PublicationLineageInfo,
-    PublicationWorkspaceInfo,
+    PaperDerivationGapInfo, PaperDerivationHintInfo, PaperDerivationInfo, PaperExportInfo,
+    PaperResultInfo, PaperResultsInfo, PublicationEvidenceBinding, PublicationItemInfo,
+    PublicationLineageInfo, PublicationWorkspaceInfo,
 };
 use crate::i18n::{t, tf, Locale};
 use crate::paper_chat::PaperChat;
 use crate::publication::{error_text, invoke_workspace, manuscript_rows};
+use crate::research::relationships::{Focus, OpenRelationships};
 use crate::text::{event_target_value, file_kind, format_bytes, unique_dom_id};
 use leptos::*;
 use serde_wasm_bindgen::to_value;
@@ -54,6 +55,8 @@ pub(crate) struct BoardState {
     /// Checks that came back and are not on the board yet, each with the
     /// files it is about.
     arrived: RwSignal<Vec<(Vec<String>, PaperDerivationInfo)>>,
+    /// What the project's scripts suggest about the gaps on the board.
+    pub hints: RwSignal<Vec<PaperDerivationHintInfo>>,
     pub on_preview: OpenPreview,
 }
 
@@ -84,6 +87,7 @@ impl BoardState {
             derivation_open: create_rw_signal(Vec::new()),
             unanswered: store_value(Vec::new()),
             arrived: create_rw_signal(Vec::new()),
+            hints: create_rw_signal(Vec::new()),
             on_preview,
         }
     }
@@ -316,6 +320,56 @@ impl BoardState {
             // Shown after this effect has run: an effect that writes what it
             // watches is not told of the next change.
             spawn_local(async move { self.show_arrived() });
+        });
+    }
+
+    /// Asks what the project's scripts suggest about the gaps on the board,
+    /// whenever those change. The scripts are read as they are now, so the
+    /// answer is a hint beside a gap and nothing more. A failure shows
+    /// nothing: the gaps stand without it.
+    pub(crate) fn watch_hints(self) {
+        let asked = store_value((String::new(), Vec::<(String, String, String)>::new()));
+        create_effect(move |_| {
+            let wanted = self.workspace.with(|workspace| {
+                workspace
+                    .as_ref()
+                    .map_or_else(Default::default, |workspace| {
+                        (
+                            workspace
+                                .revision
+                                .as_ref()
+                                .map(|revision| revision.id.clone())
+                                .unwrap_or_default(),
+                            hinted_gaps(workspace),
+                        )
+                    })
+            });
+            if asked.with_value(|asked| *asked == wanted) {
+                return;
+            }
+            asked.set_value(wanted.clone());
+            let (revision, gaps) = wanted;
+            if gaps.is_empty() || revision.is_empty() {
+                self.hints.set(Vec::new());
+                return;
+            }
+            spawn_local(async move {
+                let args = to_value(&serde_json::json!({ "revisionId": revision }))
+                    .unwrap_or(JsValue::UNDEFINED);
+                let hints = invoke_checked("paper_derivation_hints", args)
+                    .await
+                    .ok()
+                    .and_then(|value| {
+                        serde_wasm_bindgen::from_value::<Vec<PaperDerivationHintInfo>>(value).ok()
+                    })
+                    .unwrap_or_default();
+                // The board may show other gaps by now.
+                if asked.try_with_value(|asked| asked.0 == revision && asked.1 == gaps)
+                    == Some(true)
+                {
+                    self.hints.try_set(hints);
+                }
+            });
         });
     }
 
@@ -584,6 +638,53 @@ fn unchecked(workspace: &PublicationWorkspaceInfo) -> Vec<(String, Vec<String>)>
         .map(|item| (item.id.clone(), item_files(workspace, &item.id)))
         .filter(|(_, files)| !files.is_empty())
         .collect()
+}
+
+/// The gaps the project's scripts may have something to say about: item,
+/// code and subject of each.
+fn hinted_gaps(workspace: &PublicationWorkspaceInfo) -> Vec<(String, String, String)> {
+    workspace
+        .derivations
+        .iter()
+        .flat_map(|derivation| {
+            derivation
+                .gaps
+                .iter()
+                .filter(|gap| {
+                    gap.by != "assistant"
+                        && matches!(
+                            gap.code.as_str(),
+                            "step_missing" | "input_unexplained" | "script_inputs_unknown"
+                        )
+                })
+                .map(|gap| {
+                    (
+                        derivation.item_id.clone(),
+                        gap.code.clone(),
+                        gap.subject.clone(),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// A hint in words: which script, and what it reads or writes.
+fn hint_text(locale: Locale, hint: &PaperDerivationHintInfo) -> String {
+    let files = hint.files.join(", ");
+    let key = match (hint.kind.as_str(), hint.files.is_empty()) {
+        ("written_by", true) => "publication.derivation.hint.written_by",
+        ("written_by", false) => "publication.derivation.hint.written_by_from",
+        _ => "publication.derivation.hint.script_reads",
+    };
+    tf(
+        locale,
+        key,
+        &[
+            ("script", &hint.script),
+            ("line", &hint.line.to_string()),
+            ("files", &files),
+        ],
+    )
 }
 
 fn cards(workspace: &PublicationWorkspaceInfo) -> Vec<Card> {
@@ -881,7 +982,13 @@ fn paper_card(
         first,
         last,
     } = card;
-    let derivation = derivation_view(locale, state, &item.id, derivation, file.is_some(), draft);
+    // The figure's file, to look up in the relationship view.
+    let traced = file.as_ref().map(|(binding, lineage)| Focus {
+        version_id: binding.source_id.clone(),
+        path: lineage.as_ref().and_then(|lineage| lineage.path.clone()),
+        name: names.first().cloned().unwrap_or_default(),
+    });
+    let derivation = derivation_view(locale, state, &item.id, derivation, traced, draft);
     let id = store_value(item.id.clone());
     let title = store_value(item.title.clone());
     let changed = store_value(changed);
@@ -1062,9 +1169,12 @@ fn derivation_view(
     state: BoardState,
     item: &str,
     derivation: Option<PaperDerivationInfo>,
-    has_file: bool,
+    traced: Option<Focus>,
     draft: bool,
 ) -> View {
+    let has_file = traced.is_some();
+    // Absent where the page stands alone, as in a test.
+    let relationships = use_context::<OpenRelationships>().zip(traced);
     let id = store_value(item.to_owned());
     let checking = move || {
         state
@@ -1152,6 +1262,14 @@ fn derivation_view(
             <div class="paper-derivation-body">
                 <div class="paper-derivation-checked">
                     <span data-testid="paper-derivation-checked">{checked_at}</span>
+                    {relationships.map(|(open, file)| view! {
+                        <button type="button" class="paper-derivation-check"
+                            data-testid="paper-derivation-relationships"
+                            title=t(locale, "publication.derivation.relationships_hint")
+                            on:click=move |_| open.0.call(file.clone())>
+                            {t(locale, "publication.derivation.relationships")}
+                        </button>
+                    })}
                     {draft.then(|| view! {
                         <button type="button" class="paper-derivation-check"
                             data-testid="paper-derivation-check"
@@ -1173,12 +1291,37 @@ fn derivation_view(
                     <div>
                         <h5>{t(locale, "publication.derivation.missing")}</h5>
                         <ul data-testid="paper-derivation-missing">
-                            {missing.into_iter().map(|gap| view! {
-                                <li data-gap=gap.code.clone()>{tf(
-                                    locale,
-                                    &format!("publication.derivation.gap.{}", gap.code),
-                                    &[("subject", &gap.subject)],
-                                )}</li>
+                            {missing.into_iter().map(|gap| {
+                                let about = store_value(gap.clone());
+                                // Beside the gap, and never part of it.
+                                let hints = move || state.hints.with(|hints| {
+                                    let (item, gap) = (id.get_value(), about.get_value());
+                                    hints.iter()
+                                        .filter(|hint| {
+                                            hint.item_id == item
+                                                && hint.code == gap.code
+                                                && hint.subject == gap.subject
+                                        })
+                                        .map(|hint| view! {
+                                            <span class="paper-derivation-hint"
+                                                data-testid="paper-derivation-hint"
+                                                title=t(locale, "publication.derivation.hint.note")>
+                                                <em>{t(locale, "graph.origin.inferred")}</em>
+                                                {hint_text(locale, hint)}
+                                            </span>
+                                        })
+                                        .collect_view()
+                                });
+                                view! {
+                                    <li data-gap=gap.code.clone()>
+                                        {tf(
+                                            locale,
+                                            &format!("publication.derivation.gap.{}", gap.code),
+                                            &[("subject", &gap.subject)],
+                                        )}
+                                        {hints}
+                                    </li>
+                                }
                             }).collect_view()}
                         </ul>
                     </div>
@@ -1584,6 +1727,61 @@ mod tests {
     }
 
     #[test]
+    fn hints_are_asked_for_the_gaps_scripts_can_speak_about() {
+        let current = workspace(serde_json::json!({
+            "publication": null, "revision": null, "readiness": null,
+            "effective_capability_level": null,
+            "items": [item("f1", "figure", "Figure 1", 0)],
+            "bindings": [binding("a", "f1", "selected")],
+            "derivations": [{
+                "item_id": "f1", "level": "last_step",
+                "gaps": [
+                    { "code": "input_unexplained", "subject": "results/fit.csv", "by": "checker" },
+                    { "code": "script_inputs_unknown", "subject": "plot.R", "by": "checker" },
+                    // The records have nothing more to say here, and what the
+                    // assistant raised is its own.
+                    { "code": "environment_missing", "subject": "figures/a.png", "by": "checker" },
+                    { "code": "open_point", "subject": "n per group?", "by": "assistant" },
+                ],
+            }],
+        }));
+        let about =
+            |code: &str, subject: &str| ("f1".to_owned(), code.to_owned(), subject.to_owned());
+        assert_eq!(
+            hinted_gaps(&current),
+            [
+                about("input_unexplained", "results/fit.csv"),
+                about("script_inputs_unknown", "plot.R")
+            ]
+        );
+
+        let hint = |kind: &str, files: &[&str]| PaperDerivationHintInfo {
+            item_id: "f1".into(),
+            code: "input_unexplained".into(),
+            subject: "results/fit.csv".into(),
+            kind: kind.into(),
+            script: "scripts/fit.py".into(),
+            line: 12,
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+        };
+        assert_eq!(
+            hint_text(Locale::En, &hint("written_by", &[])),
+            "scripts/fit.py writes it at line 12"
+        );
+        assert_eq!(
+            hint_text(
+                Locale::En,
+                &hint("written_by", &["data/a.csv", "data/b.csv"])
+            ),
+            "scripts/fit.py writes it at line 12, after reading data/a.csv, data/b.csv"
+        );
+        assert_eq!(
+            hint_text(Locale::Zh, &hint("script_reads", &["data/a.csv"])),
+            "scripts/fit.py 读取 data/a.csv"
+        );
+    }
+
+    #[test]
     fn a_draft_has_its_unchecked_figures_checked_and_a_finalized_version_none() {
         let paper = |state: &str| {
             workspace(serde_json::json!({
@@ -1657,6 +1855,12 @@ mod tests {
             "gap.input_unexplained",
             "gap.inputs_unrecorded",
             "gap.memory_unrecorded",
+            "hint.written_by",
+            "hint.written_by_from",
+            "hint.script_reads",
+            "hint.note",
+            "relationships",
+            "relationships_hint",
             "gap.script_inputs_unknown",
             "gap.read_unconfirmed",
             "gap.code_missing",

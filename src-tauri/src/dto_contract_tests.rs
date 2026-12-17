@@ -1917,5 +1917,38 @@ async fn publication_workspace_carries_checked_derivations_to_the_ui() {
     assert_eq!(memory.proof, "session");
     assert!(memory.memory);
     assert_eq!(memory.takes, ["raw"]);
+
+    // The file nothing on record made is written by one script of the project.
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    std::fs::write(
+        root.join("scripts/draw.py"),
+        "plt.savefig('figures/a.png')\n",
+    )
+    .unwrap();
+    wisp_runs::paper_derivation::derive(
+        &store,
+        "project",
+        &root,
+        &item,
+        wisp_runs::paper_derivation::Notes::from_args(&json!({ "steps": [] })).unwrap(),
+    )
+    .await
+    .unwrap();
+    let hints = crate::publication_commands::derivation_hints(&store, &root, "draft")
+        .await
+        .unwrap();
+    let ui: Vec<wisp_dto::PaperDerivationHintInfo> =
+        serde_json::from_value(serde_json::to_value(&hints).unwrap()).unwrap();
+    assert_eq!(ui.len(), 1, "{ui:?}");
+    assert_eq!(ui[0].item_id, item_id);
+    assert_eq!(
+        (ui[0].code.as_str(), ui[0].subject.as_str()),
+        ("step_missing", "figures/a.png")
+    );
+    assert_eq!(
+        (ui[0].kind.as_str(), ui[0].script.as_str(), ui[0].line),
+        ("written_by", "scripts/draw.py", 1)
+    );
+    assert!(ui[0].files.is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }

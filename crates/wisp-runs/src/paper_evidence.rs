@@ -464,6 +464,18 @@ impl PaperEvidenceTool {
         let outcome =
             paper_derivation::derive(&self.store, self.project(), root, &item, notes).await?;
         let mut report = outcome.report();
+        let scripts = paper_derivation::project_scripts(root).await;
+        let hints = paper_derivation::hints(&scripts, &outcome.derivation);
+        if !hints.is_empty() {
+            report["hints_from_scripts"] = json!({
+                "what": "What the project's scripts, as their source reads now, suggest about a gap. \
+                         Not a record: nobody knows that the script ran, or ran as it reads now, \
+                         and it changes no level. Read the script before you state anything from \
+                         it. A file that a script writes is not starting data: do not declare it \
+                         in `origins`; have the step that makes it on record instead.",
+                "hints": hints,
+            });
+        }
         report["item"] = json!({
             "id": item.id,
             "kind": item.kind.as_str(),

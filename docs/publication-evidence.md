@@ -255,6 +255,31 @@ against the records as they are now, with the time of the last check beside it.
 Use it after a step was run again or a starting file was restored: the level on
 the card is that of the last check and does not move by itself for those.
 
+**What the project's scripts suggest.** Beside a gap the card may show a line
+marked **Inferred** (**推断**):
+
+- for a file that nothing on record made, the one script of the project that
+  writes it, with the line and the files it read before;
+- for a step that ran a script whose inputs are not on record, the files that
+  script opens.
+
+This is read from the Python and R scripts under `scripts/` and
+`analysis/scripts/` as they are now, the same way the Relationships view of the
+[Research journey](research-journey.md) reads them, with the same limits. It is
+no record: nobody knows that the script ran, or ran as it reads now. A hint
+never changes a level or the number of gaps. It says where to look. A file that
+a script writes is no starting data, so do not have it declared as such; have
+the step that makes it run on record instead. The assistant is given the same
+hints when it checks a derivation, and is told to read the script before it
+states anything from them. There is no hint when two scripts write the same
+file, when the script writes no file at all, or when the project has more or
+larger scripts than are read.
+
+**Relationships** (**关系图**) in the unfolded derivation opens the Research
+journey on the figure's file: what made it, what that was made from, and what
+uses it, including what was only inferred. When that view has no record of the
+file, it searches for the file's name instead.
+
 The rule is borrowed from proof assistants such as Lean, without using one: the
 assistant that states a derivation does not grade it. It says what each step
 does and where the starting data came from. Wisp follows the project's records

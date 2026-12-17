@@ -130,7 +130,14 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
     ],
   };
   const refresh = page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" });
-  await page.evaluate((checked) => (window as any).__derivePaperItem("Figure 2", checked), checked);
+  await page.evaluate((checked) => {
+    (window as any).__derivePaperItem("Figure 2", checked);
+    // The project's scripts have something to say about one of the gaps.
+    (window as any).__hintPaperItem("Figure 2", {
+      code: "input_unexplained", subject: "data/counts.csv", kind: "written_by",
+      script: "scripts/count.py", line: 12, files: ["data/raw.csv"],
+    });
+  }, checked);
   await refresh.click();
   await expect(derivation).toHaveAttribute("data-level", "last_step");
   await expect(derivation.locator("summary")).toContainText("Last step verified");
@@ -139,10 +146,16 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   await expect(figure.getByTestId("paper-derivation-missing")).toBeHidden();
 
   await derivation.locator("summary").click();
-  await expect(figure.getByTestId("paper-derivation-missing").locator("li")).toHaveText([
-    "data/counts.csv: read by a step, origin unknown",
-    "figures/survival.png: the environment was not recorded",
-  ]);
+  const missing = figure.getByTestId("paper-derivation-missing").locator("li");
+  await expect(missing).toHaveCount(2);
+  await expect(missing.first()).toContainText("data/counts.csv: read by a step, origin unknown");
+  await expect(missing.last()).toHaveText("figures/survival.png: the environment was not recorded");
+  // Beside the gap, marked as inferred, and not counted: still two missing.
+  const hint = missing.first().getByTestId("paper-derivation-hint");
+  await expect(hint).toHaveText("Inferredscripts/count.py writes it at line 12, after reading data/raw.csv");
+  await expect(hint).toHaveAttribute("title", /Not a record/);
+  await expect(missing.last().getByTestId("paper-derivation-hint")).toHaveCount(0);
+  await expect(figure.getByTestId("paper-derivation-count")).toHaveText("2 missing");
   await expect(figure.getByTestId("paper-derivation-open").locator("li")).toHaveText(["The 0.05 threshold is not in the code"]);
   const steps = figure.getByTestId("paper-derivation-steps").locator("li");
   await expect(steps).toHaveCount(3);
@@ -201,6 +214,20 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   expect(asked[3].itemIds).toEqual(asked[0].itemIds);
   // A step without inputs is shown as declared, with the reason given.
   await expect(figure.getByTestId("paper-derivation-premises")).toContainText("declared to read no data · Simulated with seed 1");
+});
+
+test("a card leads to its file in the relationship view", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  await figure.getByTestId("paper-derivation").locator("summary").click();
+  await figure.getByTestId("paper-derivation-relationships").click();
+  // The paper's page gives way to the research journey, on its relationships.
+  await expect(page.getByTestId("paper-board")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Relationships" })).toHaveAttribute("aria-selected", "true");
+  // The mocked project has no record of this file, so its name is searched for.
+  await expect(page.getByRole("searchbox", { name: "Search research records" })).toHaveValue("survival.png");
+  expect(await calls(page, "get_research_graph")).toContainEqual({ includeLineage: true });
 });
 
 test("a check that comes back does not interrupt a title being typed", async ({ page }) => {

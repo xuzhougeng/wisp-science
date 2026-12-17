@@ -1559,6 +1559,132 @@ impl Outcome {
     }
 }
 
+/// What a hint says about the subject of a gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HintKind {
+    /// One script of the project, and only one, writes the file.
+    WrittenBy,
+    /// The files the script opens.
+    ScriptReads,
+}
+
+/// What the project's scripts, as they read now, suggest about a gap.
+///
+/// A hint is no record and no part of a derivation: nobody knows that the
+/// script ran, or ran as it reads now, so it never changes a level. It tells
+/// the assistant and the researcher where to look. A file a script writes is
+/// no starting data, and a script names the files a step may have read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GapHint {
+    pub code: GapCode,
+    /// The subject of the gap the hint is about, as the gap has it.
+    pub subject: String,
+    pub kind: HintKind,
+    pub script: String,
+    /// Where the script writes the file. Zero for what a script reads.
+    pub line: usize,
+    /// What the script read before it wrote the file, or what it reads.
+    pub files: Vec<String>,
+}
+
+/// The hints for the gaps of `derivation` that the records found, from what
+/// `scripts` read and write.
+pub fn hints(scripts: &[wisp_store::ScriptFiles], derivation: &Derivation) -> Vec<GapHint> {
+    let mut hints = Vec::new();
+    for gap in derivation
+        .gaps
+        .iter()
+        .filter(|gap| gap.by == GapBy::Checker)
+    {
+        match gap.code {
+            // Nothing on record made the file. A script that writes it says
+            // where it may have come from.
+            GapCode::StepMissing | GapCode::InputUnexplained => {
+                let mut writers = scripts.iter().filter_map(|script| {
+                    script
+                        .writes
+                        .iter()
+                        .find(|(file, _)| same_workspace_path(&file.path, &gap.subject))
+                        .map(|(file, before)| (script, file, before))
+                });
+                // Of several writers none is named, as in the relationship view.
+                if let (Some((script, file, before)), None) = (writers.next(), writers.next()) {
+                    hints.push(GapHint {
+                        code: gap.code,
+                        subject: gap.subject.clone(),
+                        kind: HintKind::WrittenBy,
+                        script: script.script.clone(),
+                        line: file.line,
+                        files: before.clone(),
+                    });
+                }
+            }
+            // The record names the scripts and not what they opened.
+            GapCode::ScriptInputsUnknown => {
+                for ran in gap.subject.split(", ") {
+                    let Some(script) = scripts
+                        .iter()
+                        .find(|script| same_workspace_path(&script.script, ran))
+                    else {
+                        continue;
+                    };
+                    if script.reads.is_empty() {
+                        continue;
+                    }
+                    hints.push(GapHint {
+                        code: gap.code,
+                        subject: gap.subject.clone(),
+                        kind: HintKind::ScriptReads,
+                        script: script.script.clone(),
+                        line: 0,
+                        files: script.reads.iter().map(|file| file.path.clone()).collect(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    hints
+}
+
+/// What the scripts under `root` read and write, for `hints`.
+pub async fn project_scripts(root: &Path) -> Vec<wisp_store::ScriptFiles> {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || wisp_store::script_files(&root))
+        .await
+        .unwrap_or_default()
+}
+
+/// The hints for the gaps of the figures and tables of a version, by item.
+/// The scripts are read once, and only when one of the gaps can have a hint.
+pub async fn hints_of_items(root: &Path, items: &[PublicationItem]) -> Vec<(String, Vec<GapHint>)> {
+    let derived: Vec<(String, Derivation)> = items
+        .iter()
+        .filter_map(|item| Some((item.id.clone(), read(item)?)))
+        .filter(|(_, derivation)| {
+            derivation.gaps.iter().any(|gap| {
+                gap.by == GapBy::Checker
+                    && matches!(
+                        gap.code,
+                        GapCode::StepMissing
+                            | GapCode::InputUnexplained
+                            | GapCode::ScriptInputsUnknown
+                    )
+            })
+        })
+        .collect();
+    if derived.is_empty() {
+        return Vec::new();
+    }
+    let scripts = project_scripts(root).await;
+    derived
+        .into_iter()
+        .map(|(item, derivation)| (item, hints(&scripts, &derivation)))
+        .filter(|(_, hints)| !hints.is_empty())
+        .collect()
+}
+
 /// Checks how `item` was derived against the project's records. Nothing is
 /// written.
 pub async fn check(
@@ -3488,6 +3614,97 @@ mod tests {
         let kept = item(&project, &figure).await;
         assert_eq!(kept.title, "Figure 1. Cells");
         assert!(read(&kept).is_some());
+    }
+
+    #[tokio::test]
+    async fn the_scripts_of_the_project_give_hints_for_gaps_and_never_a_level() {
+        let project = Project::new().await;
+        for (path, content) in [
+            ("data/counts.csv", "gene,n\nA,1\n"),
+            ("results/fit.csv", "gene,lfc\nA,2\n"),
+            (
+                "scripts/fit.py",
+                "counts = pd.read_csv('data/counts.csv')\ncounts.to_csv('results/fit.csv')\n",
+            ),
+            (
+                "scripts/plot.R",
+                "fit <- read.csv('results/fit.csv')\nggsave('figures/a.png')\n",
+            ),
+        ] {
+            project.write(path, content.as_bytes());
+        }
+        // A command ran the plotting script, and its record names only the
+        // script: the table it opened is not on record.
+        execute_in(
+            &project,
+            "plot",
+            ("bash", None),
+            "Rscript scripts/plot.R",
+            &["scripts/plot.R"],
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let first = derived(&project, &figure, json!({})).await;
+        assert!(found(&first).contains(&(GapCode::ScriptInputsUnknown, "scripts/plot.R")));
+
+        let listed = hints_of_items(&project.root, &[item(&project, &figure).await]).await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0, figure);
+        assert_eq!(
+            listed[0].1,
+            [GapHint {
+                code: GapCode::ScriptInputsUnknown,
+                subject: "scripts/plot.R".into(),
+                kind: HintKind::ScriptReads,
+                script: "scripts/plot.R".into(),
+                line: 0,
+                files: vec!["results/fit.csv".into()],
+            }]
+        );
+
+        // The assistant states what the hint suggested. The table then turns
+        // out to be made by nothing on record, and the scripts say which one
+        // writes it: it is no starting data.
+        let stated =
+            json!({ "steps": [{ "file": "figures/a.png", "reads": ["results/fit.csv"] }] });
+        let second = derived(&project, &figure, stated).await;
+        assert!(found(&second).contains(&(GapCode::InputUnexplained, "results/fit.csv")));
+        let scripts = project_scripts(&project.root).await;
+        assert_eq!(
+            hints(&scripts, &second.derivation),
+            [GapHint {
+                code: GapCode::InputUnexplained,
+                subject: "results/fit.csv".into(),
+                kind: HintKind::WrittenBy,
+                script: "scripts/fit.py".into(),
+                line: 2,
+                files: vec!["data/counts.csv".into()],
+            }]
+        );
+        // A hint changes nothing of the derivation.
+        assert_eq!(second.derivation.level, Level::LastStep);
+        assert_eq!(
+            read(&item(&project, &figure).await).unwrap().gaps,
+            second.derivation.gaps
+        );
+
+        // Two scripts that write the same file: none is named.
+        project.write("scripts/other.py", b"table.to_csv('results/fit.csv')\n");
+        let scripts = project_scripts(&project.root).await;
+        assert!(hints(&scripts, &second.derivation).is_empty());
+
+        // What the assistant only raised gets no hint, and a figure without
+        // gaps of this kind does not have the scripts read.
+        let asked = Derivation {
+            gaps: vec![Gap {
+                code: GapCode::InputUnexplained,
+                subject: "results/fit.csv".into(),
+                by: GapBy::Assistant,
+            }],
+            ..second.derivation.clone()
+        };
+        assert!(hints(&project_scripts(&project.root).await, &asked).is_empty());
     }
 
     #[tokio::test]

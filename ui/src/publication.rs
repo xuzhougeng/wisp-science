@@ -250,6 +250,7 @@ pub(super) fn PublicationWorkspacePage(
     );
     board.watch_offered();
     board.watch_derivations();
+    board.watch_hints();
     let chat = expect_context::<PaperChat>();
     create_effect(move |_| {
         let shown = revision_id.get();

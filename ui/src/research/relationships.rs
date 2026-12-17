@@ -86,6 +86,68 @@ fn activity(title: &str, transfer: bool) -> Option<&'static str> {
     }
 }
 
+/// A file to open the relationship view on, asked for from another page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Focus {
+    /// The exact content a paper has of the file.
+    pub version_id: String,
+    /// Where the file is in the project folder, when it is there.
+    pub path: Option<String>,
+    pub name: String,
+}
+
+/// Opens the relationship view on a file. Provided by the page that owns both
+/// views, so a figure's card can lead there.
+#[derive(Clone, Copy)]
+pub(crate) struct OpenRelationships(pub Callback<Focus>);
+
+/// The node of `graph` that stands for the file: the one a paper uses at this
+/// exact content, else the one at its path. A name alone finds none, as
+/// everywhere in this view.
+pub(crate) fn node_of(graph: &ResearchGraph, focus: &Focus) -> Option<String> {
+    let known = |id: &str| graph.nodes.iter().any(|node| node.id == id);
+    let meta = |edge: &ResearchEdge| {
+        serde_json::from_str::<serde_json::Value>(&edge.metadata_json).unwrap_or_default()
+    };
+    let used = graph.edges.iter().find(|edge| {
+        matches!(
+            edge.relation.as_str(),
+            "uses_evidence" | "candidate_evidence"
+        ) && meta(edge)["source_id"] == focus.version_id.as_str()
+    });
+    if let Some(edge) = used.filter(|edge| known(&edge.target_id)) {
+        return Some(edge.target_id.clone());
+    }
+    let path = focus.path.as_deref().filter(|path| !path.is_empty())?;
+    for id in [format!("script:{path}"), format!("workspace:{path}")] {
+        if known(&id) {
+            return Some(id);
+        }
+    }
+    let asset = graph.nodes.iter().find(|node| {
+        node.kind == "data_asset"
+            && node
+                .ref_id
+                .as_deref()
+                .is_some_and(|at| at == path || at.strip_prefix("path:") == Some(path))
+    });
+    if let Some(node) = asset {
+        return Some(node.id.clone());
+    }
+    // A file the project made has its path on the relations around it.
+    graph.edges.iter().find_map(|edge| {
+        if meta(edge)["path"] != path {
+            return None;
+        }
+        let file = match edge.relation.as_str() {
+            "produced" | "same_path" | "script_writes" => &edge.target_id,
+            "input_to" | "script_reads" => &edge.source_id,
+            _ => return None,
+        };
+        known(file).then(|| file.clone())
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Navigation {
     pub trail: RwSignal<Vec<String>>,
@@ -261,6 +323,28 @@ fn node_kind(loc: Locale, node: &ResearchNode) -> String {
     }
 }
 
+/// How far the derivation of a figure the paper uses goes, in the words of the
+/// paper's page: the level, what the records lack, and whether that was
+/// checked for this file. `None` for a relation that is no paper evidence, or
+/// whose figure was never checked.
+pub(super) fn derivation(loc: Locale, edge: &ResearchEdge) -> Option<String> {
+    let meta = serde_json::from_str::<serde_json::Value>(&edge.metadata_json).ok()?;
+    let level = meta["derivation_level"].as_str()?;
+    let mut said = vec![t(loc, &format!("publication.derivation.level.{level}")).to_string()];
+    said.push(match meta["derivation_gaps"].as_u64().unwrap_or(0) {
+        0 => t(loc, "publication.derivation.no_gaps").to_string(),
+        gaps => tf(
+            loc,
+            "publication.derivation.gaps",
+            &[("n", &gaps.to_string())],
+        ),
+    });
+    if meta["derivation_of_this_file"] == false {
+        said.push(t(loc, "publication.derivation.stale").to_string());
+    }
+    Some(said.join(" · "))
+}
+
 fn link_row(loc: Locale, link: &Neighbor<'_>, nav: Navigation, expand: bool) -> View {
     let edge = link.edge.clone();
     let label = link_label(loc, &edge, link.outgoing);
@@ -296,6 +380,7 @@ fn link_row(loc: Locale, link: &Neighbor<'_>, nav: Navigation, expand: bool) -> 
                 <span class="graph-rel">{compose_icon(arrow)}{label}</span>
                 <span class="graph-target">{target}
                     {site.map(|location|view!{<small class="graph-note">{location}</small>})}
+                    {derivation(loc, &link.edge).map(|said|view!{<small class="graph-note" data-testid="graph-derivation">{said}</small>})}
                 </span>
             </button>
             {expand.then(||view!{<small class="graph-origin" data-origin=tag>{t(loc,tag)}</small>})}
@@ -509,6 +594,93 @@ mod tests {
             relation: rel.into(),
             metadata_json: "{}".into(),
         }
+    }
+
+    #[test]
+    fn a_file_asked_for_from_another_page_is_found_by_content_then_by_path() {
+        let with = |edge: ResearchEdge, metadata: serde_json::Value| ResearchEdge {
+            metadata_json: metadata.to_string(),
+            ..edge
+        };
+        let graph = ResearchGraph {
+            nodes: vec![
+                node("P", "paper"),
+                node("artifact:plot", "artifact"),
+                node("artifact:table", "artifact"),
+                node("execution:e", "execution"),
+                node("script:scripts/plot.R", "script"),
+                ResearchNode {
+                    ref_id: Some("path:data/counts.csv".into()),
+                    ..node("counts", "data_asset")
+                },
+            ],
+            edges: vec![
+                with(
+                    link("P", "artifact:plot", "uses_evidence"),
+                    serde_json::json!({ "source_id": "v2" }),
+                ),
+                with(
+                    link("execution:e", "artifact:table", "produced"),
+                    serde_json::json!({ "path": "results/fit.csv" }),
+                ),
+            ],
+        };
+        let find = |version: &str, path: Option<&str>| {
+            node_of(
+                &graph,
+                &Focus {
+                    version_id: version.into(),
+                    path: path.map(str::to_owned),
+                    name: "x".into(),
+                },
+            )
+        };
+        // The content the paper has, wherever the file is now.
+        assert_eq!(find("v2", None).as_deref(), Some("artifact:plot"));
+        assert_eq!(
+            find("v2", Some("elsewhere.png")).as_deref(),
+            Some("artifact:plot")
+        );
+        // By path: a script, registered data, and a file the project made.
+        assert_eq!(
+            find("", Some("scripts/plot.R")).as_deref(),
+            Some("script:scripts/plot.R")
+        );
+        assert_eq!(find("", Some("data/counts.csv")).as_deref(), Some("counts"));
+        assert_eq!(
+            find("", Some("results/fit.csv")).as_deref(),
+            Some("artifact:table")
+        );
+        // Another version of the figure, and a name that only looks alike.
+        assert_eq!(find("v1", None), None);
+        assert_eq!(find("v1", Some("fit.csv")), None);
+    }
+
+    #[test]
+    fn a_paper_relation_says_how_far_the_figure_is_derived() {
+        let used = |metadata: serde_json::Value| ResearchEdge {
+            metadata_json: metadata.to_string(),
+            ..link("P", "plot", "uses_evidence")
+        };
+        let checked = used(serde_json::json!({
+            "derivation_level": "last_step", "derivation_gaps": 2,
+            "derivation_of_this_file": true,
+        }));
+        assert_eq!(
+            derivation(Locale::En, &checked).as_deref(),
+            Some("Last step verified · 2 missing")
+        );
+        let earlier = used(serde_json::json!({
+            "derivation_level": "closed", "derivation_gaps": 0,
+            "derivation_of_this_file": false,
+        }));
+        assert_eq!(
+            derivation(Locale::Zh, &earlier).as_deref(),
+            Some("全链闭合 · 无缺口 · 核查的是这一项之前的文件，不是现在的文件。")
+        );
+        // A figure nobody checked, and a relation that is no paper evidence.
+        assert_eq!(derivation(Locale::En, &used(serde_json::json!({}))), None);
+        assert_eq!(derivation(Locale::En, &link("R", "plot", "produced")), None);
     }
 
     #[test]
