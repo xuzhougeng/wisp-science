@@ -283,6 +283,48 @@ test("the researcher confirms a starting point and a point the assistant raised"
   await expect(data).toHaveAttribute("data-confirmed", "false");
 });
 
+test("a confirmation or a check leaves the page where it was scrolled to", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 520 });
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  await expect(figure.getByTestId("paper-derivation")).toHaveAttribute("data-level", "last_step");
+  await page.evaluate(() => {
+    (window as any).__derivePaperItem("Figure 2", {
+      level: "closed", stale: false, checked_at: 1,
+      steps: Array.from({ length: 12 }, (_, at) => ({
+        produces: `results/step${at}.csv`, proof: "verified", made_by: `Survival · python #${at}`, does: "", reads: [`results/step${at + 1}.csv`],
+      })),
+      premises: [{ path: "data/counts.csv", kind: "data", what: "From the core" }],
+      gaps: [],
+    });
+  });
+  await page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" }).click();
+  await figure.getByTestId("paper-derivation").locator("summary").click();
+  // The starting points come last, far down a long derivation.
+  const mark = figure.getByTestId("paper-derivation-premises").getByTestId("paper-derivation-confirm");
+  await mark.scrollIntoViewIfNeeded();
+  const scroller = page.locator(".publication-page");
+  const top = () => scroller.evaluate((el) => el.scrollTop);
+  const before = await top();
+  expect(before).toBeGreaterThan(100);
+
+  await mark.getByRole("button", { name: "Confirm" }).click();
+  await expect(mark).toHaveAttribute("data-confirmed", "true");
+  expect(Math.abs(await top() - before)).toBeLessThanOrEqual(2);
+
+  // Check again stands at the head of the derivation: the page is brought
+  // there first, and stays there.
+  const again = figure.getByTestId("paper-derivation-check");
+  await again.scrollIntoViewIfNeeded();
+  const head = await top();
+  expect(head).toBeGreaterThan(50);
+  await again.click();
+  await expect(figure.getByTestId("paper-derivation-checked")).toContainText("Checked just now");
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  expect(Math.abs(await top() - head)).toBeLessThanOrEqual(2);
+});
+
 test("a chain whose steps ran in another environment says so beside its level", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
