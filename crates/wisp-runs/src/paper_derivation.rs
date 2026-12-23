@@ -179,6 +179,9 @@ pub struct Premise {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     pub declared_at: i64,
+    /// When the researcher confirmed it on the paper's page. Nobody else can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +320,26 @@ pub struct Gap {
     pub code: GapCode,
     pub subject: String,
     pub by: GapBy,
+    /// When the researcher confirmed a point the assistant raised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<i64>,
+}
+
+/// A starting point or an open point of a derivation, as the researcher
+/// names it when confirming.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "point", rename_all = "snake_case")]
+pub enum Point {
+    /// A starting point, by its path, kind and the content it was declared
+    /// with.
+    Premise {
+        path: String,
+        kind: PremiseKind,
+        #[serde(default)]
+        sha256: Option<String>,
+    },
+    /// A point the assistant raised, by its sentence.
+    OpenPoint { subject: String },
 }
 
 /// A file of the paper the derivation was checked for.
@@ -734,6 +757,7 @@ impl<'a> Trace<'a> {
                 code,
                 subject: subject.to_owned(),
                 by: GapBy::Checker,
+                confirmed_at: None,
             });
         }
     }
@@ -994,6 +1018,7 @@ impl<'a> Trace<'a> {
             what,
             sha256: None,
             declared_at: earlier.unwrap_or(self.now),
+            confirmed_at: None,
         });
         true
     }
@@ -1334,6 +1359,7 @@ impl<'a> Trace<'a> {
             kind: PremiseKind::External,
             sha256: resource.checksum,
             declared_at: resource.created_at,
+            confirmed_at: None,
         });
     }
 
@@ -1466,6 +1492,7 @@ impl<'a> Trace<'a> {
             what,
             sha256,
             declared_at,
+            confirmed_at: None,
         });
     }
 }
@@ -1543,6 +1570,27 @@ pub fn of_items(items: &[PublicationItem], bindings: &[EvidenceBinding]) -> Vec<
         .collect()
 }
 
+/// How many of a derivation's starting points and of the points the assistant
+/// raised the researcher confirmed, and how many there are.
+pub fn confirmed_of(derivation: &Derivation) -> (usize, usize) {
+    let points: Vec<bool> = derivation
+        .premises
+        .iter()
+        .map(|premise| premise.confirmed_at.is_some())
+        .chain(
+            derivation
+                .gaps
+                .iter()
+                .filter(|gap| gap.by == GapBy::Assistant)
+                .map(|gap| gap.confirmed_at.is_some()),
+        )
+        .collect();
+    (
+        points.iter().filter(|confirmed| **confirmed).count(),
+        points.len(),
+    )
+}
+
 /// A derivation in a few words, for a list of the paper's items.
 pub fn summary(item: &PublicationItem, bindings: &[EvidenceBinding]) -> Option<String> {
     let derivation = read(item)?;
@@ -1554,6 +1602,12 @@ pub fn summary(item: &PublicationItem, bindings: &[EvidenceBinding]) -> Option<S
     let mut text = format!("{}, {gaps} gaps", derivation.level.as_str());
     if derivation.environments.is_some() {
         text.push_str(", its steps ran in more than one environment");
+    }
+    let (confirmed, points) = confirmed_of(&derivation);
+    if confirmed > 0 {
+        text.push_str(&format!(
+            ", the researcher confirmed {confirmed} of {points} starting and open points"
+        ));
     }
     if is_stale(&derivation, &item.id, bindings) {
         text.push_str(", checked for other files than it has now");
@@ -1608,6 +1662,7 @@ impl Outcome {
                 // Nothing was read whose content could be kept.
                 "content_kept": (premise.kind != PremiseKind::NoInput)
                     .then_some(premise.sha256.is_some()),
+                "confirmed_by_researcher": premise.confirmed_at.is_some(),
             })).collect::<Vec<_>>(),
             "gaps": found.iter().map(|gap| json!({
                 "code": gap.code.as_str(),
@@ -1615,9 +1670,17 @@ impl Outcome {
                 "means": gap.code.meaning(),
             })).collect::<Vec<_>>(),
             "open_points": derivation.gaps.iter()
-                .filter(|gap| gap.by == GapBy::Assistant)
+                .filter(|gap| gap.by == GapBy::Assistant && gap.confirmed_at.is_none())
                 .map(|gap| gap.subject.clone())
                 .collect::<Vec<_>>(),
+            // Only the researcher confirms, on the paper's page.
+            "open_points_confirmed_by_researcher": derivation.gaps.iter()
+                .filter(|gap| gap.by == GapBy::Assistant && gap.confirmed_at.is_some())
+                .map(|gap| gap.subject.clone())
+                .collect::<Vec<_>>(),
+            "confirming": "Only the researcher confirms a starting point or an open point, on \
+                           the paper's page. Say which are not confirmed yet, and never say one \
+                           is confirmed that is not marked so here.",
             "origins_no_step_reads": self.unused_origins,
             "environments": derivation.environments.as_ref().map(|changes| json!({
                 "means": "The steps did not all run in one environment. This is no gap and \
@@ -1916,6 +1979,7 @@ pub async fn check(
         code: GapCode::OpenPoint,
         subject,
         by: GapBy::Assistant,
+        confirmed_at: None,
     }));
     Ok(Outcome {
         unused_origins: declared
@@ -1948,27 +2012,124 @@ pub async fn derive(
 ) -> Result<Outcome> {
     let bindings = store.list_evidence_bindings(&item.revision_id).await?;
     let now = chrono::Utc::now().timestamp();
-    let outcome = check(store, project, root, item, &bindings, notes, now).await?;
+    let mut outcome = check(store, project, root, item, &bindings, notes, now).await?;
     // A check reads files and can take a while. The item is saved as it is
-    // now, so a title changed in the meantime stays.
+    // now, so a title changed in the meantime stays, and so does what the
+    // researcher confirmed or took back meanwhile.
     let current = store
         .list_publication_items(&item.revision_id)
         .await?
         .into_iter()
         .find(|current| current.id == item.id)
         .context("The item was taken out of the paper while it was checked")?;
-    let mut metadata = serde_json::from_str::<Value>(&current.metadata_json)
+    if let Some(kept) = read(&current) {
+        keep_confirmations(&mut outcome.derivation, &kept);
+    }
+    keep(store, current, &outcome.derivation).await?;
+    Ok(outcome)
+}
+
+/// Keeps a derivation with its item.
+async fn keep(store: &Store, item: PublicationItem, derivation: &Derivation) -> Result<()> {
+    let mut metadata = serde_json::from_str::<Value>(&item.metadata_json)
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    metadata[METADATA_KEY] = serde_json::to_value(&outcome.derivation)?;
+    metadata[METADATA_KEY] = serde_json::to_value(derivation)?;
     store
         .save_publication_item(&PublicationItem {
             metadata_json: metadata.to_string(),
-            ..current
+            ..item
         })
-        .await?;
-    Ok(outcome)
+        .await
+}
+
+/// Takes over what the researcher confirmed in `kept`. A starting point stays
+/// confirmed while it is the same file with the same content and the same
+/// statement of where it came from: anything else is another claim, which
+/// nobody confirmed. A point the assistant raised stays confirmed, and stays
+/// listed, though the assistant no longer raises it: the confirmation is the
+/// researcher's, and no check takes it away.
+fn keep_confirmations(derivation: &mut Derivation, kept: &Derivation) {
+    for premise in &mut derivation.premises {
+        premise.confirmed_at = kept
+            .premises
+            .iter()
+            .find(|was| {
+                was.kind == premise.kind
+                    && was.sha256 == premise.sha256
+                    && was.what == premise.what
+                    && same_workspace_path(&was.path, &premise.path)
+            })
+            .and_then(|was| was.confirmed_at);
+    }
+    let raised = |gap: &Gap| gap.by == GapBy::Assistant;
+    for gap in derivation.gaps.iter_mut().filter(|gap| raised(gap)) {
+        gap.confirmed_at = None;
+    }
+    for was in kept
+        .gaps
+        .iter()
+        .filter(|was| raised(was) && was.confirmed_at.is_some())
+    {
+        match derivation
+            .gaps
+            .iter_mut()
+            .find(|gap| raised(gap) && gap.code == was.code && gap.subject == was.subject)
+        {
+            Some(gap) => gap.confirmed_at = was.confirmed_at,
+            None => derivation.gaps.push(was.clone()),
+        }
+    }
+}
+
+/// Records that the researcher confirms one point of a draft item's
+/// derivation, or no longer does, and returns the derivations of the version.
+/// Called for the paper's page only: the assistant states and the checker
+/// grades, and neither confirms.
+pub async fn confirm(
+    store: &Store,
+    revision_id: &str,
+    item_id: &str,
+    point: &Point,
+    confirmed: bool,
+) -> Result<Vec<ItemDerivation>> {
+    let revision = store
+        .get_publication_revision(revision_id)
+        .await?
+        .context("That version of the paper no longer exists")?;
+    ensure!(
+        revision.state == PublicationRevisionState::Draft,
+        "A finalized version of the paper keeps the derivations it was finalized with"
+    );
+    let item = store
+        .list_publication_items(revision_id)
+        .await?
+        .into_iter()
+        .find(|item| item.id == item_id)
+        .context("That figure or table is no longer in the paper")?;
+    let mut derivation = read(&item).context("This figure or table has not been checked yet")?;
+    let at = match point {
+        Point::Premise { path, kind, sha256 } => derivation
+            .premises
+            .iter_mut()
+            .find(|premise| {
+                premise.kind == *kind && premise.sha256 == *sha256 && premise.path == *path
+            })
+            .map(|premise| &mut premise.confirmed_at),
+        Point::OpenPoint { subject } => derivation
+            .gaps
+            .iter_mut()
+            .find(|gap| gap.by == GapBy::Assistant && gap.subject == *subject)
+            .map(|gap| &mut gap.confirmed_at),
+    }
+    .context("The derivation no longer has that point. Check it again.")?;
+    *at = confirmed.then(|| chrono::Utc::now().timestamp());
+    keep(store, item, &derivation).await?;
+    Ok(of_items(
+        &store.list_publication_items(revision_id).await?,
+        &store.list_evidence_bindings(revision_id).await?,
+    ))
 }
 
 /// Whether an item of this kind has a derivation.
@@ -2126,6 +2287,17 @@ mod tests {
             .unwrap()
     }
 
+    async fn confirmed(project: &Project, id: &str, point: Value, yes: bool) -> Derivation {
+        let point: Point = serde_json::from_value(point).unwrap();
+        let all = confirm(&project.store, "draft", id, &point, yes)
+            .await
+            .unwrap();
+        all.into_iter()
+            .find(|found| found.item_id == id)
+            .unwrap()
+            .derivation
+    }
+
     async fn derived(project: &Project, id: &str, args: Value) -> Outcome {
         let item = item(project, id).await;
         derive(
@@ -2184,6 +2356,7 @@ mod tests {
             code: GapCode::OpenPoint,
             subject: "x".into(),
             by,
+            confirmed_at: None,
         };
         assert_eq!(grade(&[], &[step(Proof::Verified)], &[], &[]), Level::None);
         assert_eq!(grade(&target, &[], &[], &[]), Level::None);
@@ -2250,6 +2423,151 @@ mod tests {
         ] {
             assert!(Notes::from_args(&refused).is_err(), "{refused}");
         }
+    }
+
+    #[tokio::test]
+    async fn what_the_researcher_confirms_stays_until_the_claim_changes() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        execute(
+            &project,
+            "plot",
+            "plot('data/counts.csv')",
+            &["data/counts.csv"],
+            &[("figures/volcano.png", b"png")],
+        )
+        .await;
+        let figure = project
+            .place(&["figures/volcano.png"], Place::default())
+            .await;
+        let stated = json!({
+            "origins": [{ "path": "data/counts.csv", "what": "From the core" }],
+            "open": ["Is 0.05 the threshold?"],
+        });
+        let first = derived(&project, &figure, stated.clone()).await;
+        assert_eq!(confirmed_of(&first.derivation), (0, 2));
+        let report = first.report();
+        assert_eq!(
+            report["starting_points"][0]["confirmed_by_researcher"],
+            false
+        );
+        assert_eq!(report["open_points"], json!(["Is 0.05 the threshold?"]));
+
+        let premise = json!({
+            "point": "premise", "path": "data/counts.csv", "kind": "data",
+            "sha256": first.derivation.premises[0].sha256,
+        });
+        let open = json!({ "point": "open_point", "subject": "Is 0.05 the threshold?" });
+        confirmed(&project, &figure, premise.clone(), true).await;
+        let both = confirmed(&project, &figure, open.clone(), true).await;
+        assert_eq!(confirmed_of(&both), (2, 2));
+        // The level is the checker's, and stays.
+        assert_eq!(both.level, first.derivation.level);
+        let bindings = project.store.list_evidence_bindings("draft").await.unwrap();
+        assert!(summary(&item(&project, &figure).await, &bindings)
+            .unwrap()
+            .ends_with("the researcher confirmed 2 of 2 starting and open points"));
+
+        // A check keeps both, and the assistant is told whose they are.
+        let again = derived(&project, &figure, json!({})).await;
+        assert_eq!(confirmed_of(&again.derivation), (2, 2));
+        let report = again.report();
+        assert_eq!(
+            report["starting_points"][0]["confirmed_by_researcher"],
+            true
+        );
+        assert_eq!(report["open_points"], json!([]));
+        assert_eq!(
+            report["open_points_confirmed_by_researcher"],
+            json!(["Is 0.05 the threshold?"])
+        );
+
+        // The assistant raises something else: what the researcher confirmed
+        // is still listed, and the new point is not confirmed.
+        let other = derived(&project, &figure, json!({ "open": ["n per group?"] })).await;
+        let raised: Vec<(&str, bool)> = other
+            .derivation
+            .gaps
+            .iter()
+            .filter(|gap| gap.by == GapBy::Assistant)
+            .map(|gap| (gap.subject.as_str(), gap.confirmed_at.is_some()))
+            .collect();
+        assert_eq!(
+            raised,
+            [("n per group?", false), ("Is 0.05 the threshold?", true)]
+        );
+
+        // Another statement of where the data came from is another claim.
+        let reworded = derived(
+            &project,
+            &figure,
+            json!({ "origins": [{ "path": "data/counts.csv", "what": "From GEO" }] }),
+        )
+        .await;
+        assert_eq!(reworded.derivation.premises[0].confirmed_at, None);
+        assert_eq!(confirmed_of(&reworded.derivation), (1, 3));
+
+        // Taken back, and a point the derivation does not have.
+        let back = confirmed(&project, &figure, open, false).await;
+        assert_eq!(confirmed_of(&back), (0, 3));
+        let gone: Point =
+            serde_json::from_value(json!({ "point": "open_point", "subject": "Never raised" }))
+                .unwrap();
+        let error = confirm(&project.store, "draft", &figure, &gone, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no longer has that point"));
+        // With other content the starting point is not the one that is shown.
+        let stale: Point = serde_json::from_value(json!({
+            "point": "premise", "path": "data/counts.csv", "kind": "data", "sha256": "0000",
+        }))
+        .unwrap();
+        assert!(confirm(&project.store, "draft", &figure, &stale, true)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_made_while_a_check_ran_is_not_lost() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        execute(
+            &project,
+            "plot",
+            "plot('data/counts.csv')",
+            &["data/counts.csv"],
+            &[("figures/volcano.png", b"png")],
+        )
+        .await;
+        let figure = project
+            .place(&["figures/volcano.png"], Place::default())
+            .await;
+        let stated = json!({ "origins": [{ "path": "data/counts.csv", "what": "From the core" }] });
+        let first = derived(&project, &figure, stated).await;
+        // The check starts from the item as it was read before.
+        let before = item(&project, &figure).await;
+        confirmed(
+            &project,
+            &figure,
+            json!({
+                "point": "premise", "path": "data/counts.csv", "kind": "data",
+                "sha256": first.derivation.premises[0].sha256,
+            }),
+            true,
+        )
+        .await;
+        let checked = derive(
+            &project.store,
+            "p",
+            &project.root,
+            &before,
+            Notes::default(),
+        )
+        .await
+        .unwrap();
+        assert!(checked.derivation.premises[0].confirmed_at.is_some());
+        let kept = read(&item(&project, &figure).await).unwrap();
+        assert!(kept.premises[0].confirmed_at.is_some());
     }
 
     #[tokio::test]
@@ -4071,6 +4389,7 @@ mod tests {
                 code: GapCode::InputUnexplained,
                 subject: "results/fit.csv".into(),
                 by: GapBy::Assistant,
+                confirmed_at: None,
             }],
             ..second.derivation.clone()
         };

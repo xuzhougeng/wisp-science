@@ -8473,6 +8473,7 @@ pub fn run() {
             publication_commands::change_paper_item,
             publication_commands::change_paper_evidence,
             publication_commands::check_paper_derivations,
+            publication_commands::confirm_paper_derivation_point,
             publication_commands::paper_derivation_hints,
             publication_commands::export_paper,
             publication_commands::paper_conversation,

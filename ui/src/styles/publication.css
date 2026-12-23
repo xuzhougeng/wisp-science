@@ -156,6 +156,9 @@
 .paper-derivation-proof.is-verified { color: var(--ok); }
 .paper-derivation-proof.is-asserted { color: var(--warn); }
 .paper-derivation-stale { color: var(--warn); }
+.paper-derivation-body li > .paper-derivation-confirm { display: flex; align-items: center; gap: 8px; margin-top: 2px; color: var(--text-faint); }
+.paper-derivation-confirm em { font-style: normal; }
+.paper-derivation-confirm[data-confirmed="true"] em { color: var(--ok); }
 .paper-derivation > summary { flex-wrap: wrap; }
 .paper-derivation-environment { padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; color: var(--warn); font-size: calc(11px * var(--ui-font-scale, 1)); white-space: nowrap; }
 .paper-derivation-environments { display: grid; gap: 4px; }

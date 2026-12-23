@@ -5288,6 +5288,28 @@ pub struct PaperDerivationPremiseInfo {
     pub kind: String,
     #[serde(default)]
     pub what: String,
+    /// Its content when it was declared, when that could be read.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Seconds; set once the researcher confirmed it.
+    #[serde(default)]
+    pub confirmed_at: Option<i64>,
+}
+
+/// A starting point or an open point of a derivation, as the page names it
+/// when the researcher confirms it or takes that back.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "point", rename_all = "snake_case")]
+pub enum PaperDerivationPoint {
+    Premise {
+        path: String,
+        kind: String,
+        #[serde(default)]
+        sha256: Option<String>,
+    },
+    OpenPoint {
+        subject: String,
+    },
 }
 
 /// What a derivation lacks.
@@ -5298,6 +5320,10 @@ pub struct PaperDerivationGapInfo {
     pub subject: String,
     /// `checker` for what the records show, `assistant` for its own doubt.
     pub by: String,
+    /// Seconds; set once the researcher confirmed a point the assistant
+    /// raised.
+    #[serde(default)]
+    pub confirmed_at: Option<i64>,
 }
 
 /// One of the environments the steps of a derivation ran in.

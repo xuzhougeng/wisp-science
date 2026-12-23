@@ -420,6 +420,31 @@ What the assistant itself could not confirm, such as a threshold or sample size
 that appears in the figure but not in the code, is listed separately as **To
 confirm** and never changes the level.
 
+**What you confirm.** A level says how far the records carry a figure back. It
+cannot say that the starting data is what the assistant says it is, or that a
+point the assistant raised has been looked into. Those are yours: in the
+unfolded derivation of a draft, each starting point under **Starts from** and
+each point under **To confirm** has a **Confirm** (**确认**) button. Once
+confirmed it shows when, with **Take back** (**撤回**) beside it, and the card
+counts them next to the level, as in **2 of 3 confirmed** (**已确认 2/3**).
+
+- Only you confirm, on this page. A check never does, and neither does the
+  assistant: `paper_evidence` tells it which points are confirmed and has no way
+  to mark one. It is told to say which are not confirmed yet.
+- A confirmation never changes the level, and a level never needs one.
+- A starting point stays confirmed through later checks while it is the same
+  file, with the same content and the same statement of where it came from.
+  When the assistant declares it with other words, or takes the content the
+  file has now, that is another claim and is not confirmed.
+- A point the assistant raised stays confirmed, and stays listed, even when the
+  assistant later raises other points in its place. Take the confirmation back
+  to let it go.
+- A finalized version shows what was confirmed when it was finalized, and
+  **Not confirmed** (**未确认**) for the rest. Nothing can be confirmed there.
+
+A confirmation holds no note of what you checked or decided: write that into
+the conversation or the manuscript.
+
 **When the steps ran in another environment.** A check also puts the
 environments of the chain's steps side by side, as their interpreters reported
 them: a Python or R session after each call, the Python and R that a Run
@@ -746,6 +771,9 @@ reproducibility.
    description appears on the steps. Draw the figure again, update it, and
    confirm the derivation stays unfolded, is about the new file and keeps the
    description. Choose **Check again** and confirm the time beside it changes.
+   Choose **Confirm** on a starting point and confirm the card counts it, the
+   level stays, and **Check again** keeps it. Ask the assistant to declare the
+   same file with another origin and confirm the point is no longer confirmed.
 3. Confirm the draft's Evidence section shows the hint. From a registered Artifact tile choose **Use in publication** and
    press Escape immediately; only the binding form should close and the
    project page should remain on Evidence. Choose it again and bind it.
