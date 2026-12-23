@@ -1983,6 +1983,74 @@ async fn publication_workspace_carries_checked_derivations_to_the_ui() {
     assert_eq!(ui[0].steps[0].does, "Drawn by hand");
     // A file step says nothing of the session's memory, and the page reads that.
     assert!(!ui[0].steps[0].memory && ui[0].steps[0].takes.is_empty());
+
+    // The page names a point the way it was sent one, and reads back when the
+    // researcher confirmed it.
+    for (point, confirmed_at) in ui[0]
+        .premises
+        .iter()
+        .map(|premise| {
+            (
+                wisp_dto::PaperDerivationPoint::Premise {
+                    path: premise.path.clone(),
+                    kind: premise.kind.clone(),
+                    sha256: premise.sha256.clone(),
+                },
+                premise.confirmed_at,
+            )
+        })
+        .chain(
+            ui[0]
+                .gaps
+                .iter()
+                .filter(|gap| gap.by == "assistant")
+                .map(|gap| {
+                    (
+                        wisp_dto::PaperDerivationPoint::OpenPoint {
+                            subject: gap.subject.clone(),
+                        },
+                        gap.confirmed_at,
+                    )
+                }),
+        )
+        .collect::<Vec<_>>()
+    {
+        assert_eq!(confirmed_at, None);
+        let named: wisp_runs::paper_derivation::Point =
+            serde_json::from_value(serde_json::to_value(&point).unwrap()).unwrap();
+        let after = wisp_runs::paper_derivation::confirm(&store, "draft", &item_id, &named, true)
+            .await
+            .unwrap();
+        let after: Vec<wisp_dto::PaperDerivationInfo> =
+            serde_json::from_value(serde_json::to_value(&after).unwrap()).unwrap();
+        let shown = match &point {
+            wisp_dto::PaperDerivationPoint::Premise { path, .. } => after[0]
+                .premises
+                .iter()
+                .find(|premise| &premise.path == path)
+                .and_then(|premise| premise.confirmed_at),
+            wisp_dto::PaperDerivationPoint::OpenPoint { subject } => after[0]
+                .gaps
+                .iter()
+                .find(|gap| &gap.subject == subject)
+                .and_then(|gap| gap.confirmed_at),
+        };
+        assert!(shown.is_some(), "{point:?}");
+    }
+    // Every kind of starting point the page is sent can be named back.
+    for kind in ["data", "code", "external", "no_input"] {
+        let point = serde_json::to_value(wisp_dto::PaperDerivationPoint::Premise {
+            path: "data/a.csv".into(),
+            kind: kind.into(),
+            sha256: None,
+        })
+        .unwrap();
+        let named: wisp_runs::paper_derivation::Point = serde_json::from_value(point).unwrap();
+        let wisp_runs::paper_derivation::Point::Premise { kind: named, .. } = named else {
+            panic!("{kind} is no starting point");
+        };
+        assert_eq!(named.as_str(), kind);
+    }
     let memory: wisp_dto::PaperDerivationStepInfo = serde_json::from_value(
         serde_json::to_value(wisp_runs::paper_derivation::Step {
             produces: "cells".into(),

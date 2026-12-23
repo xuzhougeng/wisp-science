@@ -2695,6 +2695,20 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             }
             return publicationWorkspace().derivations;
           }
+          case "confirm_paper_derivation_point": {
+            if ((window as any).__failPaperConfirmation) throw new Error("The derivation no longer has that point. Check it again.");
+            if (publicationRevisionState !== "draft") throw new Error("A finalized version of the paper keeps the derivations it was finalized with");
+            const item = publicationItems.find((item) => item.id === arg("itemId"));
+            const kept = item && paperDerivations.get(item.title);
+            const point = plain(arg("point")) as any;
+            const found = point.point === "premise"
+              ? kept?.premises.find((premise: any) => premise.path === point.path
+                && premise.kind === point.kind && (premise.sha256 ?? null) === (point.sha256 ?? null))
+              : kept?.gaps.find((gap: any) => gap.by === "assistant" && gap.subject === point.subject);
+            if (!found) throw new Error("The derivation no longer has that point. Check it again.");
+            found.confirmed_at = arg("confirmed") ? Math.floor(Date.now() / 1000) : null;
+            return publicationWorkspace().derivations;
+          }
           case "export_paper":
             return (window as any).__cancelPaperExport ? null : {
               folder: "/mock/Desktop/T-cell treatment response - Submission", items: 1, files: 7,

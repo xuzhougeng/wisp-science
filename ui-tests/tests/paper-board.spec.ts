@@ -156,7 +156,7 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   await expect(hint).toHaveAttribute("title", /Not a record/);
   await expect(missing.last().getByTestId("paper-derivation-hint")).toHaveCount(0);
   await expect(figure.getByTestId("paper-derivation-count")).toHaveText("2 missing");
-  await expect(figure.getByTestId("paper-derivation-open").locator("li")).toHaveText(["The 0.05 threshold is not in the code"]);
+  await expect(figure.getByTestId("paper-derivation-open").locator("li")).toContainText(["The 0.05 threshold is not in the code"]);
   const steps = figure.getByTestId("paper-derivation-steps").locator("li");
   await expect(steps).toHaveCount(3);
   await expect(steps.first()).toContainText("verified · Survival by treatment group · python #4");
@@ -214,6 +214,73 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   expect(asked[3].itemIds).toEqual(asked[0].itemIds);
   // A step without inputs is shown as declared, with the reason given.
   await expect(figure.getByTestId("paper-derivation-premises")).toContainText("declared to read no data · Simulated with seed 1");
+});
+
+test("the researcher confirms a starting point and a point the assistant raised", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  const derivation = figure.getByTestId("paper-derivation");
+  await expect(derivation).toHaveAttribute("data-level", "last_step");
+  // Nothing to confirm yet: no count.
+  await expect(figure.getByTestId("paper-derivation-confirmed-count")).toHaveCount(0);
+
+  const checked = {
+    level: "closed", stale: false, checked_at: 1,
+    steps: [{ produces: "figures/survival.png", proof: "verified", made_by: "Survival · python #4", does: "", reads: ["data/counts.csv"] }],
+    premises: [
+      { path: "data/counts.csv", kind: "data", what: "From the core", sha256: "a".repeat(64) },
+      { path: "scripts/plot.py", kind: "code", what: "" },
+    ],
+    gaps: [{ code: "open_point", subject: "The 0.05 threshold is not in the code", by: "assistant" }],
+  };
+  await page.evaluate((checked) => { (window as any).__derivePaperItem("Figure 2", checked); }, checked);
+  await page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" }).click();
+  const count = figure.getByTestId("paper-derivation-confirmed-count");
+  await expect(count).toHaveText("0 of 3 confirmed");
+  await expect(count).toHaveAttribute("title", /Only you confirm/);
+
+  await derivation.locator("summary").click();
+  const premises = figure.getByTestId("paper-derivation-premises").locator("li");
+  const data = premises.first().getByTestId("paper-derivation-confirm");
+  await expect(data).toHaveAttribute("data-confirmed", "false");
+  await data.getByRole("button", { name: "Confirm" }).click();
+  await expect(data).toHaveAttribute("data-confirmed", "true");
+  await expect(data).toContainText("Confirmed");
+  await expect(count).toHaveText("1 of 3 confirmed");
+  // The point is named by its file, kind and content, so that another
+  // content of the same file is not confirmed with it.
+  expect(await calls(page, "confirm_paper_derivation_point")).toMatchObject([{
+    point: { point: "premise", path: "data/counts.csv", kind: "data", sha256: "a".repeat(64) },
+    confirmed: true,
+  }]);
+  // The level is the checker's: it stays, and the derivation stays unfolded.
+  await expect(derivation).toHaveAttribute("data-level", "closed");
+  await expect(figure.getByTestId("paper-derivation-count")).toHaveText("Nothing missing");
+
+  const raised = figure.getByTestId("paper-derivation-open").locator("li").getByTestId("paper-derivation-confirm");
+  await raised.getByRole("button", { name: "Confirm" }).click();
+  await expect(raised).toHaveAttribute("data-confirmed", "true");
+  await expect(count).toHaveText("2 of 3 confirmed");
+  expect((await calls(page, "confirm_paper_derivation_point"))[1]).toMatchObject({
+    point: { point: "open_point", subject: "The 0.05 threshold is not in the code" }, confirmed: true,
+  });
+
+  // A check keeps what was confirmed.
+  await figure.getByTestId("paper-derivation-check").click();
+  await expect(figure.getByTestId("paper-derivation-checked")).toContainText("Checked");
+  await expect(count).toHaveText("2 of 3 confirmed");
+
+  // Taken back.
+  await data.getByRole("button", { name: "Take back" }).click();
+  await expect(data).toHaveAttribute("data-confirmed", "false");
+  await expect(count).toHaveText("1 of 3 confirmed");
+
+  // The derivation changed under the page: said, and nothing is marked.
+  await page.evaluate(() => { (window as any).__failPaperConfirmation = true; });
+  await data.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.locator(".publication-error")).toContainText("no longer has that point");
+  await expect(data).toHaveAttribute("data-confirmed", "false");
 });
 
 test("a chain whose steps ran in another environment says so beside its level", async ({ page }) => {
@@ -442,6 +509,30 @@ test("a finalized version shows its figures without ways to change them", async 
   await expect(card(page, "Figure 2B").getByTestId("paper-derivation")).toHaveText("Derivation not checked");
   await expect(page.getByTestId("paper-derivation-check")).toHaveCount(0);
   expect(await calls(page, "check_paper_derivations")).toEqual([]);
+});
+
+test("a finalized version shows what was confirmed and lets nothing be confirmed", async ({ page }) => {
+  await open(page, "mockPublication=frozen");
+  await page.evaluate(() => {
+    (window as any).__derivePaperItem("Figure 2B", {
+      level: "closed", stale: false, checked_at: 1,
+      steps: [{ produces: "plddt_profile.png", proof: "verified", made_by: null, does: "", reads: ["data/a.csv"] }],
+      premises: [
+        { path: "data/a.csv", kind: "data", what: "From the core", confirmed_at: 1785480000 },
+        { path: "data/b.csv", kind: "data", what: "" },
+      ],
+      gaps: [],
+    });
+  });
+  await page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" }).click();
+  const figure = card(page, "Figure 2B");
+  await expect(figure.getByTestId("paper-derivation-confirmed-count")).toHaveText("1 of 2 confirmed");
+  await figure.getByTestId("paper-derivation").locator("summary").click();
+  const marks = figure.getByTestId("paper-derivation-confirm");
+  await expect(marks.first()).toContainText("Confirmed");
+  await expect(marks.last()).toHaveText("Not confirmed");
+  await expect(figure.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+  await expect(figure.getByRole("button", { name: "Take back" })).toHaveCount(0);
 });
 
 test("an enlarged image goes into the paper as a figure of its own", async ({ page }) => {

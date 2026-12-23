@@ -927,6 +927,26 @@ pub(super) async fn check_paper_derivations(
     .map_err(|error| error.to_string())
 }
 
+/// Records that the researcher confirms a starting point of a draft item's
+/// derivation or a point the assistant raised, or takes that back. A command
+/// of the page and no tool: the assistant cannot confirm what it stated.
+#[tauri::command]
+pub(super) async fn confirm_paper_derivation_point(
+    state: State<'_, AppState>,
+    window: crate::workspace_surface::WorkspaceSurface,
+    revision_id: String,
+    item_id: String,
+    point: paper_derivation::Point,
+    confirmed: bool,
+) -> Result<Vec<ItemDerivation>, String> {
+    let (project, _activity) =
+        writable_publication_mainline_project(&state, window.label()).await?;
+    own_revision(&state.store, &revision_id, &project.id).await?;
+    paper_derivation::confirm(&state.store, &revision_id, &item_id, &point, confirmed)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// A hint with the figure or table whose gap it is about.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ItemHint {

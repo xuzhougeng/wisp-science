@@ -11,7 +11,7 @@ use crate::app_support::{
 };
 use crate::bindings::invoke_checked;
 use crate::dto::{
-    PaperDerivationGapInfo, PaperDerivationHintInfo, PaperDerivationInfo,
+    PaperDerivationGapInfo, PaperDerivationHintInfo, PaperDerivationInfo, PaperDerivationPoint,
     PaperEnvironmentChangesInfo, PaperEnvironmentDifferenceInfo, PaperExportInfo, PaperResultInfo,
     PaperResultsInfo, PublicationEvidenceBinding, PublicationItemInfo, PublicationLineageInfo,
     PublicationWorkspaceInfo,
@@ -394,6 +394,54 @@ impl BoardState {
                     self.hints.try_set(hints);
                 }
             });
+        });
+    }
+
+    /// Records that the researcher confirms a point of an item's derivation,
+    /// or takes that back, and shows what the host kept.
+    fn confirm_point(self, item: String, point: PaperDerivationPoint, confirmed: bool) {
+        let revision = self.revision_id.get_untracked();
+        self.error.set(None);
+        spawn_local(async move {
+            let args = to_value(&serde_json::json!({
+                "revisionId": revision,
+                "itemId": item,
+                "point": point,
+                "confirmed": confirmed,
+            }))
+            .unwrap_or(JsValue::UNDEFINED);
+            let answer = invoke_checked("confirm_paper_derivation_point", args)
+                .await
+                .map_err(error_text)
+                .and_then(|value| {
+                    serde_wasm_bindgen::from_value::<Vec<PaperDerivationInfo>>(value)
+                        .map_err(|error| error.to_string())
+                });
+            let found = match answer {
+                Ok(all) => all.into_iter().find(|found| found.item_id == item),
+                Err(message) => {
+                    self.error.try_set(Some(message));
+                    return;
+                }
+            };
+            // Shown the way a check is, with the files it is about.
+            let files = self
+                .workspace
+                .try_with_untracked(|workspace| {
+                    workspace
+                        .as_ref()
+                        .filter(|workspace| {
+                            workspace
+                                .revision
+                                .as_ref()
+                                .is_some_and(|shown| shown.id == revision)
+                        })
+                        .map(|workspace| item_files(workspace, &item))
+                })
+                .flatten();
+            if let Some(entry) = files.zip(found) {
+                self.arrived.try_update(|arrived| arrived.push(entry));
+            }
         });
     }
 
@@ -1253,6 +1301,75 @@ fn environments_view(locale: Locale, changes: PaperEnvironmentChangesInfo) -> Vi
     .into_view()
 }
 
+/// How many of a derivation's starting points and of the points the
+/// assistant raised the researcher confirmed, and how many there are.
+fn confirmed_of(derivation: &PaperDerivationInfo) -> (usize, usize) {
+    let points: Vec<bool> = derivation
+        .premises
+        .iter()
+        .map(|premise| premise.confirmed_at.is_some())
+        .chain(
+            derivation
+                .gaps
+                .iter()
+                .filter(|gap| gap.by == "assistant")
+                .map(|gap| gap.confirmed_at.is_some()),
+        )
+        .collect();
+    (
+        points.iter().filter(|confirmed| **confirmed).count(),
+        points.len(),
+    )
+}
+
+/// Whether the researcher confirmed a point, and in a draft the button that
+/// confirms it or takes that back. Only this confirms: a check never does.
+fn confirm_view(
+    locale: Locale,
+    state: BoardState,
+    item: StoredValue<String>,
+    point: PaperDerivationPoint,
+    confirmed_at: Option<i64>,
+    draft: bool,
+) -> View {
+    let hint = t(
+        locale,
+        match point {
+            PaperDerivationPoint::Premise { .. } => "publication.derivation.confirm_hint.premise",
+            PaperDerivationPoint::OpenPoint { .. } => "publication.derivation.confirm_hint.open",
+        },
+    );
+    let confirmed = confirmed_at.is_some();
+    let mark = match confirmed_at {
+        Some(at) => tf(
+            locale,
+            "publication.derivation.confirmed",
+            &[("when", &format_relative_time(at, locale))],
+        ),
+        None => t(locale, "publication.derivation.unconfirmed"),
+    };
+    view! {
+        <span class="paper-derivation-confirm" data-confirmed=confirmed.to_string()
+            data-testid="paper-derivation-confirm">
+            // In a draft the button says that it is not confirmed yet.
+            {(confirmed || !draft).then(|| view! { <em title=hint.clone()>{mark}</em> })}
+            {draft.then(|| view! {
+                <button type="button" class="paper-derivation-check"
+                    data-testid=if confirmed { "paper-derivation-unconfirm" } else { "paper-derivation-confirm-point" }
+                    title=hint.clone()
+                    on:click=move |_| state.confirm_point(item.get_value(), point.clone(), !confirmed)>
+                    {t(locale, if confirmed {
+                        "publication.derivation.unconfirm"
+                    } else {
+                        "publication.derivation.confirm"
+                    })}
+                </button>
+            })}
+        </span>
+    }
+    .into_view()
+}
+
 fn card_id(item: &str) -> String {
     format!("paper-card-{item}")
 }
@@ -1344,6 +1461,7 @@ fn derivation_view(
         )
     };
     let level = derivation.level.clone();
+    let (confirmed, points) = confirmed_of(&derivation);
     view! {
         <details class="paper-derivation" data-testid="paper-derivation"
             data-level=level.clone() data-stale=derivation.stale.to_string()
@@ -1359,6 +1477,15 @@ fn derivation_view(
                     </span>
                 })}
                 <span class="paper-derivation-count" data-testid="paper-derivation-count">{count}</span>
+                {(points > 0).then(|| view! {
+                    <span class="paper-derivation-count" data-testid="paper-derivation-confirmed-count"
+                        title=t(locale, "publication.derivation.confirmed_count_hint")>
+                        {tf(locale, "publication.derivation.confirmed_count", &[
+                            ("n", &confirmed.to_string()),
+                            ("m", &points.to_string()),
+                        ])}
+                    </span>
+                })}
             </summary>
             <div class="paper-derivation-body">
                 <div class="paper-derivation-checked">
@@ -1431,7 +1558,15 @@ fn derivation_view(
                     <div>
                         <h5>{t(locale, "publication.derivation.open")}</h5>
                         <ul data-testid="paper-derivation-open">
-                            {open.into_iter().map(|gap| view! { <li>{gap.subject}</li> }).collect_view()}
+                            {open.into_iter().map(|gap| {
+                                let point = PaperDerivationPoint::OpenPoint { subject: gap.subject.clone() };
+                                view! {
+                                    <li>
+                                        {gap.subject}
+                                        {confirm_view(locale, state, id, point, gap.confirmed_at, draft)}
+                                    </li>
+                                }
+                            }).collect_view()}
                         </ul>
                     </div>
                 })}
@@ -1468,14 +1603,22 @@ fn derivation_view(
                     <div>
                         <h5>{t(locale, "publication.derivation.premises")}</h5>
                         <ul data-testid="paper-derivation-premises">
-                            {derivation.premises.into_iter().map(|premise| view! {
-                                <li>
-                                    <code>{premise.path}</code>
-                                    <span>{[
-                                        Some(t(locale, &format!("publication.derivation.premise.{}", premise.kind))),
-                                        Some(premise.what).filter(|what| !what.is_empty()),
-                                    ].into_iter().flatten().collect::<Vec<_>>().join(" · ")}</span>
-                                </li>
+                            {derivation.premises.into_iter().map(|premise| {
+                                let point = PaperDerivationPoint::Premise {
+                                    path: premise.path.clone(),
+                                    kind: premise.kind.clone(),
+                                    sha256: premise.sha256.clone(),
+                                };
+                                view! {
+                                    <li>
+                                        <code>{premise.path}</code>
+                                        <span>{[
+                                            Some(t(locale, &format!("publication.derivation.premise.{}", premise.kind))),
+                                            Some(premise.what).filter(|what| !what.is_empty()),
+                                        ].into_iter().flatten().collect::<Vec<_>>().join(" · ")}</span>
+                                        {confirm_view(locale, state, id, point, premise.confirmed_at, draft)}
+                                    </li>
+                                }
                             }).collect_view()}
                         </ul>
                     </div>
@@ -2013,6 +2156,14 @@ mod tests {
             "premise.code",
             "premise.external",
             "premise.no_input",
+            "confirm",
+            "unconfirm",
+            "confirmed",
+            "unconfirmed",
+            "confirmed_count",
+            "confirmed_count_hint",
+            "confirm_hint.premise",
+            "confirm_hint.open",
             "gap.no_file",
             "gap.step_missing",
             "gap.changed_after_code",
