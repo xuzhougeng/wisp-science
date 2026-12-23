@@ -460,6 +460,10 @@ impl BoardState {
         if arrived.is_empty() {
             return;
         }
+        // The board is drawn again and is empty for a moment, which leaves
+        // the page at its top: under a long derivation the person who just
+        // confirmed its last line would be looking at the first card.
+        let scrolled = scrolled_page().map(|page| page.scroll_top());
         self.workspace.try_update(|workspace| {
             let Some(workspace) = workspace else {
                 return;
@@ -473,6 +477,16 @@ impl BoardState {
                 }
             }
         });
+        if let Some(top) = scrolled.filter(|top| *top > 0) {
+            let restore = move || {
+                if let Some(page) = scrolled_page() {
+                    page.set_scroll_top(top);
+                }
+            };
+            restore();
+            // Once more when the cards have their height.
+            request_animation_frame(restore);
+        }
     }
 
     fn export(self, locale: Locale) {
@@ -1368,6 +1382,14 @@ fn confirm_view(
         </span>
     }
     .into_view()
+}
+
+/// The page the board scrolls in, as it is in the document now.
+fn scrolled_page() -> Option<web_sys::Element> {
+    document()
+        .query_selector(".publication-page")
+        .ok()
+        .flatten()
 }
 
 fn card_id(item: &str) -> String {
