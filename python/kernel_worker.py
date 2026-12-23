@@ -39,6 +39,8 @@ import ast
 import base64
 import builtins
 from collections import deque
+import dis
+import functools
 import io
 import json
 import os
@@ -69,6 +71,10 @@ MAX_PLOTS_PER_CELL = 8
 # Names a call is said to use or set, and earlier calls named for one of them.
 # Past either, the report says it is not complete.
 MAX_SESSION_NAMES = 64
+# Code objects of the session's own functions that are read for the names one
+# cell takes through them, and how many names that may come to.
+MAX_FOLLOWED_CODE = 256
+MAX_FOLLOWED_NAMES = 1024
 MAX_SESSION_CALLS = 32
 _WRITE_FLAGS = (
     os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
@@ -471,13 +477,19 @@ class _CellNames(ast.NodeVisitor):
     for an object it did not need is only one step more to look at.
     """
 
-    def __init__(self):
+    def __init__(self, behind=None):
         self.bound = set()
         self.read = []
+        # Asked for the names that reading a name reads as well.
+        self.behind = behind
 
     def _read(self, name):
-        if name not in self.bound and name not in self.read:
-            self.read.append(name)
+        if name in self.bound or name in self.read:
+            return
+        self.read.append(name)
+        if self.behind is not None:
+            for inner in self.behind(name):
+                self._read(inner)
 
     def visit_Name(self, node):
         if isinstance(node.ctx, ast.Load):
@@ -565,6 +577,46 @@ class _CellNames(ast.NodeVisitor):
     visit_Nonlocal = visit_Global
 
 
+def _code_of(value, namespace):
+    """The code that runs when a function, class or object of the session is
+    used: the session's own, which reads the session's names as they are then."""
+    if isinstance(value, functools.partial):
+        value = value.func
+    if isinstance(value, types.MethodType):
+        value = value.__func__
+    if isinstance(value, types.FunctionType):
+        return [value.__code__] if value.__globals__ is namespace else []
+    owner = value if isinstance(value, type) else type(value)
+    codes = []
+    for scope in getattr(owner, "__mro__", ()):
+        if getattr(scope, "__module__", None) != "__main__":
+            continue
+        for member in vars(scope).values():
+            if isinstance(member, property):
+                parts = (member.fget, member.fset, member.fdel)
+            else:
+                parts = (getattr(member, "__func__", member),)
+            for part in parts:
+                if isinstance(part, types.FunctionType) and part.__globals__ is namespace:
+                    codes.append(part.__code__)
+    return codes
+
+
+def _globals_read(codes):
+    """The global names that code reads, with those of the code written inside
+    it, and whether all of it was read: it is asked before every cell."""
+    names, waiting, seen = [], list(codes), 0
+    while waiting and seen < MAX_FOLLOWED_CODE:
+        code = waiting.pop()
+        seen += 1
+        for instruction in dis.get_instructions(code):
+            if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME"):
+                if instruction.argval not in names:
+                    names.append(instruction.argval)
+        waiting.extend(const for const in code.co_consts if isinstance(const, types.CodeType))
+    return names, not waiting
+
+
 _VALUES = (
     int, float, complex, str, bytes, bool, type(None), range, frozenset,
     types.FunctionType, types.BuiltinFunctionType, type,
@@ -582,6 +634,10 @@ class _SessionNames:
     nothing and changes everything. A call that only looked is named with
     them, because the two cannot be told apart from here.
 
+    A function, class or object of the session reads the session's names when
+    it is used, and not when it was written. So a cell that names one also
+    takes the names its code reads, as they are bound at that time.
+
     Modules and what was imported from them are left out; the interpreter's
     report names the packages.
     """
@@ -597,18 +653,35 @@ class _SessionNames:
         self.before = {}
         self.uses = None
         self.held = []
+        self.followed = True
 
     def begin(self, code, namespace):
         self.count += 1
         self.call = "%s:%d" % (self.boot, self.count)
         self.before = {name: id(value) for name, value in namespace.items()}
         self.uses, self.held = None, []
+        self.followed = True
+
+        def behind(name):
+            try:
+                if name not in namespace:
+                    return []
+                read, whole = _globals_read(_code_of(namespace[name], namespace))
+                if not whole:
+                    self.followed = False
+                return [inner for inner in read if inner in namespace]
+            except Exception:
+                self.followed = False
+                return []
+
         try:
-            names = _CellNames()
+            names = _CellNames(behind)
             names.visit(ast.parse(code))
         except Exception:
             # A cell that cannot be parsed fails when it runs.
             return
+        if len(names.read) > MAX_FOLLOWED_NAMES:
+            self.followed = False
         uses = []
         for name in names.read:
             if name.startswith("__") or name not in namespace:
@@ -657,7 +730,11 @@ class _SessionNames:
             "call": self.call,
             "uses": self.uses[:MAX_SESSION_NAMES],
             "sets": sets[:MAX_SESSION_NAMES],
-            "complete": len(self.uses) <= MAX_SESSION_NAMES and len(sets) <= MAX_SESSION_NAMES,
+            "complete": (
+                self.followed
+                and len(self.uses) <= MAX_SESSION_NAMES
+                and len(sets) <= MAX_SESSION_NAMES
+            ),
         }
 
 
