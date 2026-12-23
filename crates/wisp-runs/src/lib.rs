@@ -13,6 +13,7 @@ pub mod harvest;
 pub mod mime;
 pub mod openssh;
 pub mod paper_derivation;
+pub mod paper_environments;
 pub mod paper_evidence;
 pub mod paper_export;
 pub mod paper_results;

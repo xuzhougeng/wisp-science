@@ -1780,6 +1780,90 @@ fn skill_rows_carry_scope_copies_and_install_receipts() {
     assert_eq!(decoded, receipt);
 }
 
+#[test]
+fn a_derivation_carries_its_environments_to_the_ui() {
+    use wisp_runs::paper_environments::{compare, Interpreter};
+
+    let interpreter = |version: &str, numpy: &str| {
+        Interpreter::from_report(&json!({
+            "language": "python", "version": version, "platform": "linux-x86_64",
+            "packages": [{ "name": "numpy", "version": numpy }],
+        }))
+        .unwrap()
+    };
+    let changes = compare(
+        (0..8)
+            .map(|at| (format!("step{at}.csv"), interpreter("3.12.2", "2.0.0")))
+            .chain([("start.csv".to_owned(), interpreter("3.10.12", "1.26.0"))])
+            .collect(),
+        &[],
+    );
+    assert!(changes.is_some());
+    let kept = json!({
+        "schema": 1, "level": "closed", "checked_at": 5,
+        "targets": [], "steps": [], "premises": [], "gaps": [], "said": [],
+        "environments": changes,
+    });
+    let derivation: wisp_runs::paper_derivation::Derivation = serde_json::from_value(kept).unwrap();
+    let sent = wisp_runs::paper_derivation::ItemDerivation {
+        item_id: "figure".into(),
+        stale: false,
+        derivation,
+    };
+    let ui: wisp_dto::PaperDerivationInfo =
+        serde_json::from_value(serde_json::to_value(&sent).unwrap()).unwrap();
+    let shown = ui.environments.unwrap();
+    assert_eq!(shown.more, 0);
+    let ran: Vec<(&str, &str, usize, u64)> = shown
+        .environments
+        .iter()
+        .map(|environment| {
+            (
+                environment.version.as_str(),
+                environment.platform.as_str(),
+                environment.steps.len(),
+                environment.more_steps,
+            )
+        })
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            ("3.12.2", "linux-x86_64", 6, 2),
+            ("3.10.12", "linux-x86_64", 1, 0)
+        ]
+    );
+    let differs: Vec<(&str, &str, &str, &[String])> = shown
+        .differences
+        .iter()
+        .map(|difference| {
+            (
+                difference.language.as_str(),
+                difference.part.as_str(),
+                difference.name.as_str(),
+                difference.values.as_slice(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        differs,
+        [
+            (
+                "python",
+                "interpreter",
+                "",
+                ["3.12.2".to_owned(), "3.10.12".to_owned()].as_slice()
+            ),
+            (
+                "python",
+                "package",
+                "numpy",
+                ["2.0.0".to_owned(), "1.26.0".to_owned()].as_slice()
+            ),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn publication_workspace_carries_checked_derivations_to_the_ui() {
     let root =
