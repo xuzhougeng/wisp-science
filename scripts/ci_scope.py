@@ -137,7 +137,10 @@ def classify(path, crates):
         if path.startswith(directory):
             test |= names
             known = True
-    if path.startswith("python/") or (path.startswith("skills/") and path.endswith(".py")):
+    # The R worker's tests are Python tests that start `Rscript`.
+    if path.startswith(("python/", "r/")) or (
+        path.startswith("skills/") and path.endswith(".py")
+    ):
         checks.add("python")
     if owner == "wisp-tauri":
         checks.add("desktop")

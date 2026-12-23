@@ -192,8 +192,44 @@ are left out. Wisp keeps this with the call, and also keeps a call that wrote
 no file when it bound or used such a name, with the files its code names and
 their content. A derivation follows these links from the call that drew the
 figure to the calls behind the object and on to the files they read (see How a
-figure was derived). The R session does not report this yet, and neither does a
-session on another computer over SSH.
+figure was derived). A session on another computer over SSH does not report
+this.
+
+**In the R session** the same is read from the code of each call, because R
+gives no way to watch it:
+
+- A call takes every name of the session that its code names and does not bind
+  first. A name is bound for certain by `name <- value` as a statement of its
+  own, or when it is new after the call.
+- Who may have changed it since depends on what it holds. A vector of numbers
+  or text, a factor, a date or a function changes only by an assignment, so
+  only calls that assign to it are listed: `x[2] <- 0`, `names(x) <- ...`, or
+  `x <- ...` inside `if`, `for` or a function. A list, a data frame or an object
+  such as a Seurat one is listed with **every** call that names it, as in
+  Python.
+- An environment, an R6 object, a data.table or a pointer is changed for all
+  its names at once. A name bound by a call that had one in hand counts as
+  another name for it, so `dt2 <- dt` followed by `dt2[, x := 1]` is a change of
+  `dt`.
+- `source("helpers.R")` with the path written out is read as if the file stood
+  in its place, up to 16 files of 512 KB, four deep. A function reads its names
+  when it is called, as in Python.
+- A column that is named like a variable of the session, as `group` in
+  `aes(x = group)`, counts as that variable. A name in quotes counts where it
+  names a function, and in `save()`, `as.name()` and `sym()`.
+
+Some code can bind or read a name without spelling it out: `assign`, `get`,
+`eval`, `parse`, `<<-`, `load`, `attach`, `environment()`, `setwd`, and a
+`source` whose path is put together or that says where to evaluate. A call with
+any of these counts as having had every name in hand, and what it took is marked
+as not fully known, which a derivation shows as a gap. So does every later call
+that uses a function such a call defined. The same mark, without the first part,
+is set when a call goes on from what an earlier one drew: `ggsave()` without a
+plot of its own, `dev.copy()`, or a file device an earlier call left open.
+
+Not seen in R: an environment inside a list within a list or in a slot of an
+object, and anything a package changes through compiled code. The R session
+does not report the files it opens; those are still read from its code.
 
 ### When a figure may need redoing
 
@@ -337,7 +373,7 @@ Gaps found on record:
 | Its content was not kept | The record was matched by path and time alone, because the file is over the limits or the record is older than its checksums, or a Run registered the output by its address without a checksum. Also when a step rewrote the file and what it held before was not kept |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
 | What the step that made it read is not on record | Conversation code made the file and its record names no input at all. The data may have been in the memory of the session, outside the project or online, or, in an older record, in the same file before the step rewrote it. A script that was written down is not reported, as it holds no data |
-| Taken from the session's memory, and its calls are not all on record | The step used an object that the Python session held, and a call that made it or had it in hand left no record: it ran before Wisp kept this, the session was started before, or more than 32 calls had the object in hand |
+| Taken from the session's memory, and its calls are not all on record | The step used an object that the Python or R session held, and a call that made it or had it in hand left no record: it ran before Wisp kept this, the session was started before, or more than 32 calls had the object in hand. In R also: the step or a call behind it could bind or read names without spelling them out, or went on from an earlier call's drawing |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
 | The code was not kept / the environment was not recorded | The step's record is incomplete. The environment of a command is never recorded, and that of a Run only when the Python and R it started could report themselves (see How a file is traced to a conversation) |
@@ -385,7 +421,7 @@ checksum, so a chain through it cannot close. Neither can one through an `.rds`,
 `.h5ad` or other file that is no figure or table and was written before Wisp kept
 checksums of those: run the steps again to have them on record.
 
-A chain goes through an object in the memory of a Python session: the step that
+A chain goes through an object in the memory of a Python or R session: the step that
 drew the figure names the objects it took, and each call that made such an
 object or had it in hand since is a step of its own, marked as in the session's
 memory, with the files it read. This is what the session reported, so it holds
@@ -399,8 +435,8 @@ of this kind that reads no file, such as a threshold set in code, is not asked
 for inputs: its code is on record. A file it opened under a path its code does
 not spell out is not seen.
 
-For an R session, a session over SSH, and calls from before this was kept, data
-taken from memory is still not seen as an input. That is reported as a gap only
+For a session over SSH, and calls from before this was kept (an R session
+before 1.30), data taken from memory is still not seen as an input. That is reported as a gap only
 when the step has no input on record at all. **Such a step that also read
 another data file can still count as closed**, for example one that joins a
 table in memory with `groups.csv`. The same holds for a step that read a file and wrote it again **before Wisp
