@@ -2574,15 +2574,21 @@ mod tests {
         assert_eq!(outcome.derivation.level, Level::Closed);
         assert_eq!(found(&outcome), []);
         let changes = outcome.derivation.environments.clone().unwrap();
+        // The two formats of the figure were added in the same instant, and
+        // either may come first.
         let ran: Vec<Vec<&str>> = changes
             .environments
             .iter()
-            .map(|environment| environment.steps.iter().map(String::as_str).collect())
+            .map(|environment| {
+                let mut steps: Vec<&str> = environment.steps.iter().map(String::as_str).collect();
+                steps.sort_unstable();
+                steps
+            })
             .collect();
         assert_eq!(
             ran,
             [
-                vec!["figures/a.png", "figures/a.pdf"],
+                vec!["figures/a.pdf", "figures/a.png"],
                 vec!["results/cells.h5ad"]
             ]
         );
