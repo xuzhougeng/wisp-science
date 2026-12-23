@@ -188,7 +188,10 @@ read without binding them itself, and for each of them the earlier call that
 bound it and every later call that had the object in hand: a call such as
 `sc.pp.normalize_total(adata)` binds nothing and changes everything, and one
 that only looked cannot be told from it. Modules and what is imported from them
-are left out. Wisp keeps this with the call, and also keeps a call that wrote
+are left out. A function, class or object written in the session reads the
+session's names when it is used, so a call that uses one also takes the names
+its code reads, as they are bound at that time; one kept inside a list or a
+dictionary is not followed. Wisp keeps this with the call, and also keeps a call that wrote
 no file when it bound or used such a name, with the files its code names and
 their content. A derivation follows these links from the call that drew the
 figure to the calls behind the object and on to the files they read (see How a

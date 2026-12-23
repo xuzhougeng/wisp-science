@@ -378,6 +378,56 @@ class KernelWorkerTests(unittest.TestCase):
             finally:
                 self._close(worker)
 
+    def test_a_function_of_the_session_reads_its_names_when_it_is_called(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = self._spawn(cwd=tmp)
+            try:
+                def run(code):
+                    response = self._exec(worker, code, rid="cell")
+                    self.assertIsNone(response.get("error"), response.get("error"))
+                    return response["session"]
+
+                def uses(session):
+                    return {use["name"]: use["calls"] for use in session["uses"]}
+
+                first = run("table = [1, 2, 3]")
+                defined = run("def total():\n    return sum(table)")
+                self.assertEqual(uses(defined), {"table": [first["call"]]})
+                second = run("table = [10, 20]")
+                # What it adds up is the table of the call before, and not the
+                # one that was there when the function was written.
+                called = run("print(total())")
+                self.assertEqual(
+                    uses(called), {"total": [defined["call"]], "table": [second["call"]]}
+                )
+                self.assertTrue(called["complete"])
+
+                # Through a method of an object, a function written inside
+                # another, and a function with some of its arguments filled in.
+                made = run(
+                    "import functools\n"
+                    "class Report:\n"
+                    "    def rows(self):\n"
+                    "        def inner():\n"
+                    "            return [row for row in table]\n"
+                    "        return inner()\n"
+                    "report = Report()\n"
+                    "half = functools.partial(total)"
+                )
+                third = run("table = [5]")
+                for code, name in (("report.rows()", "report"), ("half()", "half")):
+                    taken = uses(run(code))
+                    self.assertEqual(taken[name], [made["call"]], code)
+                    self.assertEqual(taken["table"][0], third["call"], code)
+
+                # A cell that binds the name first hands the function its own.
+                own = run("table = [8]\ntotal()")
+                self.assertEqual(uses(own), {"total": [defined["call"]]})
+                # A library's function reads no name of the session.
+                self.assertEqual(uses(run("functools.reduce(max, [1])")), {})
+            finally:
+                self._close(worker)
+
     def test_a_cell_takes_from_the_session_only_what_it_does_not_bind_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             worker = self._spawn(cwd=tmp)
@@ -401,7 +451,8 @@ class KernelWorkerTests(unittest.TestCase):
                 self.assertEqual(names("[v * factor for v in rows]"), ["factor", "rows"])
 
                 # A function takes what it does not bind itself, where it is
-                # written. Calling it later takes the function.
+                # written. Calling it later takes the function, and what its
+                # code reads then; a default was taken when it was written.
                 defined = self._exec(
                     worker,
                     "def scale(value, by=factor):\n"
@@ -415,9 +466,9 @@ class KernelWorkerTests(unittest.TestCase):
                 self.assertEqual(defined["sets"], ["scale"])
                 called = self._exec(worker, "scale(3)", rid="called")["session"]
                 self.assertEqual(
-                    [(use["name"], use["calls"]) for use in called["uses"]],
-                    [("scale", [defined["call"]])],
+                    [use["name"] for use in called["uses"]], ["scale", "x", "rows"]
                 )
+                self.assertEqual(called["uses"][0]["calls"], [defined["call"]])
                 self.assertTrue(first["call"])
 
                 # A failing cell is named for what it had in hand all the same.
