@@ -295,6 +295,9 @@ pub struct ToolEnvAdapter<'a> {
     /// drained unconditionally after every tool call so a stale report can
     /// never leak into the next call's record.
     reported_writes: std::sync::Mutex<Vec<String>>,
+    /// Kernel-reported reads for the in-flight tool call; drained with
+    /// `reported_writes`, for the same reason.
+    reported_reads: std::sync::Mutex<Vec<String>>,
     /// The interpreter that ran the in-flight tool call; drained with
     /// `reported_writes`, for the same reason.
     reported_environment: std::sync::Mutex<Option<wisp_tools::RuntimeEnvironment>>,
@@ -313,6 +316,7 @@ impl<'a> ToolEnvAdapter<'a> {
             cancel: None,
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
+            reported_reads: Default::default(),
             reported_environment: Default::default(),
             reported_session: Default::default(),
             hook_ask: Default::default(),
@@ -330,6 +334,7 @@ impl<'a> ToolEnvAdapter<'a> {
             cancel: Some(cancel),
             guidance: None,
             reported_writes: std::sync::Mutex::new(Vec::new()),
+            reported_reads: Default::default(),
             reported_environment: Default::default(),
             reported_session: Default::default(),
             hook_ask: Default::default(),
@@ -346,6 +351,15 @@ impl<'a> ToolEnvAdapter<'a> {
         std::mem::take(
             &mut *self
                 .reported_writes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+    /// Drain kernel-reported reads accumulated during the current tool call.
+    pub(crate) fn take_reported_reads(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .reported_reads
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         )
@@ -453,6 +467,12 @@ impl<'a> wisp_tools::ToolEnv for ToolEnvAdapter<'a> {
     }
     fn report_written_paths(&self, paths: &[String]) {
         self.reported_writes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend(paths.iter().cloned());
+    }
+    fn report_read_paths(&self, paths: &[String]) {
+        self.reported_reads
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .extend(paths.iter().cloned());
@@ -679,5 +699,19 @@ mod tests {
             ]
         );
         assert!(env.take_reported_writes().is_empty());
+    }
+
+    #[test]
+    fn reported_reads_are_kept_apart_from_writes_and_drained_once() {
+        let out = NullOutput;
+        let env = ToolEnvAdapter::new(std::path::PathBuf::from("."), &out);
+        wisp_tools::ToolEnv::report_read_paths(&env, &["data/a.csv".into()]);
+        wisp_tools::ToolEnv::report_read_paths(&env, &["data/b.csv".into()]);
+        assert!(env.take_reported_writes().is_empty());
+        assert_eq!(
+            env.take_reported_reads(),
+            vec!["data/a.csv".to_string(), "data/b.csv".to_string()]
+        );
+        assert!(env.take_reported_reads().is_empty());
     }
 }

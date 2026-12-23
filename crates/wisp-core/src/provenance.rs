@@ -828,15 +828,23 @@ pub fn augment_written_paths(
 }
 
 fn snapshot_capped(root: &Path, max_entries: usize) -> BTreeMap<PathBuf, SystemTime> {
+    snapshot_counted(root, max_entries).0
+}
+
+/// The snapshot, and whether it holds every file: `false` when the folder has
+/// more entries than `max_entries`, and the rest was not looked at.
+fn snapshot_counted(root: &Path, max_entries: usize) -> (BTreeMap<PathBuf, SystemTime>, bool) {
     let mut out = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     let mut visited = 0;
+    let mut whole = true;
     'walk: while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in rd.flatten() {
             if visited >= max_entries {
+                whole = false;
                 break 'walk;
             }
             visited += 1;
@@ -856,7 +864,7 @@ fn snapshot_capped(root: &Path, max_entries: usize) -> BTreeMap<PathBuf, SystemT
             }
         }
     }
-    out
+    (out, whole)
 }
 
 fn workspace_relative(root: &Path, path: &Path) -> String {
@@ -937,20 +945,142 @@ pub struct Capture {
     uploads: BTreeMap<PathBuf, SystemTime>,
     preimages: BTreeMap<PathBuf, TextPreimage>,
     contents: Vec<FileContent>,
+    /// What the interpreter of the call said it opened for reading.
+    reported_reads: Vec<String>,
+    /// What the snapshots of before the call do not hold, when the project
+    /// has more files than they take.
+    beyond: Beyond,
+    /// How many entries of the project a snapshot takes.
+    max_entries: usize,
+}
+
+/// What a snapshot taken before a call leaves out because the folder has more
+/// entries than it takes. A file that is not in such a snapshot may still
+/// have been there.
+#[derive(Debug, Clone, Copy)]
+struct Beyond {
+    /// When the snapshots were taken.
+    began: SystemTime,
+    project: bool,
+    uploads: bool,
+}
+
+/// How long before a call a file must have been written last to count as
+/// there before it without having been seen: file systems keep times to two
+/// seconds at the coarsest, so a later one may belong to the call itself.
+const SETTLED_BEFORE: Duration = Duration::from_secs(2);
+
+impl Beyond {
+    /// The files among `reported` that a capped snapshot did not get to and
+    /// that were last written well before the call, so that the call read
+    /// them as they still are. Only asked of the folders whose snapshot was
+    /// capped: in a whole snapshot, a file that is missing was not there.
+    fn settled(self, root: &Path, reported: &[String], seen: &[String]) -> Vec<String> {
+        if !self.project && !self.uploads {
+            return Vec::new();
+        }
+        let seen: HashSet<String> = seen.iter().map(|path| relative_identity(path)).collect();
+        let Some(limit) = self.began.checked_sub(SETTLED_BEFORE) else {
+            return Vec::new();
+        };
+        reported
+            .iter()
+            .filter(|path| !seen.contains(&relative_identity(path)))
+            .filter_map(|path| {
+                let relative = path.replace('\\', "/");
+                let mut names = relative.split('/');
+                let file = names.next_back()?;
+                let folders: Vec<&str> = names.collect();
+                let plain = |name: &&str| !name.is_empty() && *name != "." && *name != "..";
+                if !plain(&file) || !folders.iter().all(plain) {
+                    return None;
+                }
+                let capped = match folders.first() {
+                    Some(&UPLOADS_DIR) => self.uploads,
+                    _ => self.project,
+                };
+                let skipped = folders
+                    .iter()
+                    .skip(usize::from(folders.first() == Some(&UPLOADS_DIR)))
+                    .any(|name| SNAPSHOT_SKIP_DIRS.contains(name));
+                if !capped || skipped {
+                    return None;
+                }
+                let metadata = std::fs::symlink_metadata(root.join(&relative)).ok()?;
+                (metadata.is_file() && metadata.modified().ok()? <= limit).then_some(relative)
+            })
+            .collect()
+    }
+}
+
+/// The directory names under which an interpreter's report of what it read is
+/// not taken: those of [`SNAPSHOT_SKIP_DIRS`] but the attachments, which the
+/// code reads without having made them.
+pub fn reported_read_skip_dirs() -> Vec<&'static str> {
+    SNAPSHOT_SKIP_DIRS
+        .iter()
+        .copied()
+        .filter(|name| *name != UPLOADS_DIR)
+        .collect()
+}
+
+/// The files among `reported` that the call read as they were before it:
+/// those of `unchanged`, the project files and attachments that were there
+/// before the call and that it did not change. Anything else a report names
+/// is left out: a file the call wrote as well is followed by what its code
+/// says, because a report does not tell whether it was read first, and a file
+/// the snapshot does not hold is not known to have been there.
+fn reads_as_reported(reported: &[String], unchanged: &[String]) -> Vec<String> {
+    if reported.is_empty() {
+        return Vec::new();
+    }
+    let known: HashMap<String, &String> = unchanged
+        .iter()
+        .map(|path| (relative_identity(path), path))
+        .collect();
+    reported
+        .iter()
+        // In the spelling the snapshot has.
+        .filter_map(|path| {
+            known
+                .get(&relative_identity(path))
+                .map(|path| (*path).clone())
+        })
+        .collect()
 }
 
 impl Capture {
     /// Register the window before the pre-snapshot so concurrent sessions of
     /// the same workspace can tell which of each other's writes are theirs.
     pub async fn begin(root: &Path, scope: Option<&str>, source: impl Into<CallSource>) -> Self {
-        let source = source.into();
+        Self::begin_capped(root, scope, source.into(), MAX_ENTRIES).await
+    }
+
+    async fn begin_capped(
+        root: &Path,
+        scope: Option<&str>,
+        source: CallSource,
+        max_entries: usize,
+    ) -> Self {
         let window = begin_window(root, scope);
         let root = root.to_path_buf();
-        let (before, uploads) = {
+        let began = SystemTime::now();
+        let ((before, project_whole), (uploads, uploads_whole)) = {
             let root = root.clone();
-            tokio::task::spawn_blocking(move || (snapshot(&root), uploads_snapshot(&root)))
-                .await
-                .unwrap_or_default()
+            tokio::task::spawn_blocking(move || {
+                (
+                    snapshot_counted(&root, max_entries),
+                    snapshot_counted(&root.join(UPLOADS_DIR), MAX_UPLOAD_ENTRIES),
+                )
+            })
+            .await
+            // Nothing is known of a folder that could not be read at all.
+            .unwrap_or_else(|_| (Default::default(), Default::default()))
+        };
+        let beyond = Beyond {
+            began,
+            project: !project_whole,
+            uploads: !uploads_whole,
         };
         let (preimages, contents) = {
             let (before, root, source) = (before.clone(), root.clone(), source.clone());
@@ -977,7 +1107,18 @@ impl Capture {
             uploads,
             preimages,
             contents,
+            reported_reads: Vec::new(),
+            beyond,
+            max_entries,
         }
+    }
+
+    /// Adds the project files that the interpreter of the call reported
+    /// opening for reading. They count beside the ones its code names: a
+    /// report only adds, and one that is missing takes nothing away.
+    pub fn read_as_reported(mut self, reported: Vec<String>) -> Self {
+        self.reported_reads = reported;
+        self
     }
 
     /// Diff against the post-call workspace. `reported` are the paths the
@@ -1026,12 +1167,17 @@ impl Capture {
             uploads,
             preimages,
             contents,
+            reported_reads,
+            beyond,
+            max_entries,
         } = self;
         let (after, uploads_after) = {
             let root = root.clone();
-            tokio::task::spawn_blocking(move || (snapshot(&root), uploads_snapshot(&root)))
-                .await
-                .unwrap_or_default()
+            tokio::task::spawn_blocking(move || {
+                (snapshot_capped(&root, max_entries), uploads_snapshot(&root))
+            })
+            .await
+            .unwrap_or_default()
         };
         let finished = window.finish();
         // A saved script is read for what it opens, like one a command runs. A
@@ -1056,6 +1202,17 @@ impl Capture {
         let opened = {
             let mut unchanged = unchanged(&before, &after, &root);
             unchanged.extend(uploads);
+            read.extend(reads_as_reported(&reported_reads, &unchanged));
+            if !reported_reads.is_empty() {
+                let (root, known) = (root.clone(), unchanged.clone());
+                read.extend(
+                    tokio::task::spawn_blocking(move || {
+                        beyond.settled(&root, &reported_reads, &known)
+                    })
+                    .await
+                    .unwrap_or_default(),
+                );
+            }
             let written = written.clone();
             let (tool, source, root) = (tool.to_string(), source.clone(), root.clone());
             tokio::task::spawn_blocking(move || {
@@ -1171,6 +1328,183 @@ mod tests {
         // A call that writes nothing leaves no record, whatever it opened.
         let capture = Capture::begin(&root, None, "Rscript plot.R").await;
         assert!(capture.finish("shell", "", true, &[]).await.is_none());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_file_the_interpreter_reports_reading_counts_whatever_the_code_calls_it() {
+        let root = unique_tmp("reported_reads");
+        for folder in ["data", "uploads", ".git"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for name in [
+            "data/counts.csv",
+            "data/Cells.h5ad",
+            "data/unread.csv",
+            "data/rewritten.csv",
+            "uploads/sheet.csv",
+            ".git/HEAD",
+        ] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        // The path was set by an earlier call: the code names no file.
+        let code = "table = pd.read_csv(path)\nplot(table)";
+        let read = [
+            "data/counts.csv",
+            // In the worker's spelling, kept in the snapshot's.
+            "data\\Cells.h5ad",
+            "uploads/sheet.csv",
+            // Its own output, a file it changed, one that was not there
+            // before, and one the snapshot never holds.
+            "figures/a.png",
+            "data/rewritten.csv",
+            "data/gone.csv",
+            ".git/HEAD",
+        ]
+        .map(str::to_owned);
+        let capture = Capture::begin(&root, None, CallSource::from(code)).await;
+        std::fs::create_dir_all(root.join("figures")).unwrap();
+        std::fs::write(root.join("figures/a.png"), "png").unwrap();
+        std::fs::write(root.join("data/rewritten.csv"), "changed").unwrap();
+        let written = ["figures/a.png".to_owned(), "data/rewritten.csv".to_owned()];
+        let record = capture
+            .read_as_reported(read.to_vec())
+            .finish("python", "", true, &written)
+            .await
+            .unwrap();
+        assert_eq!(
+            record.files_written,
+            ["data/rewritten.csv", "figures/a.png"]
+        );
+        assert_eq!(
+            record.files_read,
+            ["data/Cells.h5ad", "data/counts.csv", "uploads/sheet.csv"]
+        );
+        assert!(record.files_before.is_empty());
+
+        // Without a report the record is what it was: nothing the code names.
+        let capture = Capture::begin(&root, None, CallSource::from(code)).await;
+        std::fs::write(root.join("figures/b.png"), "png").unwrap();
+        let record = capture.finish("python", "", true, &[]).await.unwrap();
+        assert!(record.files_read.is_empty());
+
+        // A call that only loads data into its session is on record with
+        // what it read, though it wrote nothing.
+        let capture = Capture::begin(&root, None, CallSource::from("adata = load(path)")).await;
+        let record = capture
+            .read_as_reported(vec!["data/Cells.h5ad".into()])
+            .finish_in_session("python", "", true, &[])
+            .await
+            .unwrap();
+        assert!(record.files_written.is_empty());
+        assert_eq!(record.files_read, ["data/Cells.h5ad"]);
+        assert_eq!(
+            reported_read_skip_dirs(),
+            [".git", ".venv", "node_modules", ".wisp", "__pycache__"]
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A project with more files than the snapshot takes: a file the
+    /// snapshot did not get to still counts when the interpreter read it and
+    /// it was written well before the call.
+    #[tokio::test]
+    async fn a_reported_read_beyond_the_snapshot_counts_when_it_was_there_before() {
+        let root = unique_tmp("reported_beyond");
+        for folder in ["data", "uploads", "node_modules/pkg", "data/uploads"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let names = [
+            "data/counts.csv",
+            "data/seen.csv",
+            "uploads/sheet.csv",
+            "node_modules/pkg/index.csv",
+            "data/uploads/nested.csv",
+        ];
+        for name in names {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let reported: Vec<String> = names
+            .iter()
+            .map(|name| name.to_string())
+            .chain(["data/gone.csv", "../outside.csv", "data"].map(str::to_owned))
+            .collect();
+        let seen = ["data/seen.csv".to_owned()];
+        let settled = SystemTime::now() + Duration::from_secs(60);
+        let beyond = |began, project, uploads| Beyond {
+            began,
+            project,
+            uploads,
+        };
+        assert_eq!(
+            beyond(settled, true, true).settled(&root, &reported, &seen),
+            ["data/counts.csv", "uploads/sheet.csv"]
+        );
+        assert_eq!(
+            beyond(settled, true, false).settled(&root, &reported, &seen),
+            ["data/counts.csv"]
+        );
+        assert_eq!(
+            beyond(settled, false, true).settled(&root, &reported, &seen),
+            ["uploads/sheet.csv"]
+        );
+        // A whole snapshot would have held them, and a file written as the
+        // call began may be the call's own.
+        assert!(beyond(settled, false, false)
+            .settled(&root, &reported, &seen)
+            .is_empty());
+        assert!(beyond(SystemTime::now(), true, true)
+            .settled(&root, &reported, &seen)
+            .is_empty());
+
+        // Through a record. A snapshot of three entries ends in the project
+        // folder itself, before anything in `data`.
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        for name in ["data/counts.csv", "data/seen.csv"] {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(root.join(name))
+                .unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        std::fs::write(root.join("notes.md"), "notes").unwrap();
+        let source = CallSource::from("plot(load(path))");
+        for (max_entries, read) in [
+            // Beyond the snapshot, a file that something unpacked during the
+            // call with its old time cannot be told from one that was there.
+            (3, vec!["data/counts.csv", "data/seen.csv"]),
+            // A whole snapshot knows that it changed, so the call did not
+            // read it as it was before.
+            (MAX_ENTRIES, vec!["data/counts.csv"]),
+        ] {
+            let capture = Capture::begin_capped(&root, None, source.clone(), max_entries).await;
+            assert_eq!(capture.beyond.project, max_entries == 3);
+            assert!(!capture.beyond.uploads);
+            std::fs::remove_file(root.join("data/seen.csv")).unwrap();
+            let file = std::fs::File::create(root.join("data/seen.csv")).unwrap();
+            file.set_modified(long_ago - Duration::from_secs(max_entries as u64))
+                .unwrap();
+            drop(file);
+            let record = capture
+                .read_as_reported(vec!["data/counts.csv".into(), "data/seen.csv".into()])
+                .finish("python", "", true, &["notes.md".to_owned()])
+                .await
+                .unwrap();
+            assert_eq!(record.files_read, read, "{max_entries}");
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_snapshot_says_whether_it_holds_every_file() {
+        let root = unique_tmp("snapshot_whole");
+        for name in ["a", "b", "c"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let (files, whole) = snapshot_counted(&root, 3);
+        assert!(whole && files.len() == 3);
+        let (files, whole) = snapshot_counted(&root, 2);
+        assert!(!whole && files.len() == 2);
         std::fs::remove_dir_all(&root).ok();
     }
 

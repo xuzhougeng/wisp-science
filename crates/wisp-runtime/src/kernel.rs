@@ -44,6 +44,10 @@ pub struct KernelResp {
     /// host-configured write scope. Absent keeps the legacy absolute-path
     /// contract for older bundled workers.
     pub files_written_base: Option<String>,
+    /// Project-relative files the worker observed this cell open for reading
+    /// and not write. `None` when it did not observe, which an older worker
+    /// and one without a configured project never do.
+    pub files_read: Option<Vec<String>>,
     /// Base64-encoded PNG snapshots of the plots this cell produced, oldest
     /// first. Empty when the cell drew nothing or the worker cannot capture
     /// (older bundled workers omit the field entirely).
@@ -60,6 +64,9 @@ pub struct KernelResp {
 pub struct KernelWriteScope {
     pub root: String,
     pub skip_dirs: Vec<String>,
+    /// The folders whose files are not reported as read. Attachments are
+    /// read without having been written, so this is not `skip_dirs`.
+    pub read_skip_dirs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +109,8 @@ struct RawResp {
     files_written: Option<Vec<String>>,
     #[serde(default)]
     files_written_base: Option<String>,
+    #[serde(default)]
+    files_read: Option<Vec<String>>,
     #[serde(default)]
     plots: Vec<String>,
     /// Read leniently: what a cell did must not be lost over its description.
@@ -250,6 +259,7 @@ impl KernelClient {
             "write_scope": {
                 "root": scope.root,
                 "skip_dirs": scope.skip_dirs,
+                "read_skip_dirs": scope.read_skip_dirs,
             }
         }))
         .await?;
@@ -554,6 +564,7 @@ async fn read_response<R: AsyncBufRead + Unpin>(
                     rss_kb: response.usage.rss_kb,
                     files_written: response.files_written,
                     files_written_base: response.files_written_base,
+                    files_read: response.files_read,
                     plots: response.plots,
                     environment: serde_json::from_value(response.environment).ok(),
                     session: serde_json::from_value(response.session).ok(),
@@ -932,6 +943,37 @@ mod tests {
             .unwrap();
             assert_eq!(response.stdout, "ok");
             assert_eq!(response.environment, expected, "{reported}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_result_keeps_what_the_cell_read_and_tells_none_from_nothing() {
+        for (reported, expected) in [
+            (
+                r#","files_read":["data/counts.csv","uploads/sheet.csv"]"#,
+                Some(vec![
+                    "data/counts.csv".to_owned(),
+                    "uploads/sheet.csv".to_owned(),
+                ]),
+            ),
+            (r#","files_read":[]"#, Some(Vec::new())),
+            // An older worker, or one without a project to report against.
+            ("", None),
+        ] {
+            let (reader, mut writer) = duplex(2048);
+            let frame =
+                format!("{{\"type\":\"result\",\"id\":\"cell-1\",\"stdout\":\"ok\"{reported}}}\n");
+            writer.write_all(frame.as_bytes()).await.unwrap();
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let response = read_response(
+                &mut BufReader::new(reader),
+                "cell-1",
+                &RuntimeOutput::new(tx),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.files_read, expected, "{reported}");
+            assert_eq!(response.files_written, None);
         }
     }
 

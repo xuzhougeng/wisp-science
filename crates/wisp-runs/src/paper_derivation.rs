@@ -2816,12 +2816,25 @@ mod tests {
         source: &str,
         files: &[(&str, &[u8])],
     ) -> bool {
+        call_session_reading(project, id, source, files, &[]).await
+    }
+
+    /// As [`call_session`], with the files the session says it opened.
+    async fn call_session_reading(
+        project: &Project,
+        id: &str,
+        source: &str,
+        files: &[(&str, &[u8])],
+        opened: &[&str],
+    ) -> bool {
         let source = wisp_core::provenance::CallSource::of(
             &project.root,
             "python",
             &json!({ "code": source }),
         );
-        let capture = wisp_core::provenance::Capture::begin(&project.root, Some("f"), source).await;
+        let capture = wisp_core::provenance::Capture::begin(&project.root, Some("f"), source)
+            .await
+            .read_as_reported(opened.iter().map(|path| (*path).to_owned()).collect());
         for (path, content) in files {
             project.write(path, content);
         }
@@ -2843,6 +2856,41 @@ mod tests {
         .await;
         execution_outputs::keep(&project.store, id, &kept).await;
         true
+    }
+
+    /// The code puts the path together from a listing of a folder, so it
+    /// names no file. What the session says it opened is the input then.
+    #[tokio::test]
+    async fn a_file_the_session_opened_is_an_input_though_the_code_does_not_name_it() {
+        let draw = "frames = [pd.read_csv(p) for p in sorted(Path('data').glob('*.csv'))]\n\
+                    pd.concat(frames).plot().figure.savefig('figures/a.png')";
+        let origins = json!([{ "path": "data/counts.csv", "what": "From the core" }]);
+        for opened in [&[][..], &["data/counts.csv"][..]] {
+            let project = Project::new().await;
+            project.write("data/counts.csv", b"gene,n\nA,1\n");
+            let figure = [("figures/a.png", &b"png"[..])];
+            assert!(call_session_reading(&project, "draw", draw, &figure, opened).await);
+            let figure = project.place(&["figures/a.png"], Place::default()).await;
+            let outcome = derived(&project, &figure, json!({ "origins": origins })).await;
+            if opened.is_empty() {
+                assert_eq!(outcome.derivation.level, Level::LastStep);
+                assert_eq!(
+                    found(&outcome),
+                    [(GapCode::InputsUnrecorded, "figures/a.png")]
+                );
+                continue;
+            }
+            assert_eq!(found(&outcome), []);
+            assert_eq!(outcome.derivation.level, Level::Closed);
+            let data: Vec<_> = outcome
+                .derivation
+                .premises
+                .iter()
+                .filter(|premise| premise.kind == PremiseKind::Data)
+                .map(|premise| (premise.path.as_str(), premise.sha256.is_some()))
+                .collect();
+            assert_eq!(data, [("data/counts.csv", true)]);
+        }
     }
 
     #[tokio::test]

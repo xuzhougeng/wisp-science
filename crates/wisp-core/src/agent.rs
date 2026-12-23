@@ -836,6 +836,7 @@ impl<'a> AgentLoop<'a> {
         // Drain even for non-producing calls so a stale kernel report
         // cannot leak into the next call's provenance record.
         let reported = env.take_reported_writes();
+        let reported_reads = env.take_reported_reads();
         let environment = env.take_reported_environment();
         let session = env
             .take_reported_session()
@@ -844,6 +845,7 @@ impl<'a> AgentLoop<'a> {
         hash_tool_result(observation, &result);
         let duration_ms = t0.elapsed().as_millis() as u64;
         if let Some(capture) = capture {
+            let capture = capture.read_as_reported(reported_reads);
             let record = if session.is_some() {
                 capture
                     .finish_in_session(name, &result.content, result.success, &reported)
@@ -5290,6 +5292,7 @@ mod tests {
     struct ReportingTool {
         name: &'static str,
         paths: Vec<String>,
+        read: Vec<String>,
         environment: Option<wisp_tools::RuntimeEnvironment>,
     }
 
@@ -5305,6 +5308,7 @@ mod tests {
 
         async fn run(&self, _args: &serde_json::Value, env: &dyn ToolEnv) -> ToolResult {
             env.report_written_paths(&self.paths);
+            env.report_read_paths(&self.read);
             if let Some(environment) = &self.environment {
                 env.report_environment(environment);
             }
@@ -5377,6 +5381,7 @@ mod tests {
                 "notes.txt".into(),
                 "__pycache__/helper.cpython-312.pyc".into(),
             ],
+            read: Vec::new(),
             environment: None,
         }));
         let output = ProvenanceRecorder::default();
@@ -5506,6 +5511,7 @@ mod tests {
         tools.add(Box::new(ReportingTool {
             name: "python",
             paths: vec!["notes.txt".into()],
+            read: Vec::new(),
             environment: None,
         }));
         let runs = Arc::new(AtomicUsize::new(0));
@@ -5555,6 +5561,7 @@ mod tests {
             tools.add(Box::new(ReportingTool {
                 name,
                 paths: vec!["notes.txt".into()],
+                read: Vec::new(),
                 environment,
             }));
         }
@@ -5585,6 +5592,68 @@ mod tests {
         assert_eq!(
             recorded,
             [("r".into(), Some(environment)), ("python".into(), None)]
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// What the interpreter says it read reaches the record of its own call
+    /// and of no other: a call without a report has none of it.
+    #[tokio::test]
+    async fn what_a_call_reports_reading_is_recorded_for_that_call_only() {
+        let root = reported_writes_root("reads");
+        std::fs::write(root.join("counts.csv"), b"gene,n").unwrap();
+        let provider = SequenceProvider::new([
+            tool_call_turn("call_1", "python"),
+            tool_call_turn("call_2", "r"),
+            final_turn(),
+        ]);
+        let mut tools = Registry::builtins();
+        tools.add(Box::new(ReportingTool {
+            name: "python",
+            paths: vec!["notes.txt".into()],
+            // The bytecode is the interpreter's, and the snapshot never holds it.
+            read: vec![
+                "counts.csv".into(),
+                "__pycache__/helper.cpython-312.pyc".into(),
+            ],
+            environment: None,
+        }));
+        tools.add(Box::new(ReportingTool {
+            name: "r",
+            paths: vec!["notes.txt".into()],
+            read: Vec::new(),
+            environment: None,
+        }));
+        let output = ProvenanceRecorder::default();
+        let mut ctx = ContextManager::new(100_000);
+
+        agent_loop(
+            &mut ctx,
+            &provider,
+            None,
+            &tools,
+            &root,
+            &output,
+            "plot the counts",
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let recorded: Vec<_> = output
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|record| (record.tool.clone(), record.files_read.clone()))
+            .collect();
+        assert_eq!(
+            recorded,
+            [
+                ("python".into(), vec!["counts.csv".to_string()]),
+                ("r".into(), Vec::new()),
+            ]
         );
         std::fs::remove_dir_all(&root).ok();
     }

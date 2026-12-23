@@ -43,7 +43,7 @@ class KernelWorkerTests(unittest.TestCase):
             if response.get("type") == "result" and response.get("id") == rid:
                 return response
 
-    def _configure_write_scope(self, worker, root, skip_dirs=None):
+    def _configure_write_scope(self, worker, root, skip_dirs=None, read_skip_dirs=None):
         request = {
             "type": "configure",
             "id": "configure-write-scope",
@@ -53,6 +53,8 @@ class KernelWorkerTests(unittest.TestCase):
                 or [".git", ".venv", "node_modules", ".wisp", "uploads", "__pycache__"],
             },
         }
+        if read_skip_dirs is not None:
+            request["write_scope"]["read_skip_dirs"] = read_skip_dirs
         worker.stdin.write(json.dumps(request) + "\n")
         worker.stdin.flush()
         response = json.loads(worker.stdout.readline())
@@ -431,6 +433,276 @@ class KernelWorkerTests(unittest.TestCase):
                 broken = self._exec(worker, "x = (", rid="broken")
                 self.assertIn("SyntaxError", broken["error"])
                 self.assertNotIn("session", broken)
+            finally:
+                self._close(worker)
+
+    def test_a_file_read_under_a_name_the_code_does_not_spell_out_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "data").mkdir()
+            for name in ("a.csv", "b.csv", "unread.csv"):
+                Path(tmp, "data", name).write_text("x\n1\n", encoding="utf-8")
+            worker = self._spawn(cwd=tmp)
+            try:
+                self._configure_write_scope(worker, tmp)
+                # The path is set in one cell and used in the next.
+                first = self._exec(worker, "import os\nfolder = 'da' + 'ta'", rid="set")
+                self.assertEqual(first.get("files_read"), [])
+                response = self._exec(
+                    worker,
+                    "\n".join(
+                        [
+                            "rows = []",
+                            "for name in sorted(os.listdir(folder)):",
+                            "    if name != 'unread.csv':",
+                            "        with open(os.path.join(folder, name)) as handle:",
+                            "            rows.append(handle.read())",
+                            # Twice, by another spelling, and through a descriptor.
+                            "open('./data/a.csv', 'rb').close()",
+                            "os.close(os.open('data/b.csv', os.O_RDONLY))",
+                        ]
+                    ),
+                    rid="read",
+                )
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertEqual(response.get("files_read"), ["data/a.csv", "data/b.csv"])
+                self.assertEqual(response.get("files_written"), [])
+                # Each cell says what it read itself.
+                again = self._exec(worker, "len(rows)", rid="again")
+                self.assertEqual(again.get("files_read"), [])
+            finally:
+                self._close(worker)
+
+    def test_what_a_cell_wrote_or_could_not_open_is_not_what_it_read(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            Path(tmp, "kept.csv").write_text("kept", encoding="utf-8")
+            Path(tmp, "rewritten.csv").write_text("before", encoding="utf-8")
+            Path(tmp, "folder").mkdir()
+            Path(outside, "elsewhere.csv").write_text("x", encoding="utf-8")
+            worker = self._spawn(cwd=tmp)
+            try:
+                self._configure_write_scope(worker, tmp)
+                response = self._exec(
+                    worker,
+                    "\n".join(
+                        [
+                            "import os",
+                            "open('kept.csv').read()",
+                            # Written first: the cell's own file.
+                            "open('made.csv', 'w').write('x')",
+                            "open('made.csv').read()",
+                            # Read and then written again: the host goes by the code.
+                            "text = open('rewritten.csv').read()",
+                            "open('rewritten.csv', 'w').write(text + ' after')",
+                            f"open({str(Path(outside, 'elsewhere.csv'))!r}).read()",
+                            "for missing in ('nowhere.csv', 'folder'):",
+                            "    try:",
+                            "        open(missing).read()",
+                            "    except OSError:",
+                            "        pass",
+                        ]
+                    ),
+                    rid="mixed",
+                )
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertEqual(response.get("files_read"), ["kept.csv"])
+                self.assertEqual(
+                    sorted(response.get("files_written")), ["made.csv", "rewritten.csv"]
+                )
+            finally:
+                self._close(worker)
+
+    def test_attachments_count_as_read_where_the_host_says_so(self):
+        for read_skip_dirs, expected in (
+            # Left out, what is not reported as written is not reported as read.
+            (None, ["counts.csv"]),
+            ([".git", "__pycache__"], ["counts.csv", "uploads/sheet.csv"]),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "counts.csv").write_text("x", encoding="utf-8")
+                for folder in ("uploads", ".git", "__pycache__"):
+                    Path(tmp, folder).mkdir()
+                    Path(tmp, folder, "sheet.csv").write_text("x", encoding="utf-8")
+                worker = self._spawn(cwd=tmp)
+                try:
+                    self._configure_write_scope(worker, tmp, read_skip_dirs=read_skip_dirs)
+                    response = self._exec(
+                        worker,
+                        "for path in ('counts.csv', 'uploads/sheet.csv', '.git/sheet.csv',"
+                        " '__pycache__/sheet.csv'):\n    open(path).read()",
+                        rid="attachments",
+                    )
+                    self.assertIsNone(response.get("error"), response.get("error"))
+                    self.assertEqual(response.get("files_read"), expected)
+                finally:
+                    self._close(worker)
+
+    def test_the_interpreter_s_own_files_are_not_what_a_cell_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "helper.py").write_text("VALUE = 3\n", encoding="utf-8")
+            worker = self._spawn(cwd=tmp)
+            try:
+                self._configure_write_scope(worker, tmp)
+                response = self._exec(
+                    worker,
+                    "\n".join(
+                        [
+                            "import sys, sysconfig",
+                            "sys.path.insert(0, '.')",
+                            # The standard library, read by its path as well.
+                            "import wave, colorsys",
+                            "open(sysconfig.get_paths()['stdlib'] + '/wave.py').read()",
+                            # A module of the project is an input.
+                            "import helper",
+                        ]
+                    ),
+                    rid="imports",
+                )
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertEqual(response.get("files_read"), ["helper.py"])
+            finally:
+                self._close(worker)
+            # The next session imports it from its bytecode, and by a name the
+            # code does not spell out.
+            # Written here, because the environment may keep Python from it.
+            import py_compile
+
+            # Wherever this interpreter keeps its cache: the worker is the same.
+            cached = py_compile.compile(str(Path(tmp, "helper.py")), doraise=True)
+            self.assertTrue(os.path.isfile(cached), cached)
+            worker = self._spawn(cwd=tmp)
+            try:
+                self._configure_write_scope(worker, tmp)
+                response = self._exec(
+                    worker,
+                    "import sys, importlib\nsys.path.insert(0, '.')\n"
+                    "importlib.import_module('hel' + 'per').VALUE",
+                    rid="cached",
+                )
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertEqual(response.get("files_read"), ["helper.py"])
+            finally:
+                self._close(worker)
+
+    def test_an_environment_inside_the_project_is_still_the_environment(self):
+        sys.path.insert(0, str(Path(__file__).parent))
+        try:
+            import kernel_worker
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            project = os.path.realpath(tmp)
+            roots = kernel_worker._interpreter_roots(project)
+            self.assertTrue(roots)
+            self.assertTrue(all(root.endswith(os.sep) for root in roots))
+            self.assertTrue(
+                any((sys.prefix.rstrip(os.sep) + os.sep).startswith(root) for root in roots)
+            )
+            # A folder that holds the project is no root, or nothing would count.
+            inside = os.path.join(sys.prefix, "share", "project")
+            self.assertFalse(
+                any(
+                    (inside + os.sep).startswith(root)
+                    for root in kernel_worker._interpreter_roots(inside)
+                )
+            )
+            observer = kernel_worker._WriteObserver()
+            observer.configure(project, [".git"])
+            environment = os.path.join(project, ".pixi", "envs", "default")
+            os.makedirs(os.path.join(environment, "lib"))
+            for name in ("data.csv", os.path.join(".pixi", "envs", "default", "lib", "module.py")):
+                Path(project, name).write_text("x", encoding="utf-8")
+            observer._own_roots = (environment + os.sep,)
+            observer.begin()
+            observer.hook("open", (os.path.join(environment, "lib", "module.py"), "r", 0))
+            observer.hook("open", (os.path.join(project, "data.csv"), "r", 0))
+            self.assertEqual(observer.finish(), [])
+            self.assertEqual(observer.reads(), ["data.csv"])
+
+    def test_too_many_reads_are_not_reported_at_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "tiles").mkdir()
+            for index in range(600):
+                Path(tmp, "tiles", f"{index}.txt").write_text("x", encoding="utf-8")
+            worker = self._spawn(cwd=tmp)
+            try:
+                self._configure_write_scope(worker, tmp)
+                response = self._exec(
+                    worker,
+                    "import os\nfor name in os.listdir('tiles'):\n"
+                    "    open(os.path.join('tiles', name)).read()\n"
+                    "open('out.csv', 'w').write('x')",
+                    rid="many",
+                )
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertNotIn("files_read", response)
+                self.assertEqual(response.get("files_written"), ["out.csv"])
+                # The next cell is observed again.
+                after = self._exec(worker, "open('tiles/1.txt').read()", rid="after")
+                self.assertEqual(after.get("files_read"), ["tiles/1.txt"])
+            finally:
+                self._close(worker)
+
+    def test_reads_are_only_reported_for_a_project_the_host_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "counts.csv").write_text("x", encoding="utf-8")
+            worker = self._spawn(cwd=tmp)
+            try:
+                response = self._exec(worker, "open('counts.csv').read()", rid="bare")
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertNotIn("files_read", response)
+            finally:
+                self._close(worker)
+
+    def test_a_file_h5py_opens_is_reported_by_its_mode(self):
+        fake = "\n".join(
+            [
+                "class File:",
+                "    def __init__(self, name, mode='r', driver=None, **kwds):",
+                "        self.filename, self.mode = name, mode",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as packages:
+            Path(packages, "h5py.py").write_text(fake + "\n", encoding="utf-8")
+            for name in ("cells.h5ad", "raw.h5", "store.h5", "late.loom"):
+                Path(tmp, name).write_bytes(b"hdf")
+            worker = self._spawn(cwd=tmp)
+            try:
+                self._configure_write_scope(worker, tmp)
+                response = self._exec(
+                    worker,
+                    "\n".join(
+                        [
+                            "import sys, pathlib",
+                            f"sys.path.insert(0, {packages!r})",
+                            "import h5py",
+                            "name = 'cells' + '.h5ad'",
+                            "handle = h5py.File(name)",
+                            "h5py.File(name=pathlib.Path('raw.h5'), mode='r')",
+                            # Opened to be changed, and left as it was.
+                            "h5py.File('store.h5', 'r+')",
+                            "h5py.File('nowhere.h5', 'r')",
+                            "print(handle.filename, handle.mode)",
+                        ]
+                    ),
+                    rid="h5py",
+                )
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertEqual(response["stdout"].strip(), "cells.h5ad r")
+                self.assertEqual(response.get("files_read"), ["cells.h5ad", "raw.h5"])
+                self.assertEqual(response.get("files_written"), [])
+                # Imported without an import statement, in a later cell.
+                later = self._exec(
+                    worker,
+                    "import importlib\ndel sys.modules['h5py']\n"
+                    "h5 = importlib.import_module('h5py')\n"
+                    "print(h5 is not h5py)",
+                    rid="reimport",
+                )
+                self.assertIsNone(later.get("error"), later.get("error"))
+                self.assertEqual(later["stdout"].strip(), "True")
+                response = self._exec(worker, "h5.File('late.loom').mode", rid="late")
+                self.assertIsNone(response.get("error"), response.get("error"))
+                self.assertEqual(response.get("files_read"), ["late.loom"])
             finally:
                 self._close(worker)
 
