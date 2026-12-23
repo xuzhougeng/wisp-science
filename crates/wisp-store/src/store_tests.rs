@@ -9573,6 +9573,22 @@ async fn provenance_roundtrip() {
             r#"[{"name":"numpy","version":"1.0"}]"#.into()
         ))
     );
+    // What the interpreter said is read back whole, not only its packages.
+    let kept = store
+        .get_environment_snapshot(&env_hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.env_name.as_deref(), Some("Python 3.12.4"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&kept.snapshot_json).unwrap(),
+        snapshot
+    );
+    assert!(store
+        .get_environment_snapshot("nobody")
+        .await
+        .unwrap()
+        .is_none());
     // The same environment is kept once, another one beside it.
     assert_eq!(
         store.record_env_snapshot(None, &snapshot).await.unwrap(),

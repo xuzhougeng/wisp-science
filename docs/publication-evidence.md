@@ -347,6 +347,38 @@ What the assistant itself could not confirm, such as a threshold or sample size
 that appears in the figure but not in the code, is listed separately as **To
 confirm** and never changes the level.
 
+**When the steps ran in another environment.** A check also puts the
+environments of the chain's steps side by side, as their interpreters reported
+them: a Python or R session after each call, the Python and R that a Run
+started when they ended. When two steps ran with another version of Python or
+R, on another platform, or with another version of a package both name, the
+card says **Environment changed** (**环境有变化**) beside the level. Unfolded,
+it lists the environments with the steps that ran in each, and what differs:
+the interpreter and the platform first, then the packages the steps' code
+names, then the others, up to 30. The values are in the order of the
+environments above them.
+
+This is no gap and never changes a level: every step can hold on record while
+the table was fitted with one version of a package and the figure drawn with
+another. Whether that matters is yours to judge, and a methods section should
+name the versions each step really ran with. `paper_evidence` tells the
+assistant the same. To have one environment throughout, run the earlier steps
+again in the later one; the next check then says nothing.
+
+What is compared is what was reported, so no notice is not a promise:
+
+- A package only one of two steps names does not count. R names the packages
+  that were loaded, so a later call of a session names more, and a package
+  installed between two steps was not there for the first to use.
+- A step whose environment is not on record (see the gap above) is not
+  compared, nor is a command, a program that Python or R started, or the
+  system libraries behind a package.
+- Python and R are each compared with themselves only.
+- Whether the environment a step ran in still exists is not checked: Wisp never
+  asks an environment from outside what it holds.
+- A derivation checked before this was kept says nothing until it is checked
+  again.
+
 A derivation belongs to the item and is checked for the files it has. When the
 figure is made again and updated in the paper, it is checked again for the new
 file by itself. What the assistant said of a step stays with the file that step

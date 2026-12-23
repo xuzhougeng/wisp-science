@@ -83,6 +83,17 @@ async fn insert_env_snapshot(
     Ok(hash)
 }
 
+fn environment_snapshot(row: sqlx::sqlite::SqliteRow) -> Result<EnvironmentSnapshot> {
+    Ok(EnvironmentSnapshot {
+        hash: row.try_get("hash")?,
+        env_name: row.try_get("env_name")?,
+        packages_json: row.try_get("packages_json")?,
+        snapshot_json: row.try_get("snapshot_json")?,
+        hash_algorithm: row.try_get("hash_algorithm")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
 /// The content of one file an execution wrote, as it left it, or read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionFile {
@@ -634,6 +645,25 @@ impl Store {
         Ok(row)
     }
 
+    /// The environment kept under `hash`, as the interpreter described it:
+    /// its language, version and platform beside the packages.
+    pub async fn get_environment_snapshot(
+        &self,
+        hash: &str,
+    ) -> Result<Option<EnvironmentSnapshot>> {
+        if let Some(store) = self.route_entity("env_snapshots", "hash", hash).await? {
+            return Box::pin(store.get_environment_snapshot(hash)).await;
+        }
+        let row = sqlx::query(
+            "SELECT hash,env_name,packages_json,snapshot_json,hash_algorithm,created_at \
+             FROM env_snapshots WHERE hash=?",
+        )
+        .bind(hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(environment_snapshot).transpose()
+    }
+
     pub async fn record_run_environment_snapshot(
         &self,
         run_id: &str,
@@ -683,17 +713,7 @@ impl Store {
         .bind(run_id)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            Ok(EnvironmentSnapshot {
-                hash: row.try_get("hash")?,
-                env_name: row.try_get("env_name")?,
-                packages_json: row.try_get("packages_json")?,
-                snapshot_json: row.try_get("snapshot_json")?,
-                hash_algorithm: row.try_get("hash_algorithm")?,
-                created_at: row.try_get("created_at")?,
-            })
-        })
-        .transpose()
+        row.map(environment_snapshot).transpose()
     }
 
     /// Most-recent execution_log row in `frame_id` whose files_written contains `path`.

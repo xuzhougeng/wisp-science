@@ -5300,6 +5300,50 @@ pub struct PaperDerivationGapInfo {
     pub by: String,
 }
 
+/// One of the environments the steps of a derivation ran in.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperChainEnvironmentInfo {
+    /// `python` or `r`.
+    pub language: String,
+    pub version: String,
+    #[serde(default)]
+    pub platform: String,
+    /// What its steps made, from the paper's file backwards.
+    #[serde(default)]
+    pub steps: Vec<String>,
+    /// Steps that are not named.
+    #[serde(default)]
+    pub more_steps: u64,
+}
+
+/// One thing in which the environments of a language differ.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperEnvironmentDifferenceInfo {
+    pub language: String,
+    /// `interpreter`, `platform` or `package`.
+    pub part: String,
+    /// The package; empty for the interpreter and the platform.
+    #[serde(default)]
+    pub name: String,
+    /// One for each environment of the language, in their order. Empty where
+    /// an environment does not name the package.
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+/// The environments the steps of a derivation ran in, where a language has
+/// more than one, and what differs. Told beside the level; it is no gap.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaperEnvironmentChangesInfo {
+    #[serde(default)]
+    pub environments: Vec<PaperChainEnvironmentInfo>,
+    #[serde(default)]
+    pub differences: Vec<PaperEnvironmentDifferenceInfo>,
+    /// Differences that are not listed.
+    #[serde(default)]
+    pub more: u64,
+}
+
 /// How a figure or table was derived, as checked against the records.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct PaperDerivationInfo {
@@ -5319,6 +5363,9 @@ pub struct PaperDerivationInfo {
     pub premises: Vec<PaperDerivationPremiseInfo>,
     #[serde(default)]
     pub gaps: Vec<PaperDerivationGapInfo>,
+    /// Set when the steps did not all run in one environment.
+    #[serde(default)]
+    pub environments: Option<PaperEnvironmentChangesInfo>,
 }
 
 /// A result of the project that the paper does not use yet.
