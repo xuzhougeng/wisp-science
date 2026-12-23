@@ -156,6 +156,11 @@
 .paper-derivation-proof.is-verified { color: var(--ok); }
 .paper-derivation-proof.is-asserted { color: var(--warn); }
 .paper-derivation-stale { color: var(--warn); }
+.paper-derivation > summary { flex-wrap: wrap; }
+.paper-derivation-environment { padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; color: var(--warn); font-size: calc(11px * var(--ui-font-scale, 1)); white-space: nowrap; }
+.paper-derivation-environments { display: grid; gap: 4px; }
+.paper-derivation-environments h5:not(:first-child) { margin-top: 4px; }
+.paper-derivation-environments p { margin: 0; overflow: visible; color: var(--text-faint); white-space: normal; }
 .paper-derivation-unchecked { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .paper-derivation-checked { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .paper-derivation-check { padding: 2px 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text-muted); font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); cursor: pointer; }

@@ -25,6 +25,7 @@ use wisp_store::{
 };
 
 use crate::execution_outputs::hash_file;
+use crate::paper_environments::{self, EnvironmentChanges, Interpreter};
 use crate::paper_export::is_code;
 
 /// Where an item's metadata keeps its derivation.
@@ -253,8 +254,12 @@ impl GapCode {
                 "A step took this object from the memory of its session, and not every \
                  call that made it or had it in hand since is on record: one of them \
                  ran before Wisp kept this, left no record, or there were more than are \
-                 named. Make the result again in a session started for it, or in one \
-                 call that reads the data from its file."
+                 named. In R this is also said of a call whose code can bind or read a \
+                 name without spelling it out (`assign`, `get`, `eval`, `<<-`, `load`, a \
+                 `source` with a path that is put together), or that goes on from what \
+                 an earlier call drew (`ggsave()` without `plot`). Make the result again \
+                 in a session started for it, or in one call that reads the data from \
+                 its file."
             }
             Self::ScriptInputsUnknown => {
                 "The step ran this script, and no data file the script opens is on record. \
@@ -353,6 +358,10 @@ pub struct Derivation {
     /// The assistant's notes as given, so the next check starts from them.
     #[serde(default)]
     pub said: Vec<StepNote>,
+    /// Set when the steps did not all run in one environment. It is told
+    /// beside the level and never changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments: Option<EnvironmentChanges>,
 }
 
 /// A derivation with the item it belongs to, as the paper's page reads it.
@@ -669,10 +678,52 @@ struct Trace<'a> {
     seen: Vec<String>,
     executions: Vec<String>,
     runs: Vec<String>,
+    /// What the interpreters of an execution or a run said about themselves,
+    /// by its id.
+    environments: Vec<(String, Vec<Interpreter>)>,
+    /// The code of the steps.
+    code: Vec<String>,
     queue: VecDeque<Next>,
 }
 
 impl<'a> Trace<'a> {
+    /// Keeps the environment an execution is recorded to have run in, to be
+    /// compared with those of the other steps. A command has none: an older
+    /// record names the app's own Python for it, whatever the command ran.
+    async fn observe(&mut self, log: &ExecLog) -> Result<()> {
+        self.code.push(log.source.clone());
+        if !log.environment_known() {
+            return Ok(());
+        }
+        let Some(hash) = log.env_hash.as_deref() else {
+            return Ok(());
+        };
+        let Some(kept) = self.store.get_environment_snapshot(hash).await? else {
+            return Ok(());
+        };
+        let told = serde_json::from_str::<Value>(&kept.snapshot_json)
+            .ok()
+            .as_ref()
+            .and_then(Interpreter::from_report);
+        self.environments
+            .push((log.id.clone(), told.into_iter().collect()));
+        Ok(())
+    }
+
+    /// The environments of the steps side by side, once the chain is followed.
+    fn environments(&self) -> Option<EnvironmentChanges> {
+        let mut observed = Vec::new();
+        for step in &self.steps {
+            let by = step.execution_id.as_ref().or(step.run_id.as_ref());
+            for (_, interpreters) in self.environments.iter().filter(|(id, _)| Some(id) == by) {
+                for interpreter in interpreters {
+                    observed.push((step.produces.clone(), interpreter.clone()));
+                }
+            }
+        }
+        paper_environments::compare(observed, &self.code)
+    }
+
     fn gap(&mut self, code: GapCode, subject: &str) {
         if !self
             .gaps
@@ -970,6 +1021,7 @@ impl<'a> Trace<'a> {
             if !log.environment_known() {
                 self.gap(GapCode::EnvironmentMissing, path);
             }
+            self.observe(&log).await?;
         }
         let mut reads: Vec<String> = log.files_read.iter().map(|read| tidy(read)).collect();
         self.said_reads(path, &mut reads, vec![log.source.clone()])
@@ -1118,6 +1170,7 @@ impl<'a> Trace<'a> {
             if !log.environment_known() {
                 self.gap(GapCode::EnvironmentMissing, &name);
             }
+            self.observe(&log).await?;
         }
         let reads: Vec<String> = log.files_read.iter().map(|read| tidy(read)).collect();
         later.push(log.id.clone());
@@ -1195,6 +1248,15 @@ impl<'a> Trace<'a> {
             if !environment_captured(&run.env_snapshot_json) {
                 self.gap(GapCode::EnvironmentMissing, path);
             }
+            // What its interpreters said holds for each of them, also when
+            // another one of the run left no report.
+            self.environments
+                .push((run.id.clone(), Interpreter::of_run(&run.env_snapshot_json)));
+            self.code.extend(
+                code.iter()
+                    .map(|snapshot| snapshot.source_text.clone())
+                    .chain(run.command.clone()),
+            );
         }
         let mut reads: Vec<String> = Vec::new();
         for input in &inputs {
@@ -1490,6 +1552,9 @@ pub fn summary(item: &PublicationItem, bindings: &[EvidenceBinding]) -> Option<S
         .filter(|gap| gap.by == GapBy::Checker)
         .count();
     let mut text = format!("{}, {gaps} gaps", derivation.level.as_str());
+    if derivation.environments.is_some() {
+        text.push_str(", its steps ran in more than one environment");
+    }
     if is_stale(&derivation, &item.id, bindings) {
         text.push_str(", checked for other files than it has now");
     }
@@ -1554,6 +1619,24 @@ impl Outcome {
                 .map(|gap| gap.subject.clone())
                 .collect::<Vec<_>>(),
             "origins_no_step_reads": self.unused_origins,
+            "environments": derivation.environments.as_ref().map(|changes| json!({
+                "means": "The steps did not all run in one environment. This is no gap and \
+                          the level stays. Tell the user which steps ran with what, and let \
+                          them judge whether it matters for the result; a methods section \
+                          should name the versions each step really ran with.",
+                "ran_in": changes.environments.iter().map(|environment| json!({
+                    "language": environment.language,
+                    "version": environment.version,
+                    "platform": environment.platform,
+                    "steps": environment.steps,
+                    "more_steps": environment.more_steps,
+                })).collect::<Vec<_>>(),
+                // The values follow the environments of that language in order.
+                "differs": changes.differences.iter()
+                    .map(EnvironmentChanges::told)
+                    .collect::<Vec<_>>(),
+                "more_differences": changes.more,
+            })),
             "next": next,
         })
     }
@@ -1791,6 +1874,8 @@ pub async fn check(
         seen: Vec::new(),
         executions: Vec::new(),
         runs: Vec::new(),
+        environments: Vec::new(),
+        code: Vec::new(),
         queue: VecDeque::new(),
     };
     let mut targets = Vec::new();
@@ -1817,6 +1902,7 @@ pub async fn check(
     // A later step may be about what one of the files held before.
     let made_targets = trace.steps.len();
     trace.follow().await?;
+    let environments = trace.environments();
 
     let Trace {
         declared,
@@ -1846,6 +1932,7 @@ pub async fn check(
             premises: found,
             gaps,
             said,
+            environments,
         },
     })
 }
@@ -2423,6 +2510,241 @@ mod tests {
             found(&outcome),
             [(GapCode::ContentNotKept, "results/fit.rds")]
         );
+    }
+
+    /// Keeps what a Python said about itself, for the record of an execution.
+    async fn python(project: &Project, version: &str, packages: &[(&str, &str)]) -> Option<String> {
+        let reported = wisp_tools::RuntimeEnvironment {
+            language: "python".into(),
+            version: version.into(),
+            platform: "linux-x86_64".into(),
+            packages: packages
+                .iter()
+                .map(|(name, version)| wisp_tools::RuntimePackage {
+                    name: (*name).into(),
+                    version: (*version).into(),
+                })
+                .collect(),
+        };
+        execution_outputs::keep_environment(&project.store, Some(&reported)).await
+    }
+
+    #[tokio::test]
+    async fn steps_in_another_environment_are_told_and_the_chain_stays_closed() {
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        let before = python(
+            &project,
+            "3.11.6",
+            &[("numpy", "1.24.4"), ("scanpy", "1.9.6")],
+        )
+        .await;
+        let after = python(
+            &project,
+            "3.11.6",
+            &[
+                ("numpy", "1.24.4"),
+                ("scanpy", "1.10.1"),
+                ("seaborn", "0.13.0"),
+            ],
+        )
+        .await;
+        execute_in(
+            &project,
+            "cluster",
+            ("python", before.as_deref()),
+            "import scanpy as sc\nsc.read_csv('data/counts.csv').write('results/cells.h5ad')",
+            &["data/counts.csv"],
+            &[("results/cells.h5ad", b"cells")],
+        )
+        .await;
+        execute_in(
+            &project,
+            "plot",
+            ("python", after.as_deref()),
+            "import scanpy as sc\nsc.pl.umap(sc.read_h5ad('results/cells.h5ad'))",
+            &["results/cells.h5ad"],
+            &[("figures/a.png", b"png"), ("figures/a.pdf", b"pdf")],
+        )
+        .await;
+        let figure = project
+            .place(&["figures/a.png", "figures/a.pdf"], Place::default())
+            .await;
+        let origins = json!({
+            "origins": [{ "path": "data/counts.csv", "what": "From the core" }],
+        });
+        let outcome = derived(&project, &figure, origins.clone()).await;
+        // Nothing is missing on record: what differs is told beside the level.
+        assert_eq!(outcome.derivation.level, Level::Closed);
+        assert_eq!(found(&outcome), []);
+        let changes = outcome.derivation.environments.clone().unwrap();
+        // The two formats of the figure were added in the same instant, and
+        // either may come first.
+        let ran: Vec<Vec<&str>> = changes
+            .environments
+            .iter()
+            .map(|environment| {
+                let mut steps: Vec<&str> = environment.steps.iter().map(String::as_str).collect();
+                steps.sort_unstable();
+                steps
+            })
+            .collect();
+        assert_eq!(
+            ran,
+            [
+                vec!["figures/a.pdf", "figures/a.png"],
+                vec!["results/cells.h5ad"]
+            ]
+        );
+        // seaborn was only there for the later step.
+        let differs: Vec<String> = changes
+            .differences
+            .iter()
+            .map(EnvironmentChanges::told)
+            .collect();
+        assert_eq!(differs, ["python scanpy 1.10.1 / 1.9.6"]);
+        let report = outcome.report();
+        assert_eq!(report["level"], "closed");
+        assert_eq!(report["environments"]["differs"], json!(differs));
+        assert_eq!(
+            report["environments"]["ran_in"][1]["steps"],
+            json!(["results/cells.h5ad"])
+        );
+        // It is kept with the figure, and told where the paper's items are listed.
+        let kept = item(&project, &figure).await;
+        assert_eq!(read(&kept).unwrap().environments, Some(changes));
+        let bindings = project.store.list_evidence_bindings("draft").await.unwrap();
+        assert_eq!(
+            summary(&kept, &bindings).as_deref(),
+            Some("closed, 0 gaps, its steps ran in more than one environment")
+        );
+
+        // Once the first step is made again in the environment of the second,
+        // the next check has nothing to tell.
+        execute_in(
+            &project,
+            "cluster-again",
+            ("python", after.as_deref()),
+            "import scanpy as sc\nsc.read_csv('data/counts.csv').write('results/cells.h5ad')",
+            &["data/counts.csv"],
+            &[("results/cells.h5ad", b"cells again")],
+        )
+        .await;
+        execute_in(
+            &project,
+            "plot-again",
+            ("python", after.as_deref()),
+            "import scanpy as sc\nsc.pl.umap(sc.read_h5ad('results/cells.h5ad'))",
+            &["results/cells.h5ad"],
+            &[("figures/b.png", b"png again")],
+        )
+        .await;
+        let again = project.place(&["figures/b.png"], Place::default()).await;
+        let outcome = derived(&project, &again, origins).await;
+        assert_eq!(outcome.derivation.level, Level::Closed);
+        assert_eq!(outcome.derivation.environments, None);
+        assert_eq!(outcome.report()["environments"], Value::Null);
+        let kept = serde_json::to_value(&outcome.derivation).unwrap();
+        assert!(kept.get("environments").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_run_and_a_session_are_compared_by_what_their_interpreters_said() {
+        let project = Project::new().await;
+        // The job's Python reported itself; the settings beside it name the
+        // context's own, which nobody knows to have run.
+        let environment = json!({
+            "python_version": "Python 3.12.2",
+            "interpreters": {
+                "complete": true,
+                "unreported": [],
+                "reports": [{
+                    "language": "python", "version": "3.10.12", "platform": "linux-x86_64",
+                    "executable": "/env/bin/python",
+                    "packages": [{ "name": "numpy", "version": "1.24.4" }],
+                }],
+            },
+        });
+        project.write("results/fit.csv", b"fit");
+        let (checksum, _) = hash_file(&project.root.join("results/fit.csv"), 3)
+            .unwrap()
+            .unwrap();
+        run_output(&project, environment, "results/fit.csv", Some(checksum)).await;
+        let session = python(&project, "3.12.2", &[("numpy", "1.24.4")]).await;
+        // A command has no environment, whatever an older record names for it.
+        execute_in(
+            &project,
+            "copy",
+            ("bash", session.as_deref()),
+            "cp results/fit.csv results/copy.csv",
+            &["results/fit.csv"],
+            &[("results/copy.csv", b"fit")],
+        )
+        .await;
+        execute_in(
+            &project,
+            "plot",
+            ("python", session.as_deref()),
+            "plot('results/copy.csv')",
+            &["results/copy.csv"],
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(
+            found(&outcome),
+            [(GapCode::EnvironmentMissing, "results/copy.csv")]
+        );
+        let changes = outcome.derivation.environments.unwrap();
+        assert_eq!(
+            changes
+                .environments
+                .iter()
+                .map(|environment| (environment.version.as_str(), environment.steps.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("3.12.2", vec!["figures/a.png".to_owned()]),
+                ("3.10.12", vec!["results/fit.csv".to_owned()]),
+            ]
+        );
+        assert_eq!(
+            changes
+                .differences
+                .iter()
+                .map(EnvironmentChanges::told)
+                .collect::<Vec<_>>(),
+            ["python 3.12.2 / 3.10.12"]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_environment_named_by_its_hash_alone_is_not_compared() {
+        // Records whose environment was not kept with what it held.
+        let project = Project::new().await;
+        project.write("data/counts.csv", b"gene,n\nA,1\n");
+        execute_in(
+            &project,
+            "table",
+            ("python", Some("one")),
+            "read('data/counts.csv')",
+            &["data/counts.csv"],
+            &[("results/de.csv", b"de")],
+        )
+        .await;
+        execute_in(
+            &project,
+            "plot",
+            ("python", Some("another")),
+            "plot('results/de.csv')",
+            &["results/de.csv"],
+            &[("figures/a.png", b"png")],
+        )
+        .await;
+        let figure = project.place(&["figures/a.png"], Place::default()).await;
+        let outcome = derived(&project, &figure, json!({})).await;
+        assert_eq!(outcome.derivation.steps.len(), 2);
+        assert_eq!(outcome.derivation.environments, None);
     }
 
     #[tokio::test]

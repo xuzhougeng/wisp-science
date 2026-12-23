@@ -11,9 +11,10 @@ use crate::app_support::{
 };
 use crate::bindings::invoke_checked;
 use crate::dto::{
-    PaperDerivationGapInfo, PaperDerivationHintInfo, PaperDerivationInfo, PaperExportInfo,
-    PaperResultInfo, PaperResultsInfo, PublicationEvidenceBinding, PublicationItemInfo,
-    PublicationLineageInfo, PublicationWorkspaceInfo,
+    PaperDerivationGapInfo, PaperDerivationHintInfo, PaperDerivationInfo,
+    PaperEnvironmentChangesInfo, PaperEnvironmentDifferenceInfo, PaperExportInfo, PaperResultInfo,
+    PaperResultsInfo, PublicationEvidenceBinding, PublicationItemInfo, PublicationLineageInfo,
+    PublicationWorkspaceInfo,
 };
 use crate::i18n::{t, tf, Locale};
 use crate::paper_chat::PaperChat;
@@ -1186,6 +1187,72 @@ fn paper_card(
 }
 
 /// The page-wide name of an item's card, for a jump from another page.
+/// Python and R as they are written.
+fn language_name(language: &str) -> String {
+    match language {
+        "python" => "Python".to_owned(),
+        "r" => "R".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// What differs, and its value in each environment of the language in their
+/// order: `Python scanpy`, `1.10.1 / 1.9.6`.
+fn difference_text(locale: Locale, difference: &PaperEnvironmentDifferenceInfo) -> (String, String) {
+    let language = language_name(&difference.language);
+    let subject = match difference.part.as_str() {
+        "interpreter" => language,
+        "platform" => tf(
+            locale,
+            "publication.derivation.environments.platform",
+            &[("language", &language)],
+        ),
+        _ => format!("{language} {}", difference.name),
+    };
+    let values: Vec<&str> = difference
+        .values
+        .iter()
+        .map(|value| if value.is_empty() { "\u{2014}" } else { value })
+        .collect();
+    (subject, values.join(" / "))
+}
+
+/// The environments the steps ran in, and what differs between them.
+fn environments_view(locale: Locale, changes: PaperEnvironmentChangesInfo) -> View {
+    let more = changes.more;
+    view! {
+        <div class="paper-derivation-environments" data-testid="paper-derivation-environments">
+            <h5>{t(locale, "publication.derivation.environments.title")}</h5>
+            <ol>
+                {changes.environments.into_iter().map(|environment| {
+                    let mut steps = environment.steps.join(", ");
+                    if environment.more_steps > 0 {
+                        steps = tf(locale, "publication.derivation.environments.more_steps",
+                            &[("steps", &steps), ("n", &environment.more_steps.to_string())]);
+                    }
+                    let name = [
+                        Some(format!("{} {}", language_name(&environment.language), environment.version)),
+                        Some(environment.platform).filter(|platform| !platform.is_empty()),
+                    ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                    view! { <li><span>{name}</span><code>{steps}</code></li> }
+                }).collect_view()}
+            </ol>
+            <h5>{t(locale, "publication.derivation.environments.differs")}</h5>
+            <ul data-testid="paper-derivation-differences">
+                {changes.differences.iter().map(|difference| {
+                    let (subject, values) = difference_text(locale, difference);
+                    view! { <li data-part=difference.part.clone()><code>{subject}</code>" "{values}</li> }
+                }).collect_view()}
+                {(more > 0).then(|| view! {
+                    <li>{tf(locale, "publication.derivation.environments.more", &[("n", &more.to_string())])}</li>
+                })}
+            </ul>
+            <p>{t(locale, "publication.derivation.environments.note")}</p>
+        </div>
+    }
+    .into_view()
+}
+
 fn card_id(item: &str) -> String {
     format!("paper-card-{item}")
 }
@@ -1285,6 +1352,12 @@ fn derivation_view(
             <summary title=t(locale, &format!("publication.derivation.level_hint.{level}"))>
                 {compose_icon("research-trail")}
                 <span>{t(locale, &format!("publication.derivation.level.{level}"))}</span>
+                {derivation.environments.is_some().then(|| view! {
+                    <span class="paper-derivation-environment" data-testid="paper-derivation-environment"
+                        title=t(locale, "publication.derivation.environments.flag_hint")>
+                        {t(locale, "publication.derivation.environments.flag")}
+                    </span>
+                })}
                 <span class="paper-derivation-count" data-testid="paper-derivation-count">{count}</span>
             </summary>
             <div class="paper-derivation-body">
@@ -1362,6 +1435,7 @@ fn derivation_view(
                         </ul>
                     </div>
                 })}
+                {derivation.environments.map(|changes| environments_view(locale, changes))}
                 {(!derivation.steps.is_empty()).then(|| view! {
                     <div>
                         <h5>{t(locale, "publication.derivation.steps")}</h5>
@@ -1752,6 +1826,70 @@ mod tests {
         // A figure nobody derived has none, whatever its source says.
         assert!(cards[1].derivation.is_none());
         assert_eq!(cards[1].standing, Standing::Exact);
+    }
+
+    #[test]
+    fn an_environment_difference_reads_by_what_it_is_about() {
+        let current = workspace(serde_json::json!({
+            "publication": null, "revision": null, "readiness": null,
+            "effective_capability_level": null,
+            "items": [item("f1", "figure", "Figure 1", 0)],
+            "bindings": [binding("a", "f1", "selected")],
+            "derivations": [{
+                "item_id": "f1", "level": "closed",
+                "environments": {
+                    "environments": [
+                        { "language": "r", "version": "4.3.2", "steps": ["figures/one.png"] },
+                        { "language": "r", "version": "4.4.1", "platform": "aarch64-apple-darwin20",
+                          "steps": ["results/de.csv"], "more_steps": 3 },
+                    ],
+                    "differences": [
+                        { "language": "r", "part": "interpreter", "values": ["4.3.2", "4.4.1"] },
+                        { "language": "r", "part": "platform", "values": ["", "aarch64-apple-darwin20"] },
+                        { "language": "r", "part": "package", "name": "Seurat", "values": ["5.0.1", "5.1.0"] },
+                        { "language": "julia", "part": "package", "name": "Plots", "values": ["1", "", "2"] },
+                    ],
+                },
+            }],
+        }));
+        let cards = cards(&current);
+        let changes = cards[0]
+            .derivation
+            .as_ref()
+            .unwrap()
+            .environments
+            .as_ref()
+            .unwrap();
+        assert_eq!(changes.more, 0);
+        assert_eq!(changes.environments[0].more_steps, 0);
+        assert_eq!(changes.environments[1].more_steps, 3);
+        let told: Vec<(String, String)> = changes
+            .differences
+            .iter()
+            .map(|difference| difference_text(Locale::En, difference))
+            .collect();
+        let told: Vec<(&str, &str)> = told
+            .iter()
+            .map(|(subject, values)| (subject.as_str(), values.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("R", "4.3.2 / 4.4.1"),
+                ("R platform", "\u{2014} / aarch64-apple-darwin20"),
+                ("R Seurat", "5.0.1 / 5.1.0"),
+                ("julia Plots", "1 / \u{2014} / 2"),
+            ]
+        );
+        assert_eq!(
+            difference_text(Locale::Zh, &changes.differences[1]).0,
+            "R 平台"
+        );
+        // A derivation checked before this was kept says nothing.
+        let earlier: PaperDerivationInfo =
+            serde_json::from_value(serde_json::json!({ "item_id": "f1", "level": "closed" }))
+                .unwrap();
+        assert_eq!(earlier.environments, None);
     }
 
     #[test]

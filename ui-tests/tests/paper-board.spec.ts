@@ -216,6 +216,67 @@ test("a card shows how far its figure is derived and what is missing", async ({ 
   await expect(figure.getByTestId("paper-derivation-premises")).toContainText("declared to read no data · Simulated with seed 1");
 });
 
+test("a chain whose steps ran in another environment says so beside its level", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
+  const figure = card(page, "Figure 2");
+  const derivation = figure.getByTestId("paper-derivation");
+  await expect(derivation).toHaveAttribute("data-level", "last_step");
+  // As far as the records tell, one environment: nothing is said.
+  await expect(figure.getByTestId("paper-derivation-environment")).toHaveCount(0);
+
+  const checked = {
+    level: "closed", stale: false, checked_at: 1,
+    steps: [
+      { produces: "figures/survival.png", proof: "verified", made_by: "Survival · python #4", does: "", reads: ["results/fit.csv"] },
+      { produces: "results/fit.csv", proof: "verified", made_by: "Fit on the server", does: "", reads: ["data/counts.csv"] },
+    ],
+    premises: [{ path: "data/counts.csv", kind: "data", what: "From the core" }],
+    gaps: [],
+    environments: {
+      environments: [
+        { language: "python", version: "3.12.2", platform: "macosx-14.0-arm64", steps: ["figures/survival.png"] },
+        { language: "python", version: "3.10.12", platform: "linux-x86_64", steps: ["results/fit.csv"], more_steps: 2 },
+      ],
+      differences: [
+        { language: "python", part: "interpreter", name: "", values: ["3.12.2", "3.10.12"] },
+        { language: "python", part: "platform", name: "", values: ["macosx-14.0-arm64", "linux-x86_64"] },
+        { language: "python", part: "package", name: "lifelines", values: ["0.28.0", "0.27.8"] },
+        { language: "python", part: "package", name: "seaborn", values: ["0.13.0", ""] },
+      ],
+      more: 7,
+    },
+  };
+  await page.evaluate((checked) => { (window as any).__derivePaperItem("Figure 2", checked); }, checked);
+  await page.locator(".publication-workspace-head").getByRole("button", { name: "Refresh" }).click();
+  // The chain is closed and nothing is missing: the change is told beside that.
+  await expect(derivation).toHaveAttribute("data-level", "closed");
+  await expect(figure.getByTestId("paper-derivation-count")).toHaveText("Nothing missing");
+  const flag = figure.getByTestId("paper-derivation-environment");
+  await expect(flag).toHaveText("Environment changed");
+  await expect(flag).toHaveAttribute("title", /no gap/);
+  await expect(figure.getByTestId("paper-derivation-environments")).toBeHidden();
+
+  await derivation.locator("summary").click();
+  const ran = figure.getByTestId("paper-derivation-environments").locator("ol > li");
+  await expect(ran).toHaveText([
+    "Python 3.12.2 · macosx-14.0-arm64figures/survival.png",
+    "Python 3.10.12 · linux-x86_64results/fit.csv and 2 more",
+  ]);
+  await expect(figure.getByTestId("paper-derivation-differences").locator("li")).toHaveText([
+    "Python 3.12.2 / 3.10.12",
+    "Python platform macosx-14.0-arm64 / linux-x86_64",
+    "Python lifelines 0.28.0 / 0.27.8",
+    "Python seaborn 0.13.0 / \u2014",
+    "and 7 more",
+  ]);
+  // The note is read whole, also in a narrow card.
+  const note = figure.getByTestId("paper-derivation-environments").locator("p");
+  await expect(note).toContainText("Not a gap");
+  expect(await note.evaluate((p) => p.scrollWidth <= p.clientWidth)).toBe(true);
+  await expect(figure.getByTestId("paper-derivation-missing")).toHaveCount(0);
+});
+
 test("a card leads to its file in the relationship view", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "Add survival.png to the paper" }).click();
