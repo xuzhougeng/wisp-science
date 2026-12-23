@@ -118,7 +118,9 @@ A file in the paper is then traced, in this order:
 
 Executions from before this was recorded have no checksums, so their figures are
 at most "likely". An execution known to have left other content is never named.
-The inputs shown are the files that the code, or a script it ran, read, by path.
+The inputs shown are the files that the code, or a script it ran, read, by path,
+and for the Python session also the files it opened (see What the Python
+session opens).
 
 A saved `.py` or `.R` file that the assistant ran in the Python or R session is
 kept as the code of that step, as it was when it ran, and counts as one of its
@@ -180,6 +182,35 @@ imported, a Run's environment is not carried along and counts as not recorded.
 Figures that R, a command or a Run made, some of which earlier versions showed
 as "Source complete", are "likely" until they are made again. Nothing they kept
 was changed or lost.
+
+**What the Python session opens.** The paths in a call's code do not tell
+everything it read: the path may be a variable that an earlier call set, come
+from a configuration file, or be one of many in a folder the code goes through.
+The Python session on this computer and in WSL therefore reports, with each
+call, the project files it opened for reading, whatever the code calls them.
+Wisp counts them as inputs of the call beside the ones the code names, keeps
+their SHA-256 like that of any other input, and a derivation follows them.
+
+- A file counts when Python's own `open` reads it, which is how `pandas`,
+  `json`, `csv`, `pickle`, `numpy.load` and most readers get at a file, and when
+  `h5py` opens it for reading, which covers `.h5ad`, `.h5` and `.loom`.
+- A reader that opens files in compiled code of its own is not seen: Arrow and
+  Parquet, `pysam`, `polars`, a database driver. Such a file still counts when
+  its path is in the code, as before.
+- Only files that were in the project before the call and that it left
+  unchanged are taken from the report. A file the call also wrote is followed
+  by what its code says, as described above.
+- The interpreter's own files, and a virtual environment inside the project
+  folder, are the environment and not inputs. A Python module of the project
+  that the code imports is an input.
+- A call that opens more than 512 project files reports none of them, and
+  counts by its code alone.
+- A file that a program started by the code reads, and any file outside the
+  project, is not reported. Neither is anything by the R session, or by a
+  session on another computer over SSH.
+
+A report only adds inputs. A call that reported nothing is not known to have
+read nothing.
 
 **What a call takes from the session's memory.** Loading a large object once
 and drawing many figures from it leaves the figures' calls without a file they
@@ -261,6 +292,9 @@ to date:
   `file.path("data", "counts.csv")` or `DATA / "counts.csv"`. It does not see one
   that depends on an argument, a loop, a configuration file or a listing of a
   folder. R Markdown, notebooks and other languages are not looked into.
+- Code in the Python session is the exception: the session reports the files it
+  opens, so those count however their path came about (see What the Python
+  session opens).
 - Scripts started with `source()` or from a shell script are followed, up to 16
   for one call and 512 KB each. An imported Python module of the project counts
   as an input itself, but not what it opens.
@@ -375,7 +409,7 @@ Gaps found on record:
 | The step is only stated | The assistant describes the step; no record backs it |
 | Its content was not kept | The record was matched by path and time alone, because the file is over the limits or the record is older than its checksums, or a Run registered the output by its address without a checksum. Also when a step rewrote the file and what it held before was not kept |
 | Read by a step, origin unknown | An input no code made and nobody declared as starting data |
-| What the step that made it read is not on record | Conversation code made the file and its record names no input at all. The data may have been in the memory of the session, outside the project or online, or, in an older record, in the same file before the step rewrote it. A script that was written down is not reported, as it holds no data |
+| What the step that made it read is not on record | Conversation code made the file and its record names no input at all: its code names no project file, and the session reported opening none. The data may have been in the memory of the session, outside the project or online, or, in an older record, in the same file before the step rewrote it. A script that was written down is not reported, as it holds no data |
 | Taken from the session's memory, and its calls are not all on record | The step used an object that the Python or R session held, and a call that made it or had it in hand left no record: it ran before Wisp kept this, the session was started before, or more than 32 calls had the object in hand. In R also: the step or a call behind it could bind or read names without spelling them out, or went on from an earlier call's drawing |
 | What this script read is not on record | The step ran a script and no data file it opens is on record: an older record, or paths Wisp could not read from the script |
 | Said to be read, but the code does not name it | Neither the step's code nor its scripts mention the file |
@@ -468,7 +502,8 @@ followed as the same object; a part of it kept under another name, such as
 `obs = adata.obs`, is not, so a change made through the part is missed. A step
 of this kind that reads no file, such as a threshold set in code, is not asked
 for inputs: its code is on record. A file it opened under a path its code does
-not spell out is not seen.
+not spell out counts when the session reported opening it (see What the Python
+session opens), and is not seen otherwise.
 
 For a session over SSH, and calls from before this was kept (an R session
 before 1.30), data taken from memory is still not seen as an input. That is reported as a gap only

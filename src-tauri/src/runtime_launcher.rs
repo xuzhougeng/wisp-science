@@ -224,6 +224,10 @@ fn kernel_write_scope(
             .iter()
             .map(|name| (*name).to_string())
             .collect(),
+        read_skip_dirs: wisp_core::provenance::reported_read_skip_dirs()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
     })
 }
 

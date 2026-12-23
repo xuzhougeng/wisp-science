@@ -121,6 +121,23 @@ fn report_runtime_writes(env: &dyn ToolEnv, context_id: &str, response: &KernelR
     }
 }
 
+/// Hand the project files a finished cell reported reading to the running tool
+/// environment. The worker only reports them relative to a project the host
+/// named, which is this computer's or, in WSL, the same folder seen from
+/// inside: a session over SSH reads another computer's files.
+fn report_runtime_reads(env: &dyn ToolEnv, context_id: &str, response: &KernelResp) {
+    let Some(reported) = &response.files_read else {
+        return;
+    };
+    if context_id != LOCAL_CONTEXT_ID && !context_id.starts_with("wsl:") {
+        return;
+    }
+    let paths = validated_project_writes(env.project_root(), reported);
+    if !paths.is_empty() {
+        env.report_read_paths(&paths);
+    }
+}
+
 pub struct ReplTool {
     manager: RuntimeManager,
     project_id: String,
@@ -495,6 +512,7 @@ async fn run_runtime(
                 }
                 Some(RuntimeEvent::Finished(Ok(response))) => {
                     report_runtime_writes(env, &key.context_id, &response);
+                    report_runtime_reads(env, &key.context_id, &response);
                     if let Some(environment) = &response.environment {
                         env.report_environment(environment);
                     }
@@ -659,9 +677,9 @@ impl Tool for RTool {
 mod tests {
     use super::{
         code_arg, context_id, expected_generation_arg, normalized_script_path,
-        project_relative_writes, read_project_script, report_runtime_writes, required_objects_arg,
-        script_source, source_arg, validated_project_writes, PYTHON_TOOL_DESCRIPTION,
-        R_TOOL_DESCRIPTION,
+        project_relative_writes, read_project_script, report_runtime_reads, report_runtime_writes,
+        required_objects_arg, script_source, source_arg, validated_project_writes,
+        PYTHON_TOOL_DESCRIPTION, R_TOOL_DESCRIPTION,
     };
     use crate::{
         KernelResp, LaunchedRuntime, RTool, ReplTool, RuntimeKernel, RuntimeKey, RuntimeLauncher,
@@ -1066,6 +1084,7 @@ mod tests {
     struct RecordingEnv {
         root: PathBuf,
         reported: Mutex<Vec<Vec<String>>>,
+        read: Mutex<Vec<Vec<String>>>,
         environments: Mutex<Vec<wisp_tools::RuntimeEnvironment>>,
     }
 
@@ -1081,6 +1100,9 @@ mod tests {
         fn report_written_paths(&self, paths: &[String]) {
             self.reported.lock().unwrap().push(paths.to_vec());
         }
+        fn report_read_paths(&self, paths: &[String]) {
+            self.read.lock().unwrap().push(paths.to_vec());
+        }
         fn report_environment(&self, environment: &wisp_tools::RuntimeEnvironment) {
             self.environments.lock().unwrap().push(environment.clone());
         }
@@ -1090,6 +1112,7 @@ mod tests {
         RecordingEnv {
             root,
             reported: Mutex::new(Vec::new()),
+            read: Mutex::new(Vec::new()),
             environments: Mutex::new(Vec::new()),
         }
     }
@@ -1303,6 +1326,51 @@ mod tests {
         report_runtime_writes(&ssh, "ssh:gpu-box", &response);
         assert!(ssh.reported.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// What a session read is taken for this computer's project only, and
+    /// never beyond its folder.
+    #[test]
+    fn reported_reads_reach_the_tool_environment_for_this_project_s_files_only() {
+        let root = unique_tmp("report_reads");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/counts.csv"), b"x").unwrap();
+        let outside = unique_tmp("report_reads_outside");
+        std::fs::write(outside.join("elsewhere.csv"), b"x").unwrap();
+        let response = KernelResp {
+            files_read: Some(vec![
+                "data/counts.csv".into(),
+                "data/gone.csv".into(),
+                "../elsewhere.csv".into(),
+                outside.join("elsewhere.csv").to_string_lossy().into_owned(),
+            ]),
+            ..KernelResp::default()
+        };
+        for context in [LOCAL_CONTEXT_ID, "wsl:Ubuntu"] {
+            let env = recording_env(root.clone());
+            report_runtime_reads(&env, context, &response);
+            assert_eq!(
+                *env.read.lock().unwrap(),
+                vec![vec!["data/counts.csv".to_string()]],
+                "{context}"
+            );
+            assert!(env.reported.lock().unwrap().is_empty());
+        }
+        // Another computer's files, and a worker that did not observe.
+        let env = recording_env(root.clone());
+        report_runtime_reads(&env, "ssh:gpu-box", &response);
+        report_runtime_reads(&env, LOCAL_CONTEXT_ID, &KernelResp::default());
+        report_runtime_reads(
+            &env,
+            LOCAL_CONTEXT_ID,
+            &KernelResp {
+                files_read: Some(Vec::new()),
+                ..KernelResp::default()
+            },
+        );
+        assert!(env.read.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&outside).ok();
     }
 
     /// A remote or WSL worker's legacy absolute paths describe another

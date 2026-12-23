@@ -12,6 +12,7 @@ Response: {"type": "result", "id": "<uuid>", "stdout": "...", "stderr": "...",
            "usage": {"wall_s": 0.0, "cpu_s": 0.0, "rss_kb": 0},
            "files_written": ["<path>", ...],  # omitted if unobserved/truncated
            "files_written_base": "project",  # present for configured relative reports
+           "files_read": ["<path>", ...],  # project-relative; omitted if unobserved
            "plots": ["<base64 png>", ...],  # omitted when the cell drew nothing
            "environment": {"language": "python", "version": "...", "platform": "...",
                            "packages": [{"name": "...", "version": "..."}]},
@@ -26,7 +27,8 @@ Response: {"type": "result", "id": "<uuid>", "stdout": "...", "stderr": "...",
 earlier calls made it or may have changed it; see `_SessionNames`.
 
 `files_written` lists the files this cell actually changed, not the ones it
-opened for writing; see `_WriteObserver`.
+opened for writing; see `_WriteObserver`. `files_read` lists the project files
+it opened for reading, whatever its code calls them; see `_note_read`.
 
 This is a Windows-friendly port of the upstream wisp-science
 `kernels/kernel_worker.py`: the POSIX-only `resource`, `/proc`, and
@@ -67,6 +69,12 @@ MAX_REQUEST_SIZE = 8 * 1024 * 1024
 MAX_REPORTED_WRITES = 512
 MAX_OBSERVED_WRITE_CANDIDATES = 4096
 MAX_OBSERVED_WRITE_PATH_BYTES = 4 * 1024 * 1024
+# Project files a cell is said to have read. Past it the field is omitted: the
+# host then goes by the paths the code spells out, as it did before.
+MAX_REPORTED_READS = 512
+# Different paths a cell may open for reading, inside the project or not, before
+# the worker stops keeping track and reports no reads for it.
+MAX_OBSERVED_READ_PATHS = 50000
 MAX_PLOTS_PER_CELL = 8
 # Names a call is said to use or set, and earlier calls named for one of them.
 # Past either, the report says it is not complete.
@@ -156,17 +164,19 @@ class _WriteObserver:
         self._truncated = False
         self._project_root = None
         self._skip_dirs = frozenset()
+        self._read_skip_dirs = frozenset()
+        self._own_roots = ()
+        self._reads = []
+        self._read_seen = set()
+        self._reads_truncated = False
+        self._last_reads = None
 
-    def configure(self, root, skip_dirs):
-        """Set the host-owned project boundary used by subsequent cells."""
-        if self._active:
-            raise ValueError("cannot configure write scope during a cell")
-        if not isinstance(root, str) or not root:
-            raise ValueError("write scope root must be a non-empty string")
-        if not isinstance(skip_dirs, list):
-            raise ValueError("write scope skip_dirs must be a list")
+    @staticmethod
+    def _directory_names(names, label):
+        if not isinstance(names, list):
+            raise ValueError("write scope %s must be a list" % label)
         cleaned = []
-        for name in skip_dirs:
+        for name in names:
             if (
                 not isinstance(name, str)
                 or not name
@@ -174,13 +184,32 @@ class _WriteObserver:
                 or "/" in name
                 or "\\" in name
             ):
-                raise ValueError("write scope skip_dirs contains an invalid name")
+                raise ValueError("write scope %s contains an invalid name" % label)
             cleaned.append(name)
+        return frozenset(cleaned)
+
+    def configure(self, root, skip_dirs, read_skip_dirs=None):
+        """Set the host-owned project boundary used by subsequent cells.
+
+        `read_skip_dirs` are the folders whose files are not reported as read.
+        Left out, they are the ones that are not reported as written.
+        """
+        if self._active:
+            raise ValueError("cannot configure write scope during a cell")
+        if not isinstance(root, str) or not root:
+            raise ValueError("write scope root must be a non-empty string")
+        cleaned = self._directory_names(skip_dirs, "skip_dirs")
+        read_cleaned = (
+            cleaned if read_skip_dirs is None
+            else self._directory_names(read_skip_dirs, "read_skip_dirs")
+        )
         project_root = os.path.realpath(os.path.abspath(root))
         if not os.path.isdir(project_root):
             raise ValueError("write scope root is not an existing directory")
         self._project_root = project_root
-        self._skip_dirs = frozenset(cleaned)
+        self._skip_dirs = cleaned
+        self._read_skip_dirs = read_cleaned
+        self._own_roots = _interpreter_roots(project_root)
 
     @property
     def report_base(self):
@@ -193,13 +222,20 @@ class _WriteObserver:
         self._relative = {}
         self._path_bytes = 0
         self._truncated = False
+        self._reads = []
+        self._read_seen = set()
+        self._reads_truncated = False
+        self._last_reads = None
 
     def finish(self):
         self._active = False
+        self._last_reads = None
         if self._truncated:
+            self._finish_reads(None)
             self._reset_cell()
             return None
         out = []
+        changed = set()
         for path in self._paths:
             try:
                 after = _file_state(path)
@@ -208,23 +244,45 @@ class _WriteObserver:
                 if after is None or after == self._before[path]:
                     continue
                 out.append(self._relative.get(path, path))
+                changed.add(path)
                 if len(out) > MAX_REPORTED_WRITES:
+                    self._finish_reads(None)
                     self._reset_cell()
                     return None
             except Exception:
                 pass
+        self._finish_reads(changed)
         self._reset_cell()
         return out
+
+    def _finish_reads(self, changed):
+        """Keep what the cell read for `reads`. `changed` are the files it
+        also wrote, which the host follows by what the code says; `None` when
+        nobody knows which those are."""
+        if self._project_root is None or self._reads_truncated or changed is None:
+            return
+        self._last_reads = [
+            relative for resolved, relative in self._reads if resolved not in changed
+        ]
+
+    def reads(self):
+        """The project files the last cell opened for reading and did not
+        write, or None when that could not be observed completely."""
+        return self._last_reads
 
     def _reset_cell(self):
         self._paths = []
         self._before = {}
         self._relative = {}
         self._path_bytes = 0
+        self._reads = []
+        self._read_seen = set()
 
-    def _project_relative(self, resolved):
+    def _project_relative(self, resolved, skip_dirs=None):
         if self._project_root is None:
             return None
+        if skip_dirs is None:
+            skip_dirs = self._skip_dirs
         candidate = os.path.realpath(resolved)
         try:
             common = os.path.commonpath([self._project_root, candidate])
@@ -236,9 +294,85 @@ class _WriteObserver:
         if relative in ("", "."):
             return False
         components = _path_components(relative)
-        if any(name in self._skip_dirs for name in components[:-1]):
+        if any(name in skip_dirs for name in components[:-1]):
             return False
         return "/".join(components)
+
+    def _note_read(self, path):
+        """A file of the project that the cell opens for reading.
+
+        The paths a cell's code spells out say nothing of `open(path)` with a
+        path that an earlier cell set, or of the files a loop goes through.
+        What is opened for reading is what was read, so it is reported whatever
+        the code calls it. A file the cell opened for writing first is its own
+        and no input, and the interpreter's own files are its environment,
+        which the environment report names.
+        """
+        if (
+            not self._active
+            or self._reads_truncated
+            or self._project_root is None
+        ):
+            return
+        try:
+            resolved = os.path.abspath(os.fspath(path))
+            if isinstance(resolved, bytes):
+                resolved = os.fsdecode(resolved)
+            resolved.encode("utf-8", "strict")
+        except Exception:
+            return
+        if resolved in self._read_seen:
+            return
+        # Imports open thousands of these: told apart before anything is asked
+        # of the file system.
+        if resolved.startswith(self._own_roots):
+            return
+        if len(self._read_seen) >= MAX_OBSERVED_READ_PATHS:
+            self._reads_truncated = True
+            return
+        self._read_seen.add(resolved)
+        if resolved.endswith(".pyc"):
+            # A module of the project that was imported from its bytecode ran
+            # as its source says: the cache is checked against the source.
+            try:
+                import importlib.util
+
+                resolved = os.path.abspath(importlib.util.source_from_cache(resolved))
+            except Exception:
+                return
+            if resolved in self._read_seen:
+                return
+            self._read_seen.add(resolved)
+        real = os.path.realpath(resolved)
+        if real != resolved:
+            if real in self._read_seen or real.startswith(self._own_roots):
+                return
+            self._read_seen.add(real)
+        if real in self._before:
+            return
+        relative = self._project_relative(real, self._read_skip_dirs)
+        if not relative:
+            return
+        if _file_state(real) is None:
+            # Not there, or no regular file: nothing was read.
+            return
+        if len(self._reads) >= MAX_REPORTED_READS:
+            self._reads_truncated = True
+            return
+        self._reads.append((real, relative))
+
+    def library_open(self, path, mode):
+        """A file that a library opens without Python's `open`, as h5py does:
+        for reading with mode `r`, else with the intent to write."""
+        try:
+            if not self._active or not isinstance(path, (str, bytes, os.PathLike)):
+                return
+            if mode == "r":
+                self._note_read(path)
+            else:
+                self._note(path)
+        except Exception:
+            return
 
     def _note(self, path):
         if not self._active or self._truncated:
@@ -285,15 +419,94 @@ class _WriteObserver:
                 path = args[0] if args else None
                 mode = args[1] if len(args) > 1 else None
                 flags = args[2] if len(args) > 2 else None
-                if path is not None and _open_has_write_intent(mode, flags):
+                if path is None:
+                    return
+                if _open_has_write_intent(mode, flags):
                     self._note(path)
+                else:
+                    self._note_read(path)
             elif event in ("os.rename", "os.replace") and len(args) > 1:
                 self._note(args[1])
         except Exception:
             return
 
 
+def _interpreter_roots(project_root):
+    """Where this interpreter and its packages live, each with a trailing
+    separator, for `str.startswith`. A file under one of them is part of the
+    environment, also when the environment sits inside the project folder.
+    A folder that holds the project itself is left out, or nothing of the
+    project would ever count as read."""
+    candidates = [
+        sys.prefix, sys.exec_prefix,
+        getattr(sys, "base_prefix", None), getattr(sys, "base_exec_prefix", None),
+    ]
+    try:
+        import sysconfig
+
+        candidates.extend(sysconfig.get_paths().values())
+    except Exception:
+        pass
+    try:
+        import site
+
+        candidates.extend(site.getsitepackages())
+        candidates.append(site.getusersitepackages())
+    except Exception:
+        pass
+    project = project_root.rstrip(os.sep) + os.sep
+    roots = set()
+    for candidate in candidates:
+        if not isinstance(candidate, str) or not candidate:
+            continue
+        for spelled in (os.path.abspath(candidate), os.path.realpath(candidate)):
+            root = spelled.rstrip(os.sep) + os.sep
+            if not project.startswith(root):
+                roots.add(root)
+    return tuple(sorted(roots))
+
+
 _WRITE_OBSERVER = _WriteObserver()
+
+
+def _observe_h5py() -> None:
+    """Tell the observer which HDF5 files are opened. h5py opens them in its
+    own compiled code, where no audit event is raised, and `.h5ad`, `.h5` and
+    `.loom` are what single-cell work reads most."""
+    module = sys.modules.get("h5py")
+    file_class = getattr(module, "File", None) if module is not None else None
+    if not isinstance(file_class, type) or file_class.__dict__.get("_wisp_observed"):
+        return
+    original = file_class.__dict__.get("__init__")
+    if not callable(original):
+        return
+    try:
+        import inspect
+
+        default = inspect.signature(original).parameters["mode"].default
+        if default is inspect.Parameter.empty:
+            default = None
+    except Exception:
+        # Older h5py opens for reading and writing when no mode is given.
+        default = None
+
+    import functools
+
+    @functools.wraps(original)
+    def observed(self, *args, **kwargs):
+        try:
+            name = args[0] if args else kwargs.get("name")
+            mode = args[1] if len(args) > 1 else kwargs.get("mode", default)
+            _WRITE_OBSERVER.library_open(name, mode)
+        except Exception:
+            pass
+        return original(self, *args, **kwargs)
+
+    try:
+        file_class.__init__ = observed
+        file_class._wisp_observed = True
+    except Exception:
+        pass
 
 
 def _neutralize_pyplot_show() -> None:
@@ -990,6 +1203,8 @@ def main():
             _configure_pandas()
         elif name.startswith("matplotlib"):
             _neutralize_pyplot_show()
+        elif name == "h5py" or name.startswith("h5py."):
+            _observe_h5py()
         return mod
 
     builtins.__import__ = import_wrapper
@@ -1038,6 +1253,7 @@ def main():
                 _WRITE_OBSERVER.configure(
                     scope.get("root"),
                     scope.get("skip_dirs"),
+                    scope.get("read_skip_dirs"),
                 )
                 configured = {"type": "configured", "id": rid}
             except Exception as error:
@@ -1143,6 +1359,8 @@ def main():
             _SESSION_NAMES.begin(code, namespace)
         except Exception:
             pass
+        # Imported some other way than by an import statement.
+        _observe_h5py()
         _WRITE_OBSERVER.begin()
         try:
             sys.stdout = stdout_cap
@@ -1187,6 +1405,9 @@ def main():
             resp["files_written"] = files_written
             if _WRITE_OBSERVER.report_base is not None:
                 resp["files_written_base"] = _WRITE_OBSERVER.report_base
+        files_read = _WRITE_OBSERVER.reads()
+        if files_read is not None:
+            resp["files_read"] = files_read
         if plots:
             resp["plots"] = plots
         environment = _environment()

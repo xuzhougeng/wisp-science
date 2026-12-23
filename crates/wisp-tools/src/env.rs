@@ -376,6 +376,9 @@ pub trait ToolEnv: Send + Sync {
     /// Paths an interpreter reported writing during the current tool call.
     /// Default: dropped — hosts that do not track attribution lose nothing.
     fn report_written_paths(&self, _paths: &[String]) {}
+    /// Project files an interpreter reported opening for reading during the
+    /// current tool call, whatever its code calls them. Default: dropped.
+    fn report_read_paths(&self, _paths: &[String]) {}
     /// The interpreter that ran the current tool call. Default: dropped, so a
     /// host never has to guess which environment some code ran in.
     fn report_environment(&self, _environment: &RuntimeEnvironment) {}
