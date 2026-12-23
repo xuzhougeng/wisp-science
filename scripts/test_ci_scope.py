@@ -108,7 +108,7 @@ class SelectionTests(unittest.TestCase):
         self.assert_selects("crates/wisp-sync/src/remote.html", {"wisp-sync"}, {"ui"})
         self.assert_selects("docs/assets/wordmark-dark.svg", checks={"ui", "website"})
         self.assert_selects("python/kernel_worker.py", {"wisp-runtime"}, {"python"})
-        self.assert_selects("r/kernel_worker.R", {"wisp-runtime"})
+        self.assert_selects("r/kernel_worker.R", {"wisp-runtime"}, {"python"})
         self.assert_selects("seed/new-demo/session.json", {"wisp-server", "wisp-tauri"})
         self.assert_selects("browser-extension/background.js", {"wisp-runs", "wisp-server", "wisp-tauri"})
         self.assert_selects("skills/paper-narrative/runtime.py", {"wisp-skills"}, {"python"})

@@ -253,8 +253,12 @@ impl GapCode {
                 "A step took this object from the memory of its session, and not every \
                  call that made it or had it in hand since is on record: one of them \
                  ran before Wisp kept this, left no record, or there were more than are \
-                 named. Make the result again in a session started for it, or in one \
-                 call that reads the data from its file."
+                 named. In R this is also said of a call whose code can bind or read a \
+                 name without spelling it out (`assign`, `get`, `eval`, `<<-`, `load`, a \
+                 `source` with a path that is put together), or that goes on from what \
+                 an earlier call drew (`ggsave()` without `plot`). Make the result again \
+                 in a session started for it, or in one call that reads the data from \
+                 its file."
             }
             Self::ScriptInputsUnknown => {
                 "The step ran this script, and no data file the script opens is on record. \
