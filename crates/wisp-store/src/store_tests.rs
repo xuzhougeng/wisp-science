@@ -4205,7 +4205,8 @@ async fn session_reviews_are_upserted_and_truncated_with_the_transcript() {
             .await
             .unwrap()
             .reviews,
-        vec![(2, r#"{"summary":"verified"}"#.into())]
+        // The same id again replaces the report and moves it.
+        vec![(3, r#"{"summary":"verified"}"#.into())]
     );
 
     store.truncate_messages("f", 1).await.unwrap();

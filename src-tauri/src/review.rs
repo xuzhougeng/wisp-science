@@ -1,5 +1,6 @@
-//! Independent session review: serialize a frame into traceable blocks, parse
-//! a structured reviewer report, and turn findings into one correction prompt.
+//! Independent session review, run when the user asks for it: serialize a
+//! frame into traceable blocks and parse a structured reviewer report. The
+//! after-turn check is `risk`, which shares the block serialization.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -115,12 +116,6 @@ fn open_status() -> String {
 impl ReviewReport {
     pub fn has_findings(&self) -> bool {
         !self.findings.is_empty()
-    }
-
-    pub fn set_status(&mut self, status: &str) {
-        for finding in &mut self.findings {
-            finding.status = status.to_string();
-        }
     }
 }
 
@@ -264,60 +259,85 @@ const PER_TOOL_CAP: usize = 4_000;
 // end only. Upgrade path: per-checkpoint windowing if long-session recall matters.
 const TOTAL_CAP: usize = 80_000;
 
-/// Render persisted messages as blocks whose indices match the reloaded UI
-/// transcript: reasoning and assistant prose are separate; tool arguments are
-/// paired with their result instead of becoming an invisible assistant row.
-pub fn serialize_transcript(msgs: &[Message]) -> String {
-    let calls: HashMap<&str, (&str, &str)> = msgs
+/// Size limits for one transcript block, in chars.
+pub(crate) struct BlockCaps {
+    /// Tool-call arguments: the code or command that ran.
+    pub input: usize,
+    /// Tool output.
+    pub output: usize,
+    /// Model reasoning.
+    pub thinking: usize,
+}
+
+/// Persisted messages as `(label, body)` blocks in the order the reloaded UI
+/// transcript shows its rows: reasoning and assistant prose are separate, and
+/// tool arguments are paired with their result instead of becoming an
+/// invisible assistant row. Empty blocks are left out, as their rows are.
+pub(crate) fn transcript_blocks(msgs: &[Message], caps: &BlockCaps) -> Vec<(String, String)> {
+    let calls: HashMap<&str, &str> = msgs
         .iter()
         .flat_map(|message| message.tool_calls.iter())
-        .map(|call| {
-            (
-                call.id.as_str(),
-                (
-                    call.function.name.as_str(),
-                    call.function.arguments.as_str(),
-                ),
-            )
-        })
+        .map(|call| (call.id.as_str(), call.function.arguments.as_str()))
         .collect();
-    let mut blocks: Vec<String> = Vec::new();
-    let mut index = 0usize;
+    let mut blocks = Vec::new();
+    let mut push = |label: String, body: String| {
+        if !body.trim().is_empty() {
+            blocks.push((label, body));
+        }
+    };
     for m in msgs {
         match m.role {
             Role::System => {}
-            Role::User => push_block(&mut blocks, &mut index, "USER", &m.content.as_text()),
+            Role::User => push("USER".into(), m.content.as_text()),
             Role::Assistant => {
                 if let Some(reasoning) = m.reasoning.as_deref() {
-                    push_block(&mut blocks, &mut index, "THINKING", reasoning);
+                    push("THINKING".into(), truncate(reasoning, caps.thinking));
                 }
-                push_block(&mut blocks, &mut index, "ASSISTANT", &m.content.as_text());
+                push("ASSISTANT".into(), m.content.as_text());
             }
             Role::Tool => {
                 let name = m.tool_name.as_deref().unwrap_or("tool");
                 if name == "attempt_completion" {
-                    push_block(&mut blocks, &mut index, "ASSISTANT", &m.content.as_text());
+                    push("ASSISTANT".into(), m.content.as_text());
                     continue;
                 }
                 let arguments = m
                     .tool_call_id
                     .as_deref()
                     .and_then(|id| calls.get(id))
-                    .map(|(_, arguments)| *arguments)
+                    .copied()
                     .unwrap_or("");
+                let output = truncate(&m.content.as_text(), caps.output);
                 let body = if arguments.is_empty() {
-                    format!("output:\n{}", truncate(&m.content.as_text(), PER_TOOL_CAP))
+                    format!("output:\n{output}")
                 } else {
                     format!(
-                        "input:\n{}\noutput:\n{}",
-                        truncate(arguments, PER_TOOL_CAP),
-                        truncate(&m.content.as_text(), PER_TOOL_CAP)
+                        "input:\n{}\noutput:\n{output}",
+                        truncate(arguments, caps.input)
                     )
                 };
-                push_block(&mut blocks, &mut index, &format!("TOOL:{name}"), &body);
+                push(format!("TOOL:{name}"), body);
             }
         }
     }
+    blocks
+}
+
+/// Render persisted messages as `[msg:N LABEL]` blocks whose indices match
+/// the reloaded UI transcript (`transcript_blocks`).
+pub fn serialize_transcript(msgs: &[Message]) -> String {
+    let blocks: Vec<String> = transcript_blocks(
+        msgs,
+        &BlockCaps {
+            input: PER_TOOL_CAP,
+            output: PER_TOOL_CAP,
+            thinking: usize::MAX,
+        },
+    )
+    .into_iter()
+    .enumerate()
+    .map(|(index, (label, body))| format!("[msg:{index} {label}]\n{body}"))
+    .collect();
 
     // Keep the most recent blocks that fit under TOTAL_CAP.
     let mut kept_rev: Vec<&str> = Vec::new();
@@ -339,14 +359,6 @@ pub fn serialize_transcript(msgs: &[Message]) -> String {
     }
     out.push_str(&kept_rev.join("\n\n"));
     out
-}
-
-fn push_block(blocks: &mut Vec<String>, index: &mut usize, label: &str, body: &str) {
-    if body.trim().is_empty() {
-        return;
-    }
-    blocks.push(format!("[msg:{} {}]\n{}", *index, label, body));
-    *index += 1;
 }
 
 /// Parse the reviewer's JSON, tolerating fences and surrounding prose (whose
@@ -394,87 +406,8 @@ pub fn parse_report(raw: &str, reviewer_model: &str) -> Result<ReviewReport, Str
     Ok(report)
 }
 
-/// Analysis turns are tool-backed or contain substantial authored prose.
-// ponytail: this heuristic avoids reviewing greetings; replace it with explicit
-// checkpoints only if real sessions show false positives/negatives.
-pub fn should_auto_review(turn: &[Message]) -> bool {
-    // A turn parked on `ask_user` / `propose_plan` is waiting on the user, not
-    // an answer. A failed call lets the loop continue, so only the last
-    // assistant step counts.
-    let awaits_user = turn
-        .iter()
-        .rev()
-        .find(|message| message.role == Role::Assistant)
-        .is_some_and(|message| {
-            message.tool_calls.iter().any(|call| {
-                matches!(
-                    call.function.name.as_str(),
-                    wisp_tools::ask_user::ASK_USER | wisp_tools::plan::PROPOSE_PLAN
-                )
-            })
-        });
-    if awaits_user {
-        return false;
-    }
-    let has_tool_result = turn.iter().any(|message| {
-        message.role == Role::Tool && message.tool_name.as_deref() != Some("attempt_completion")
-    });
-    let prose_chars: usize = turn
-        .iter()
-        .filter(|message| {
-            message.role == Role::Assistant
-                || (message.role == Role::Tool
-                    && message.tool_name.as_deref() == Some("attempt_completion"))
-        })
-        .map(|message| message.content.as_text().chars().count())
-        .sum();
-    has_tool_result || prose_chars >= 600
-}
-
-pub fn correction_prompt(report: &ReviewReport) -> String {
-    let findings = report
-        .findings
-        .iter()
-        .enumerate()
-        .map(|(index, finding)| {
-            format!(
-                "{}. Claim: {}\nEvidence: {}\nRequired fix: {}",
-                index + 1,
-                finding.claim,
-                finding.evidence,
-                finding.fix
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    format!(
-        "An independent reviewer found factual or traceability problems in your latest answer. Correct the answer now. Use tools again if needed, preserve conclusions that remain supported, and explicitly state each correction. Do not discuss the review process itself.\n\n{findings}"
-    )
-}
-
-pub fn reconcile_follow_up(
-    mut original: ReviewReport,
-    mut follow_up: ReviewReport,
-) -> ReviewReport {
-    if follow_up.has_findings() {
-        follow_up.id = original.id;
-        follow_up.set_status("unaddressed");
-        follow_up
-    } else {
-        original.set_status("resolved");
-        original.summary = follow_up.summary;
-        original.review_status = follow_up.review_status;
-        original.evidence_coverage = follow_up.evidence_coverage;
-        original.coverage_gaps = follow_up.coverage_gaps;
-        original.reviewer_backend = follow_up.reviewer_backend;
-        original.reviewer_model = follow_up.reviewer_model;
-        original.reviewer_effort = follow_up.reviewer_effort;
-        original
-    }
-}
-
 /// Char-boundary-safe truncation (transcripts may be UTF-8 / Chinese).
-fn truncate(s: &str, cap: usize) -> String {
+pub(crate) fn truncate(s: &str, cap: usize) -> String {
     if s.len() <= cap {
         return s.to_string();
     }
@@ -586,52 +519,6 @@ Trailing note with a stray }."#;
     }
 
     #[test]
-    fn auto_review_targets_analysis_not_small_talk() {
-        assert!(!should_auto_review(&[Message::assistant("Hello!")]));
-        assert!(!should_auto_review(&[Message::tool(
-            "t1",
-            "attempt_completion",
-            "done"
-        )]));
-        assert!(should_auto_review(&[Message::tool(
-            "t1",
-            "attempt_completion",
-            "x".repeat(600)
-        )]));
-        assert!(should_auto_review(&[Message::tool("t1", "python", "42")]));
-        assert!(should_auto_review(&[Message::assistant("x".repeat(600))]));
-    }
-
-    #[test]
-    fn auto_review_skips_a_turn_waiting_on_the_user() {
-        for tool in [
-            wisp_tools::ask_user::ASK_USER,
-            wisp_tools::plan::PROPOSE_PLAN,
-        ] {
-            let mut ask = Message::assistant("");
-            ask.tool_calls = vec![wisp_llm::ToolCall {
-                id: "q1".into(),
-                kind: "function".into(),
-                function: wisp_llm::FunctionCall {
-                    name: tool.into(),
-                    arguments: "{}".into(),
-                },
-            }];
-            let lookup = Message::tool("t1", "python", "42");
-            let question = Message::tool("q1", tool, "{}");
-            assert!(
-                !should_auto_review(&[lookup.clone(), ask.clone(), question.clone()]),
-                "{tool}"
-            );
-            // A rejected call keeps the loop going; the final answer is reviewed.
-            assert!(
-                should_auto_review(&[lookup, ask, question, Message::assistant("x".repeat(600))]),
-                "{tool}"
-            );
-        }
-    }
-
-    #[test]
     fn terminal_only_acp_snapshot_is_unreviewable() {
         let snapshot = serde_json::json!({
             "v": 1,
@@ -676,74 +563,5 @@ Trailing note with a stray }."#;
         )]);
         assert_eq!(assessment.coverage, 100);
         assert!(assessment.gaps.is_empty());
-    }
-
-    #[test]
-    fn correction_prompt_contains_evidence_and_smallest_fix() {
-        let report = ReviewReport {
-            id: "r1".into(),
-            summary: "one problem".into(),
-            reviewer_model: "review-model".into(),
-            reviewer_effort: String::new(),
-            reviewer_backend: "http_model".into(),
-            review_status: "failed".into(),
-            evidence_coverage: 100,
-            coverage_gaps: vec![],
-            findings: vec![ReviewFinding {
-                message_index: 2,
-                claim: "x is 5".into(),
-                evidence: "tool output is 3".into(),
-                fix: "change 5 to 3".into(),
-                verdict: "warn".into(),
-                severity: "low".into(),
-                status: "open".into(),
-            }],
-        };
-
-        let prompt = correction_prompt(&report);
-        assert!(prompt.contains("x is 5"));
-        assert!(prompt.contains("tool output is 3"));
-        assert!(prompt.contains("change 5 to 3"));
-    }
-
-    #[test]
-    fn follow_up_resolves_or_preserves_remaining_findings() {
-        let original = ReviewReport {
-            id: "r1".into(),
-            summary: "one problem".into(),
-            reviewer_model: "review-model".into(),
-            reviewer_effort: String::new(),
-            reviewer_backend: "http_model".into(),
-            review_status: "failed".into(),
-            evidence_coverage: 100,
-            coverage_gaps: vec![],
-            findings: vec![ReviewFinding {
-                message_index: 2,
-                claim: "x is 5".into(),
-                evidence: "tool output is 3".into(),
-                fix: "change 5 to 3".into(),
-                verdict: "warn".into(),
-                severity: "low".into(),
-                status: "open".into(),
-            }],
-        };
-        let clean = ReviewReport {
-            id: "new-id".into(),
-            summary: "Correction verified.".into(),
-            reviewer_model: "review-model".into(),
-            reviewer_effort: String::new(),
-            reviewer_backend: "http_model".into(),
-            review_status: "passed".into(),
-            evidence_coverage: 100,
-            coverage_gaps: vec![],
-            findings: vec![],
-        };
-        let resolved = reconcile_follow_up(original.clone(), clean);
-        assert_eq!(resolved.id, "r1");
-        assert_eq!(resolved.findings[0].status, "resolved");
-
-        let remaining = reconcile_follow_up(original, resolved.clone());
-        assert_eq!(remaining.id, "r1");
-        assert_eq!(remaining.findings[0].status, "unaddressed");
     }
 }

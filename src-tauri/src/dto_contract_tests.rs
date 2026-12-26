@@ -1605,6 +1605,39 @@ fn after_turn_hook_events_roundtrip_to_ui() {
         }
         _ => panic!("expected HookFailed"),
     }
+
+    let backend = super::AgentEvent::RiskHints {
+        frame_id: "f".into(),
+        report: crate::risk::RiskReport {
+            kind: crate::risk::REPORT_KIND.into(),
+            id: "risk:f:2".into(),
+            turn_index: 2,
+            summary: "Checked the test against the request.".into(),
+            notes: vec![crate::risk::RiskNote {
+                step: 3,
+                anchor: "TOOL:python".into(),
+                tool_index: Some(1),
+                category: "requirement".into(),
+                title: "Unpaired test".into(),
+                detail: "`ttest_ind` ran; a paired test was asked for.".into(),
+                suggestion: "Confirm the pairing.".into(),
+                severity: "high".into(),
+            }],
+            advisor_model: "advisor-model".into(),
+            advisor_effort: String::new(),
+            advisor_backend: "http_model".into(),
+        },
+    };
+    match roundtrip::<_, wisp_dto::AgentEvent>(&backend) {
+        wisp_dto::AgentEvent::RiskHints { report, .. } => {
+            assert_eq!(report.id, "risk:f:2");
+            assert_eq!(report.turn_index, 2);
+            assert_eq!(report.notes[0].anchor, "TOOL:python");
+            assert_eq!(report.notes[0].tool_index, Some(1));
+            assert_eq!(report.notes[0].severity, "high");
+        }
+        _ => panic!("expected RiskHints"),
+    }
 }
 
 #[test]

@@ -2319,6 +2319,40 @@ details.tool:not([open]) > summary.head .run-dot { animation: tool-pulse var(--a
 .review-foot { padding: 9px 14px; color: var(--text-muted); font-size: calc(11.5px * var(--ui-font-scale, 1)); background: color-mix(in srgb, var(--clay) 5%, transparent); }
 .review-foot.resolved { color: var(--ok); }
 .review-foot.unaddressed { color: var(--warn); }
+/* Risk hints: advice, so quieter than an error and never red by default. */
+.risk-card { border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--border-strong)); border-radius: var(--radius); background: color-mix(in srgb, var(--warn) 4%, var(--bg-elev)); overflow: hidden; }
+.risk-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: calc(12.5px * var(--ui-font-scale, 1)); font-weight: 600; color: var(--warn); border-bottom: 1px solid color-mix(in srgb, var(--warn) 18%, var(--border-strong)); background: color-mix(in srgb, var(--warn) 7%, transparent); }
+.risk-head .card-copy { margin-left: auto; }
+.risk-badge { display: inline-flex; }
+.risk-badge svg, .risk-mark-icon svg, .steps-risk svg { width: 14px; height: 14px; }
+.risk-count, .risk-model, .risk-pill { border-radius: 999px; padding: 2px 7px; font-size: calc(10.5px * var(--ui-font-scale, 1)); line-height: 1.4; font-weight: 600; white-space: nowrap; }
+.risk-count { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.risk-model { background: var(--bg-panel); color: var(--text-faint); font-family: var(--font-mono); font-weight: 500; }
+.risk-pill { background: var(--bg-panel); color: var(--text-muted); }
+.risk-summary { padding: 10px 14px; color: var(--text-muted); font-size: calc(12.5px * var(--ui-font-scale, 1)); border-bottom: 1px solid var(--border); }
+.risk-notes { list-style: none; margin: 0; padding: 0; }
+.risk-note { padding: 11px 14px; border-bottom: 1px solid var(--border); border-left: 3px solid color-mix(in srgb, var(--warn) 45%, transparent); }
+.risk-note[data-severity="high"] { border-left-color: var(--err); }
+.risk-note[data-severity="low"] { border-left-color: var(--border-strong); }
+.risk-note-head { display: flex; align-items: center; gap: 8px; }
+.risk-note-title, .risk-mark-title { min-width: 0; color: var(--text); font-size: calc(13px * var(--ui-font-scale, 1)); font-weight: 600; line-height: 1.45; }
+.risk-jump { margin-left: auto; flex: 0 0 auto; }
+.risk-note-detail { margin: 6px 0 0; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.55; }
+.risk-mark-suggestion strong { color: var(--text-faint); font-weight: 600; }
+.risk-foot { padding: 8px 14px; color: var(--text-faint); font-size: calc(11.5px * var(--ui-font-scale, 1)); }
+.risk-marks { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 2px; }
+.step > .risk-marks { margin: 2px 0 6px 26px; }
+.risk-mark { border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--border)); border-left: 3px solid color-mix(in srgb, var(--warn) 60%, transparent); border-radius: calc(var(--radius) - 2px); background: color-mix(in srgb, var(--warn) 5%, var(--bg-elev)); }
+.risk-mark[data-severity="high"] { border-left-color: var(--err); }
+.risk-mark[data-severity="low"] { border-left-color: var(--border-strong); }
+.risk-mark-head { display: flex; align-items: center; gap: 7px; padding: 6px 10px; list-style: none; }
+details.risk-mark > .risk-mark-head { cursor: pointer; }
+.risk-mark-head::-webkit-details-marker { display: none; }
+.risk-mark-icon { display: inline-flex; flex: 0 0 auto; color: var(--warn); }
+.risk-mark[data-severity="high"] .risk-mark-icon { color: var(--err); }
+.risk-mark-body { padding: 0 10px 8px 31px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.55; }
+.risk-mark-body p { margin: 4px 0 0; }
+.steps-risk { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); font-size: calc(10.5px * var(--ui-font-scale, 1)); font-weight: 600; }
 /* Positioned so the button stays in the paint layer above the (positioned)
    composer tools when extreme narrowness makes the two rows overlap (#650). */
 button.send, button.sidechat-send { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; background: var(--clay); color: var(--on-clay); border: none; border-radius: 999px; cursor: pointer; transition: background .12s ease, color .12s ease, opacity .12s ease; flex: 0 0 auto; }

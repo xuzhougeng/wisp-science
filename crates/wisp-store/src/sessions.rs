@@ -2366,6 +2366,8 @@ impl Store {
         Ok(keep)
     }
 
+    /// Keep a report with a conversation, after the message at `message_seq`.
+    /// Writing the same `id` again replaces the report and moves it there.
     pub async fn upsert_session_review(
         &self,
         frame_id: &str,
@@ -2381,7 +2383,8 @@ impl Store {
         sqlx::query(
             "INSERT INTO session_reviews(id,frame_id,message_seq,report_json,created_at,updated_at) \
              VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET \
-             report_json=excluded.report_json,updated_at=excluded.updated_at",
+             report_json=excluded.report_json,message_seq=excluded.message_seq,\
+             updated_at=excluded.updated_at",
         )
         .bind(id)
         .bind(frame_id)

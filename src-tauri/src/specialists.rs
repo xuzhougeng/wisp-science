@@ -167,6 +167,18 @@ pub fn builtin_recap() -> Specialist {
     )
 }
 
+/// Marks the steps of a finished turn that deserve a second look. Unbound,
+/// it uses the active model.
+pub fn builtin_risk_advisor() -> Specialist {
+    one_shot(
+        "risk_advisor",
+        "Risk Advisor",
+        "triangle-alert",
+        "Reads each finished turn and marks the steps and scripts that deserve a second look.",
+        crate::risk::RISK_ADVISOR_RUBRIC,
+    )
+}
+
 async fn load_raw(store: &Store) -> Vec<Specialist> {
     store
         .get_setting(SPECIALISTS_KEY)
@@ -217,7 +229,11 @@ pub async fn ensure(store: &Store) -> Vec<Specialist> {
         }
         None => list.insert(2.min(list.len()), builtin_scientific_illustrator()),
     }
-    for (index, builtin) in [(3, builtin_archivist()), (4, builtin_recap())] {
+    for (index, builtin) in [
+        (3, builtin_archivist()),
+        (4, builtin_recap()),
+        (5, builtin_risk_advisor()),
+    ] {
         match list.iter_mut().find(|s| s.id == builtin.id) {
             Some(existing) => {
                 existing.builtin = true;
@@ -272,7 +288,7 @@ pub async fn upsert(store: &Store, mut spec: Specialist) -> Result<Vec<Specialis
                 // surfaces retain the selected HTTP reviewer.
                 spec.model_id = profile_id.clone();
             }
-        } else if ["reader", "archivist", "recap"].contains(&spec.id.as_str()) {
+        } else if ["reader", "archivist", "recap", "risk_advisor"].contains(&spec.id.as_str()) {
             spec.review_backend = None;
             spec.skills = Some(vec![]);
             spec.connectors = Some(vec![]);
@@ -500,7 +516,7 @@ mod tests {
     async fn ensure_materializes_builtin_specialists_once() {
         let (store, tmp) = test_store().await;
         let list = ensure(&store).await;
-        assert_eq!(list.len(), 5);
+        assert_eq!(list.len(), 6);
         let r = &list[0];
         assert_eq!(r.id, "reviewer");
         assert!(r.builtin);
@@ -524,9 +540,11 @@ mod tests {
         );
         assert_eq!(list[4].id, "recap");
         assert_eq!(list[4].instructions, crate::research_recap::RECAP_SYSTEM);
+        assert_eq!(list[5].id, "risk_advisor");
+        assert_eq!(list[5].instructions, crate::risk::RISK_ADVISOR_RUBRIC);
         assert!(list[3..].iter().all(|s| s.builtin && s.model_id.is_empty()));
         // Second read does not duplicate the built-ins.
-        assert_eq!(ensure(&store).await.len(), 5);
+        assert_eq!(ensure(&store).await.len(), 6);
         let _ = std::fs::remove_file(&tmp);
     }
 

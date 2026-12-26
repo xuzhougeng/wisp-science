@@ -498,6 +498,11 @@ pub enum AgentEvent {
         frame_id: String,
         model: String,
     },
+    /// AfterTurn: the Risk Advisor's notes on the turn that just ended.
+    RiskHints {
+        frame_id: String,
+        report: RiskReport,
+    },
     /// AfterTurn hook: a memory worth confirming from the finished turn.
     MemoryProposal {
         frame_id: String,
@@ -574,6 +579,53 @@ pub struct ReviewReport {
 
 fn default_evidence_coverage() -> u8 {
     100
+}
+
+/// One thing the Risk Advisor asks the researcher to look at again, attached
+/// to a row of the turn it read.
+#[derive(Deserialize, Clone, Debug, Hash, PartialEq, Eq)]
+pub struct RiskNote {
+    /// The row's number as the advisor saw it; 0 is the user's request.
+    #[serde(default)]
+    pub step: usize,
+    /// What the row is: `USER` (the request), `TOOL:<name>`, `ANSWER` (the
+    /// turn's last reply), or `ASSISTANT` / `THINKING` for anything between.
+    #[serde(default)]
+    pub anchor: String,
+    /// For a `TOOL:` row, its place among the turn's tool rows.
+    #[serde(default)]
+    pub tool_index: Option<usize>,
+    /// `requirement`, `claim`, `data`, `statistics`, `reproducibility`, `other`.
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub suggestion: String,
+    /// `low`, `medium` or `high`.
+    #[serde(default)]
+    pub severity: String,
+}
+
+/// The Risk Advisor's notes on one finished turn. Advice only: nothing in it
+/// changes the conversation.
+#[derive(Deserialize, Clone, Debug, Hash, PartialEq, Eq)]
+pub struct RiskReport {
+    #[serde(default)]
+    pub id: String,
+    /// The turn's user message, in the transcript's user-turn index space.
+    #[serde(default)]
+    pub turn_index: usize,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub notes: Vec<RiskNote>,
+    #[serde(default)]
+    pub advisor_model: String,
+    #[serde(default)]
+    pub advisor_effort: String,
 }
 
 #[derive(Clone)]
@@ -663,6 +715,9 @@ pub enum ChatItem {
         model: Option<String>,
     },
     Review(ReviewReport),
+    /// The Risk Advisor's notes on the turn above it. Each note is also drawn
+    /// on the row it is about.
+    RiskHints(RiskReport),
     /// A non-agent, persisted notice that an MCP App updated the live model
     /// context. This is deliberately separate from user/assistant messages:
     /// updating App context never starts a turn.
@@ -950,6 +1005,7 @@ impl ChatItem {
                 .hash(&mut h),
             Self::ReviewTransition { phase, model } => (11u8, phase, model).hash(&mut h),
             Self::Review(report) => (5u8, report).hash(&mut h),
+            Self::RiskHints(report) => (19u8, report).hash(&mut h),
             Self::Plan(plan) => (7u8, plan).hash(&mut h),
             Self::Question(question) => (12u8, question).hash(&mut h),
             Self::AppContextNotice(notice) => (
@@ -3506,6 +3562,13 @@ impl LoadedItem {
             "reasoning" => ChatItem::Reasoning(self.text),
             "review" => serde_json::from_str(&self.text)
                 .map(ChatItem::Review)
+                .unwrap_or_else(|_| ChatItem::Assistant {
+                    text: self.text,
+                    model: None,
+                    resources: self.resources,
+                }),
+            "risk" => serde_json::from_str(&self.text)
+                .map(ChatItem::RiskHints)
                 .unwrap_or_else(|_| ChatItem::Assistant {
                     text: self.text,
                     model: None,

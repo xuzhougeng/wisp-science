@@ -7446,22 +7446,20 @@ pub(super) fn SettingsView(
                     <crate::hooks_settings::HooksSettingsView
                         auto_failure_analysis=auto_failure_analysis
                         save_auto_failure_analysis=save_auto_failure_analysis
-                        reviewer_label=Signal::derive(move || {
+                        advisor_label=Signal::derive(move || {
+                            // A one-shot specialist: its bound model, or the default.
                             specialists.get().into_iter()
-                                .find(|specialist| specialist.id == "reviewer")
-                                .and_then(|reviewer| reviewer_backend_label(
-                                    &reviewer,
-                                    &models.get(),
-                                    &acp_agents.get(),
-                                    &t(locale.get(), "composer.reviewer.follow_session"),
-                                    &t(locale.get(), "composer.reviewer.missing_acp"),
-                                ))
-                                .unwrap_or_else(|| t(locale.get(), "composer.reviewer.default_http"))
+                                .find(|specialist| specialist.id == "risk_advisor")
+                                .filter(|advisor| !advisor.model_id.is_empty())
+                                .and_then(|advisor| models.get().into_iter()
+                                    .find(|profile| profile.id == advisor.model_id)
+                                    .map(|profile| profile.label))
+                                .unwrap_or_else(|| t(locale.get(), "risk.advisor_model.default"))
                         })
-                        open_reviewer=Callback::new(move |_: ()| {
+                        open_advisor=Callback::new(move |_: ()| {
                             go_settings_section.call("specialists".into());
-                            if let Some(reviewer) = specialists.get_untracked().into_iter().find(|specialist| specialist.id == "reviewer") {
-                                specialist_form.set(Some(reviewer));
+                            if let Some(advisor) = specialists.get_untracked().into_iter().find(|specialist| specialist.id == "risk_advisor") {
+                                specialist_form.set(Some(advisor));
                             }
                         }) />
                 }.into_view())}

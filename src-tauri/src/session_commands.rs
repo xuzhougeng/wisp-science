@@ -1988,8 +1988,21 @@ pub(crate) async fn last_user_index(store: &Store, frame_id: &str) -> Result<usi
         .saturating_sub(1))
 }
 
+/// The latest user turn in the UI's index space, with the seq of its user
+/// message when that was saved. `None` for a conversation with no turn.
+pub(crate) async fn last_user_turn(
+    store: &Store,
+    frame_id: &str,
+) -> Result<Option<(usize, Option<i64>)>, String> {
+    let starts = user_turn_starts(store, frame_id).await?;
+    Ok(starts
+        .len()
+        .checked_sub(1)
+        .map(|index| (index, starts[index])))
+}
+
 /// A user row the transcript renders as its own bubble.
-fn is_user_bubble(message: &wisp_llm::Message) -> bool {
+pub(crate) fn is_user_bubble(message: &wisp_llm::Message) -> bool {
     message.role == wisp_llm::Role::User
         && message.tool_name.as_deref() != Some(wisp_store::AGENT_WORKFLOW_COMPLETION_TOOL)
         && !message.content.as_text().trim().is_empty()
@@ -2301,8 +2314,26 @@ pub(super) fn transcript_page_items(
     }
     let mut inserted = 0usize;
     for (message_seq, report_json) in &page.reviews {
-        let report: review::ReviewReport = serde_json::from_str(report_json)
-            .map_err(|e| format!("invalid persisted review: {e}"))?;
+        // The same table keeps Reviewer reports and Risk Advisor reports.
+        let (role, text) = if risk::is_risk_report(report_json) {
+            let report: risk::RiskReport = serde_json::from_str(report_json)
+                .map_err(|e| format!("invalid persisted risk hints: {e}"))?;
+            // A turn the advisor had nothing to say about shows nothing.
+            if report.notes.is_empty() {
+                continue;
+            }
+            (
+                "risk",
+                serde_json::to_string(&report).map_err(|e| format!("{e}"))?,
+            )
+        } else {
+            let report: review::ReviewReport = serde_json::from_str(report_json)
+                .map_err(|e| format!("invalid persisted review: {e}"))?;
+            (
+                "review",
+                serde_json::to_string(&report).map_err(|e| format!("{e}"))?,
+            )
+        };
         let at = boundaries.get(message_seq).copied().unwrap_or_else(|| {
             let message_count = page
                 .messages
@@ -2314,8 +2345,8 @@ pub(super) fn transcript_page_items(
         items.insert(
             at,
             UiItem {
-                role: "review".into(),
-                text: serde_json::to_string(&report).map_err(|e| format!("{e}"))?,
+                role: role.into(),
+                text,
                 tool_name: None,
                 ok: None,
                 duration_ms: None,
@@ -2763,6 +2794,9 @@ pub(crate) async fn native_transcript(
     let (page, _) =
         read_session_transcript_page(&state.store, runtime.as_deref(), id, before_seq).await?;
     let mut items = transcript_page_items(&page)?;
+    // The mobile clients show a role they do not know as its raw text, and
+    // have no row for risk hints yet: a report would appear as JSON.
+    items.retain(|item| item.role != "risk");
     if before_seq.is_none() {
         items.extend(ask_user_items(state, id).await);
     }
@@ -3709,6 +3743,58 @@ mod branch_kernel_tests {
             .iter()
             .map(|message| (message.role, message.content.as_text()))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn the_latest_turn_is_cut_for_risk_hints_and_its_report_reloads_under_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_two_turns(dir.path()).await;
+        assert_eq!(
+            last_user_turn(&store, "main").await.unwrap(),
+            Some((1, Some(4)))
+        );
+        let log = store.load_messages_with_seq("main").await.unwrap();
+        let window = crate::risk::turn_window(log, 1, 4).unwrap();
+        assert_eq!(window.message_seq, 5);
+        assert_eq!(
+            texts(&window.messages),
+            vec![
+                (wisp_llm::Role::User, "q2".to_string()),
+                (wisp_llm::Role::Assistant, "a2".to_string()),
+            ]
+        );
+
+        let report = serde_json::json!({
+            "kind": "risk", "id": "risk:main:1", "turn_index": 1, "summary": "checked",
+            "notes": [{"step": 1, "anchor": "ANSWER", "category": "claim",
+                       "title": "Unsupported number", "severity": "medium"}],
+        })
+        .to_string();
+        for _ in 0..2 {
+            // A turn advised again keeps one report.
+            store
+                .upsert_session_review("main", "risk:main:1", window.message_seq, &report)
+                .await
+                .unwrap();
+        }
+        let page = store
+            .load_session_transcript_page("main", None, 100)
+            .await
+            .unwrap();
+        let roles: Vec<_> = transcript_page_items(&page)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.role)
+            .collect();
+        assert_eq!(roles, ["user", "assistant", "user", "assistant", "risk"]);
+
+        let empty = Store::open(&dir.path().join("empty.sqlite")).await.unwrap();
+        empty.create_project("p", "P", "").await.unwrap();
+        empty
+            .create_frame("blank", "p", "OPERON", "m")
+            .await
+            .unwrap();
+        assert_eq!(last_user_turn(&empty, "blank").await.unwrap(), None);
     }
 
     #[tokio::test]

@@ -7637,7 +7637,7 @@ test("agent menu groups per-conversation options and links to Settings", async (
   const rows = menu.locator(".agent-menu-group, .agent-menu-row > span:first-child");
   await expect(rows).toHaveText([
     "Mode", "Plan first", "Full Permission",
-    "Agents", "Specialist", "Auto-review", "Reviewer model", "Subagent model",
+    "Agents", "Specialist", "Risk hints", "Reviewer model", "Subagent model",
     "Resources", "Compute",
     "More in Settings",
   ]);
@@ -7672,7 +7672,7 @@ test("agent menu updates review and reviewer model preferences", async ({ page }
   await expect(menu.locator("select")).toHaveCount(0);
   expect(await invokeCount(page, "get_session_agent_completion")).toBe(0);
 
-  const autoReview = menu.locator("label.agent-menu-row", { hasText: "Auto-review" });
+  const autoReview = menu.locator("label.agent-menu-row", { hasText: "Risk hints" });
   await autoReview.click();
   await expect.poll(() => lastInvokeArgs(page, "set_auto_review_enabled"))
     .toMatchObject({ sessionId: expect.stringMatching(/^s-/), enabled: true });
@@ -7718,7 +7718,7 @@ test("agent menu updates review and reviewer model preferences", async ({ page }
   await expect(menu.locator("label.agent-menu-row", { hasText: "Memory" })).toHaveCount(0);
   await expect(menu.locator("label.agent-menu-row", { hasText: "Analyze tool failures" })).toHaveCount(0);
 
-  await menu.locator("label.agent-menu-row", { hasText: "Auto-review" }).click();
+  await menu.locator("label.agent-menu-row", { hasText: "Risk hints" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_auto_review_enabled")).toMatchObject({ enabled: false });
   await menu.getByRole("button", { name: /^Reviewer model/ }).click();
   await page.getByRole("menu", { name: "Reviewer model" })
@@ -7798,16 +7798,16 @@ test("Specialists settings pick the global default subagent model", async ({ pag
   await expect(select).toHaveValue("");
 });
 
-test("auto-review stays with the session that enabled it", async ({ page }) => {
+test("risk hints stay with the session that enabled them", async ({ page }) => {
   await enterApp(page);
   let menu = await openAgentMenu(page);
-  await menu.locator("label.agent-menu-row", { hasText: "Auto-review" }).click();
+  await menu.locator("label.agent-menu-row", { hasText: "Risk hints" }).click();
   await expect.poll(() => lastInvokeArgs(page, "set_auto_review_enabled")).toMatchObject({ enabled: true });
   await page.keyboard.press("Escape");
 
   await newSessionButton(page).click();
   menu = await openAgentMenu(page);
-  await expect(menu.locator("label.agent-menu-row", { hasText: "Auto-review" })
+  await expect(menu.locator("label.agent-menu-row", { hasText: "Risk hints" })
     .locator('input[type="checkbox"]')).not.toBeChecked();
 });
 

@@ -149,6 +149,7 @@ impl DesktopPetActivity {
             | AgentEvent::Resources { .. }
             | AgentEvent::MemoryProposal { .. }
             | AgentEvent::FollowUps { .. }
+            | AgentEvent::RiskHints { .. }
             | AgentEvent::BranchOpened { .. }
             | AgentEvent::HookFailed { .. }
             | AgentEvent::RunBackgroundFinished { .. } => {}

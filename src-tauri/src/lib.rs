@@ -130,6 +130,7 @@ mod research_recap;
 mod resource_leases;
 mod resource_refs;
 mod review;
+mod risk;
 mod toolchain;
 mod workflow_approval;
 mod workflow_artifacts;
@@ -376,10 +377,17 @@ enum AgentEvent {
         frame_id: String,
         report: review::ReviewReport,
     },
-    /// Findings were found; the main agent is starting one correction pass.
+    /// Read back from conversations saved by builds whose automatic review
+    /// asked the agent for a correction. Nothing emits it now.
     CorrectionStarted {
         frame_id: String,
         model: String,
+    },
+    /// AfterTurn: the Risk Advisor's notes on the steps of the turn that just
+    /// ended. Kept in `session_reviews`, not in the UI event log.
+    RiskHints {
+        frame_id: String,
+        report: risk::RiskReport,
     },
     /// AfterTurn hook: a memory worth confirming from the finished turn.
     MemoryProposal {
@@ -446,6 +454,7 @@ impl AgentEvent {
             | Self::ReviewFailed { frame_id, .. }
             | Self::Review { frame_id, .. }
             | Self::CorrectionStarted { frame_id, .. }
+            | Self::RiskHints { frame_id, .. }
             | Self::MemoryProposal { frame_id, .. }
             | Self::FollowUps { frame_id, .. }
             | Self::BranchOpened { frame_id, .. }
@@ -6985,22 +6994,6 @@ async fn persist_review(
     }
 }
 
-fn emit_review(
-    app: &AppHandle,
-    frame_id: &str,
-    report: review::ReviewReport,
-    project_id: Option<&str>,
-) {
-    emit_agent_event_in(
-        app,
-        AgentEvent::Review {
-            frame_id: frame_id.to_string(),
-            report,
-        },
-        project_id,
-    );
-}
-
 async fn reviewer_test_session_profile(
     store: &wisp_store::Store,
     project_id: &str,
@@ -7051,8 +7044,8 @@ async fn test_reviewer_backend(
     let report = generate_review_with(
         &state,
         "reviewer-backend-test",
-        turn_hooks::SideModel::Reviewer {
-            reviewer,
+        turn_hooks::SideModel::Specialist {
+            specialist: reviewer,
             backend,
             project_root: Some(project.root.clone()),
         },

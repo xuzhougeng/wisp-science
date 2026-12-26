@@ -768,6 +768,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
     { id: "scientific_illustrator", name: "Scientific Illustrator", icon: "image", color: "clay", description: "Creates scientific figures", instructions: "illustrator rubric", model_id: "", skills: ["figure-composer", "figure-style"], connectors: [], builtin: true },
     { id: "archivist", name: "Archivist", icon: "archive", color: "clay", description: "Drafts research archives", instructions: "archive rubric", model_id: "", skills: [], connectors: [], builtin: true },
     { id: "recap", name: "Recap", icon: "calendar", color: "clay", description: "Drafts daily research recaps", instructions: "recap rubric", model_id: "", skills: [], connectors: [], builtin: true },
+    { id: "risk_advisor", name: "Risk Advisor", icon: "triangle-alert", color: "clay", description: "Marks the steps that deserve a second look", instructions: "risk rubric", model_id: "", skills: [], connectors: [], builtin: true },
   ];
   let sessionSpecialists: Record<string, string> = {};
   let mockBrowserUrlFilters = { block: [] as { host: string; reason?: string }[], prefer: [] as { host: string; reason?: string }[] };
@@ -6937,6 +6938,50 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
             }
             if (String(msg).includes("PRESTARTFAIL")) {
               throw new Error("No model profile is available");
+            }
+            if (String(msg).includes("RISKHINTS")) {
+              // The turn ends first; the Risk Advisor's notes arrive after it.
+              const turnIndex = Number((window as any).__riskTurnIndex ?? 0);
+              setTimeout(() => {
+                emit("agent", { kind: "User", frame_id: fid, text: msg });
+                emit("agent", { kind: "ToolCall", frame_id: fid, name: "python", preview: "merged = left.merge(right)" });
+                emit("agent", { kind: "ToolResult", frame_id: fid, name: "python", ok: true, content: "merged 412 rows" });
+                emit("agent", { kind: "ToolCall", frame_id: fid, name: "python", preview: "scipy.stats.ttest_ind(before, after)" });
+                emit("agent", { kind: "ToolResult", frame_id: fid, name: "python", ok: true, content: "p=0.031" });
+                emit("agent", { kind: "Text", frame_id: fid, delta: "The paired test gives p = 0.031." });
+                emit("agent", { kind: "Done", frame_id: fid, stop_reason: "end_turn" });
+              }, 30);
+              (window as any).__emitRiskHints = () => emit("agent", {
+                kind: "RiskHints",
+                frame_id: fid,
+                report: {
+                  id: `risk:${fid}:${turnIndex}`,
+                  turn_index: turnIndex,
+                  summary: "Compared the test that ran with the one asked for.",
+                  advisor_model: "advisor-model",
+                  advisor_effort: "",
+                  notes: [
+                    {
+                      step: 2, anchor: "TOOL:python", tool_index: 1, category: "requirement", severity: "high",
+                      title: "Unpaired test where a paired one was asked for",
+                      detail: "`ttest_ind` is the independent-samples test.",
+                      suggestion: "Confirm whether `ttest_rel` was intended.",
+                    },
+                    {
+                      step: 3, anchor: "ANSWER", category: "claim", severity: "medium",
+                      title: "The reply calls the test paired",
+                      detail: "The step that ran was not a paired test.",
+                      suggestion: "Reword after checking the test.",
+                    },
+                    {
+                      step: 1, anchor: "TOOL:shell", tool_index: 0, category: "data", severity: "low",
+                      title: "A note this window cannot place",
+                      detail: "", suggestion: "",
+                    },
+                  ],
+                },
+              });
+              return fid;
             }
             if (String(msg).includes("TOOLFAILMEMORY")) {
               setTimeout(() => {
