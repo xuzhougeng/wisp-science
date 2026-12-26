@@ -169,6 +169,26 @@ async fn fire_stop(app: &AppHandle, end: &TurnEnd<'_>, stop_hook_active: bool) -
     .block
 }
 
+/// One user turn as the Risk Advisor reads it: turn `turn` in the
+/// transcript's index space, or the latest. `None` when the conversation has
+/// no such turn or it can no longer be lined up with the transcript's rows
+/// (its user message has no saved seq, or a compaction moved it out of the
+/// working context).
+async fn read_risk_window(
+    state: &AppState,
+    frame_id: &str,
+    turn: Option<usize>,
+) -> Result<Option<risk::TurnWindow>, String> {
+    let messages = state
+        .store
+        .load_messages_with_seq(frame_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let span = session_commands::user_turn_span(&state.store, frame_id, turn).await?;
+    Ok(span
+        .and_then(|span| risk::turn_window(messages, span.index, span.start_seq?, span.next_seq)))
+}
+
 /// What the Risk Advisor needs from the turn that just ended, read before
 /// anything else can append to the conversation. `None` when hints are off or
 /// the turn is not one to advise on.
@@ -179,20 +199,7 @@ async fn risk_window(state: &AppState, end: &TurnEnd<'_>) -> Option<risk::TurnWi
     {
         return None;
     }
-    let read = async {
-        let messages = state
-            .store
-            .load_messages_with_seq(end.frame_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        // A turn whose user message has no saved seq cannot be lined up
-        // with the transcript's rows.
-        let turn = session_commands::last_user_turn(&state.store, end.frame_id).await?;
-        Ok::<_, String>(turn.and_then(|(turn_index, start_seq)| {
-            risk::turn_window(messages, turn_index, start_seq?)
-        }))
-    };
-    match read.await {
+    match read_risk_window(state, end.frame_id, None).await {
         Ok(window) => window.filter(|window| risk::should_advise(&window.messages)),
         Err(error) => {
             tracing::warn!(
@@ -205,13 +212,13 @@ async fn risk_window(state: &AppState, end: &TurnEnd<'_>) -> Option<risk::TurnWi
 }
 
 /// One Risk Advisor pass over a finished turn. The report is kept even when
-/// it has no notes, as the record that the turn was looked at; only a report
-/// with notes is shown.
+/// it has no notes, as the record that the turn was looked at, and replaces
+/// an earlier report for the same turn; only a report with notes is shown.
 async fn risk_hints(
     state: &AppState,
     frame_id: &str,
     window: risk::TurnWindow,
-) -> Result<Option<risk::RiskReport>, String> {
+) -> Result<risk::RiskReport, String> {
     let advisor = specialists::get(&state.store, "risk_advisor")
         .await
         .ok_or_else(|| "Risk Advisor specialist missing.".to_string())?;
@@ -258,7 +265,49 @@ async fn risk_hints(
         .upsert_session_review(frame_id, &report.id, window.message_seq, &json)
         .await
         .map_err(|error| format!("keep risk hints failed: {error}"))?;
-    Ok((!report.notes.is_empty()).then_some(report))
+    Ok(report)
+}
+
+/// Risk analysis the user asked for: one turn of a conversation (the latest
+/// when `turn_index` is absent), whether or not risk hints are on for it.
+/// This is also the way to run the advisor again after it failed. Returns how
+/// many notes the turn got; the report itself arrives as `RiskHints`.
+#[tauri::command]
+pub(crate) async fn analyze_turn_risks(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    window: crate::workspace_surface::WorkspaceSurface,
+    session_id: Option<String>,
+    turn_index: Option<usize>,
+) -> Result<usize, String> {
+    let frame_id = match session_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => id.to_string(),
+        None => state
+            .active_frame(window.label())
+            .ok_or_else(|| "No active session to analyze.".to_string())?,
+    };
+    let project_id = state
+        .store
+        .frame_project_id(&frame_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Session project was not found.".to_string())?;
+    let _project_activity = state.begin_project_activity(&project_id)?;
+    // A turn still running has not produced everything the advisor reads.
+    if state.running_turns.lock().await.contains(&frame_id) {
+        return Err("Session is busy — wait for the current turn to finish.".to_string());
+    }
+    let turn = read_risk_window(state.inner(), &frame_id, turn_index)
+        .await?
+        .ok_or_else(|| risk::TURN_NOT_AVAILABLE.to_string())?;
+    let report = risk_hints(state.inner(), &frame_id, turn).await?;
+    let notes = report.notes.len();
+    emit_agent_event_in(
+        &app,
+        AgentEvent::RiskHints { frame_id, report },
+        Some(project_id.as_str()),
+    );
+    Ok(notes)
 }
 
 const AFTER_TURN_HOOKS: [HookId; 2] = [HookId::FollowUps, HookId::MemoryProposal];
@@ -300,11 +349,12 @@ pub(crate) async fn spawn_after_turn(app: &AppHandle, end: &TurnEnd<'_>) {
         tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
             let event = match risk_hints(state.inner(), &frame_id, window).await {
-                Ok(Some(report)) => AgentEvent::RiskHints {
+                // A report without notes is still sent: it clears the notes
+                // an earlier pass over this turn left on screen.
+                Ok(report) => AgentEvent::RiskHints {
                     frame_id: frame_id.clone(),
                     report,
                 },
-                Ok(None) => return,
                 Err(message) => {
                     tracing::warn!("risk_hints hook failed for {frame_id}: {message}");
                     AgentEvent::HookFailed {
@@ -461,6 +511,21 @@ impl SideModel {
     }
 }
 
+/// Output floor for a one-shot specialist's report. A profile's own budget is
+/// sized for chat replies; at the usual 8192 a reasoning model can spend all
+/// of it thinking and return nothing.
+const SPECIALIST_OUTPUT_TOKENS: u64 = 16_384;
+
+/// Profile budget or the report floor, whichever is larger, capped at what
+/// the model accepts.
+fn specialist_output_budget(profile_max: u64, catalog_max: Option<u64>) -> u64 {
+    let desired = profile_max.max(SPECIALIST_OUTPUT_TOKENS);
+    match catalog_max {
+        Some(cap) => desired.min(cap).max(16),
+        None => desired,
+    }
+}
+
 pub(crate) struct SideCompletion {
     pub(crate) text: String,
     /// `http_model` or `acp_agent`.
@@ -570,7 +635,15 @@ pub(crate) async fn side_complete(
         &api_url,
         &api_key,
         &configured_model,
-        cap.map_or(max_tokens, |cap| max_tokens.min(cap)),
+        match cap {
+            Some(cap) => max_tokens.min(cap),
+            // A one-shot specialist returns a whole report, and a reasoning
+            // model spends output tokens before it writes any of it.
+            None => specialist_output_budget(
+                max_tokens,
+                crate::model_catalog::output_tokens(&provider, &api_url, &configured_model),
+            ),
+        },
         &reasoning_effort,
         &service_tier,
         &user_agent,
@@ -626,6 +699,21 @@ mod tests {
             resume,
             reviewer_session,
         }
+    }
+
+    #[test]
+    fn a_specialist_report_gets_an_output_floor_within_the_models_ceiling() {
+        assert_eq!(
+            specialist_output_budget(8_192, None),
+            SPECIALIST_OUTPUT_TOKENS
+        );
+        assert_eq!(specialist_output_budget(65_536, None), 65_536);
+        assert_eq!(specialist_output_budget(8_192, Some(8_192)), 8_192);
+        assert_eq!(
+            specialist_output_budget(8_192, Some(131_072)),
+            SPECIALIST_OUTPUT_TOKENS
+        );
+        assert_eq!(specialist_output_budget(65_536, Some(32_768)), 32_768);
     }
 
     #[test]

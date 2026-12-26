@@ -2304,6 +2304,19 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
           }
           case "start_window_move":
             return null;
+          case "analyze_turn_risks": {
+            // `__riskAnalysis`: "fail" rejects like a model error, "none"
+            // returns a report without notes; otherwise the turn's notes.
+            const mode = (window as any).__riskAnalysis;
+            const delay = Number((window as any).__riskAnalysisDelayMs ?? 0);
+            if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+            if (mode === "fail") throw new Error("The advisor's model answered nothing.");
+            const event = (window as any).__riskHintsEvent?.();
+            if (!event) return 0;
+            if (mode === "none") event.report.notes = [];
+            emit("agent", event);
+            return event.report.notes.length;
+          }
           case "review_session": {
             const delay = Number((window as any).__reviewDelayMs ?? 0);
             if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
@@ -6951,7 +6964,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
                 emit("agent", { kind: "Text", frame_id: fid, delta: "The paired test gives p = 0.031." });
                 emit("agent", { kind: "Done", frame_id: fid, stop_reason: "end_turn" });
               }, 30);
-              (window as any).__emitRiskHints = () => emit("agent", {
+              (window as any).__riskHintsEvent = () => ({
                 kind: "RiskHints",
                 frame_id: fid,
                 report: {
@@ -6981,6 +6994,7 @@ export function tauriMock(fixtures?: { xlsxBase64?: string; pptxBase64?: string;
                   ],
                 },
               });
+              (window as any).__emitRiskHints = () => emit("agent", (window as any).__riskHintsEvent());
               return fid;
             }
             if (String(msg).includes("TOOLFAILMEMORY")) {

@@ -93,3 +93,79 @@ test("notes for an earlier turn go under that turn while a later one is on scree
   expect(order.indexOf("risk")).toBeGreaterThan(order.indexOf("user"));
   expect(order.indexOf("risk")).toBeLessThan(order.lastIndexOf("user"));
 });
+
+async function invokeArgs(page: Page, cmd: string) {
+  return page.evaluate((name) => {
+    const plain = (value: any): any => {
+      if (value instanceof Map) return Object.fromEntries([...value].map(([k, v]) => [k, plain(v)]));
+      if (Array.isArray(value)) return value.map(plain);
+      if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)]));
+      }
+      return value;
+    };
+    return ((window as any).__skillInvokeLog ?? [])
+      .filter((call: any) => call.cmd === name)
+      .map((call: any) => plain(call.args));
+  }, cmd);
+}
+
+test("risk analysis can be asked for under a reply, and again after it failed", async ({ page }) => {
+  await enterApp(page);
+  await runAnalysisTurn(page);
+  const analyze = page.getByTestId("analyze-turn-risks");
+  await expect(analyze).toHaveAttribute("title", "Risk analysis");
+
+  // The advisor's model fails: the turn says so and stays unmarked.
+  await page.evaluate(() => { (window as any).__riskAnalysis = "fail"; });
+  await analyze.click();
+  await expect(page.getByText(
+    "Risk analysis did not run for this turn: The advisor's model answered nothing. Use Risk analysis under the reply to try again.",
+  )).toBeVisible();
+  await expect(page.getByTestId("risk-hints")).toHaveCount(0);
+
+  // Asked again, it runs for the same turn and its notes appear.
+  await page.evaluate(() => {
+    (window as any).__riskAnalysis = undefined;
+    (window as any).__riskAnalysisDelayMs = 300;
+  });
+  await analyze.click();
+  await expect(page.getByText("Analyzing this turn for risks…")).toBeVisible();
+  await expect(analyze).toBeDisabled();
+  await expect(page.getByTestId("risk-hints").locator(".risk-note")).toHaveCount(3);
+  await expect(page.getByText("Risk analysis: 3 to check.")).toBeVisible();
+  await expect(analyze).toBeEnabled();
+  const calls = await invokeArgs(page, "analyze_turn_risks");
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ sessionId: expect.stringMatching(/^s-/), turnIndex: 0 });
+
+  // Analyzed once more with nothing to flag: the earlier notes are taken away.
+  await page.evaluate(() => {
+    (window as any).__riskAnalysis = "none";
+    (window as any).__riskAnalysisDelayMs = 0;
+  });
+  await analyze.click();
+  await expect(page.getByText("Risk analysis found nothing to flag in this turn.")).toBeVisible();
+  await expect(page.getByTestId("risk-hints")).toHaveCount(0);
+  await expect(page.getByTestId("risk-mark")).toHaveCount(0);
+});
+
+test("the composer menu and /risk analyze the latest turn", async ({ page }) => {
+  await enterApp(page);
+  await runAnalysisTurn(page);
+
+  await page.locator(".composer-plus").click();
+  await page.getByTestId("compose-risk-analysis").click();
+  await expect(page.locator(".compose-menu")).toHaveCount(0);
+  await expect(page.getByTestId("risk-hints").locator(".risk-note")).toHaveCount(3);
+
+  await composer(page).fill("/risk");
+  await composer(page).press("Enter");
+  await expect(composer(page)).toHaveValue("");
+  await expect.poll(async () => (await invokeArgs(page, "analyze_turn_risks")).length).toBe(2);
+  for (const call of await invokeArgs(page, "analyze_turn_risks")) {
+    expect(call).toMatchObject({ sessionId: expect.stringMatching(/^s-/) });
+    expect(call.turnIndex ?? null).toBeNull();
+  }
+  await expect(page.getByTestId("risk-hints")).toHaveCount(1);
+});
