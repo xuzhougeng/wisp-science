@@ -29,6 +29,22 @@ under Settings → Specialists, where you can bind it to a model. Unbound, it us
 the default model; in an ACP conversation it uses that conversation's ACP agent
 as a separate read-only one-shot session.
 
+## Asking for it yourself
+
+You can run the Risk Advisor on a turn whether or not the switch is on:
+
+- **Risk analysis / 风险分析**, the button next to **Review / 审查** under a
+  reply, analyzes the turn that reply belongs to.
+- The composer's **+** menu → **Risk analysis**, and the `/risk` command,
+  analyze the latest turn.
+
+This is also how to try again when the automatic pass failed. Analyzing a turn
+again replaces its notes; if the new pass finds nothing, the old notes are
+removed and the status line says so.
+
+A turn that is still running cannot be analyzed, and neither can an earlier
+turn that a compaction has moved out of the conversation's working context.
+
 ## What it looks at
 
 The advisor is given one turn: your request, then each reply and each tool call
@@ -49,8 +65,14 @@ It goes through a fixed checklist, in this order:
 5. **Reproducibility / 可复现.** Reference or annotation versions that differ
    between steps, randomness without a seed, hard-coded absolute paths.
 
-Only turns that ran at least one tool and ended on an answer are advised. A turn
-that stopped to ask you a question, was cancelled, or was cut off is not.
+With the switch on, only turns that ran at least one tool and ended on an answer
+are advised. A turn that stopped to ask you a question, was cancelled, or was cut
+off is not. A turn you ask about yourself is analyzed as it is.
+
+The advisor's report gets an output budget of at least 16,384 tokens, within
+what the model accepts, even when the model profile's own limit is lower. A
+reasoning model otherwise can spend a small budget on thinking and return an
+empty reply. The Reviewer gets the same floor.
 
 ## Where the notes appear
 
@@ -83,8 +105,9 @@ replaces them.
   not changed.
 - The advisor sees tool output up to a size limit, and code up to a larger one.
   It reads what the turn recorded, not the files on disk.
-- If the advisor's call fails, the status line says that risk hints did not run
-  for the turn. The turn itself is unaffected.
+- If the advisor's call fails, the status line says that the risk analysis did
+  not run for the turn. The turn itself is unaffected; use **Risk analysis**
+  under the reply to run it again.
 - The Linux server host (`wisp-server`) does not run the Risk Advisor and does
   not show its notes.
 
@@ -97,3 +120,6 @@ replaces them.
    **Risk hints** card appears under the turn if the advisor found something.
 4. Click **Go to step** on a note: the folded steps open on the marked step.
 5. Reopen the conversation: the card and the marks are still there.
+6. With the switch off, click **Risk analysis** under a reply: the status line
+   shows that it is running, then the card appears or the status line says
+   nothing was flagged.

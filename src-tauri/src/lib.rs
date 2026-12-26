@@ -8308,6 +8308,7 @@ pub fn run() {
             quick_actions::run_quick_action,
             skill_portfolio::plan_skill_portfolio,
             review_session,
+            turn_hooks::analyze_turn_risks,
             side_chat,
             context_probe::probe_execution_context,
             runtime_launcher::update_execution_context_interpreters,

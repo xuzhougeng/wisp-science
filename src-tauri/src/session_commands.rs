@@ -1988,17 +1988,33 @@ pub(crate) async fn last_user_index(store: &Store, frame_id: &str) -> Result<usi
         .saturating_sub(1))
 }
 
-/// The latest user turn in the UI's index space, with the seq of its user
-/// message when that was saved. `None` for a conversation with no turn.
-pub(crate) async fn last_user_turn(
+/// A user turn named as the transcript names it.
+pub(crate) struct UserTurnSpan {
+    /// The turn's index in the UI's user-turn index space.
+    pub(crate) index: usize,
+    /// Seq of its user message, when that was saved.
+    pub(crate) start_seq: Option<i64>,
+    /// Seq of the next turn's user message: where this turn stops. `None`
+    /// for the latest turn.
+    pub(crate) next_seq: Option<i64>,
+}
+
+/// The user turn at `turn` in the UI's index space, or the latest one.
+/// `None` for a conversation with no such turn.
+pub(crate) async fn user_turn_span(
     store: &Store,
     frame_id: &str,
-) -> Result<Option<(usize, Option<i64>)>, String> {
+    turn: Option<usize>,
+) -> Result<Option<UserTurnSpan>, String> {
     let starts = user_turn_starts(store, frame_id).await?;
-    Ok(starts
-        .len()
-        .checked_sub(1)
-        .map(|index| (index, starts[index])))
+    let Some(index) = turn.or_else(|| starts.len().checked_sub(1)) else {
+        return Ok(None);
+    };
+    Ok(starts.get(index).map(|start_seq| UserTurnSpan {
+        index,
+        start_seq: *start_seq,
+        next_seq: starts[index + 1..].iter().flatten().next().copied(),
+    }))
 }
 
 /// A user row the transcript renders as its own bubble.
@@ -3749,12 +3765,13 @@ mod branch_kernel_tests {
     async fn the_latest_turn_is_cut_for_risk_hints_and_its_report_reloads_under_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = store_with_two_turns(dir.path()).await;
+        let latest = user_turn_span(&store, "main", None).await.unwrap().unwrap();
         assert_eq!(
-            last_user_turn(&store, "main").await.unwrap(),
-            Some((1, Some(4)))
+            (latest.index, latest.start_seq, latest.next_seq),
+            (1, Some(4), None)
         );
         let log = store.load_messages_with_seq("main").await.unwrap();
-        let window = crate::risk::turn_window(log, 1, 4).unwrap();
+        let window = crate::risk::turn_window(log, 1, 4, None).unwrap();
         assert_eq!(window.message_seq, 5);
         assert_eq!(
             texts(&window.messages),
@@ -3794,7 +3811,60 @@ mod branch_kernel_tests {
             .create_frame("blank", "p", "OPERON", "m")
             .await
             .unwrap();
-        assert_eq!(last_user_turn(&empty, "blank").await.unwrap(), None);
+        assert!(user_turn_span(&empty, "blank", None)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_earlier_turn_is_cut_at_the_next_request_and_its_report_stays_under_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_two_turns(dir.path()).await;
+        let first = user_turn_span(&store, "main", Some(0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (first.index, first.start_seq, first.next_seq),
+            (0, Some(2), Some(4))
+        );
+        assert!(user_turn_span(&store, "main", Some(2))
+            .await
+            .unwrap()
+            .is_none());
+
+        let log = store.load_messages_with_seq("main").await.unwrap();
+        let window = crate::risk::turn_window(log, 0, 2, first.next_seq).unwrap();
+        assert_eq!(window.message_seq, 3);
+        assert_eq!(
+            texts(&window.messages),
+            vec![
+                (wisp_llm::Role::User, "q1".to_string()),
+                (wisp_llm::Role::Assistant, "a1".to_string()),
+            ]
+        );
+
+        let report = serde_json::json!({
+            "kind": "risk", "id": "risk:main:0", "turn_index": 0, "summary": "checked",
+            "notes": [{"step": 1, "anchor": "ANSWER", "category": "claim",
+                       "title": "Unsupported number", "severity": "medium"}],
+        })
+        .to_string();
+        store
+            .upsert_session_review("main", "risk:main:0", window.message_seq, &report)
+            .await
+            .unwrap();
+        let page = store
+            .load_session_transcript_page("main", None, 100)
+            .await
+            .unwrap();
+        let roles: Vec<_> = transcript_page_items(&page)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.role)
+            .collect();
+        assert_eq!(roles, ["user", "assistant", "risk", "user", "assistant"]);
     }
 
     #[tokio::test]

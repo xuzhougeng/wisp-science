@@ -383,6 +383,15 @@ pub(crate) struct RiskMarks(pub(crate) Memo<HashMap<usize, Vec<RiskNote>>>);
 #[derive(Clone, Copy)]
 pub(crate) struct RiskJump(pub(crate) Callback<(usize, RiskNote)>);
 
+/// Root-owned risk analysis on request: `run` takes `(session id, turn
+/// index)`, the latest turn when the index is absent; `running` holds the
+/// sessions an analysis is under way for.
+#[derive(Clone, Copy)]
+pub(crate) struct RiskRun {
+    pub(crate) run: Callback<(String, Option<usize>)>,
+    pub(crate) running: RwSignal<HashSet<String>>,
+}
+
 fn risk_category_key(category: &str) -> &'static str {
     match category {
         "requirement" => "risk.category.requirement",
@@ -3509,7 +3518,27 @@ pub(crate) fn render_item(
                     let session_id = session_id.clone();
                     move |_| on_memory.call((session_id.clone(), explore_turn_index))
                 })
-                on_review=Callback::new(move |_| on_review.call(session_id.clone()))
+                on_review=Callback::new({
+                    let session_id = session_id.clone();
+                    move |_| on_review.call(session_id.clone())
+                })
+                on_risk=Callback::new({
+                    let session_id = session_id.clone();
+                    let risk_run = use_context::<RiskRun>();
+                    move |_| {
+                        if let Some(risk) = risk_run {
+                            risk.run.call((session_id.clone(), Some(explore_turn_index)));
+                        }
+                    }
+                })
+                risk_busy=Signal::derive({
+                    let risk_run = use_context::<RiskRun>();
+                    move || {
+                        risk_run.is_some_and(|risk| {
+                            risk.running.with(|ids| ids.contains(&session_id))
+                        })
+                    }
+                })
                 busy=busy
                 on_branch=Callback::new(on_branch)
                 can_branch=can_branch

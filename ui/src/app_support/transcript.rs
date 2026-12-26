@@ -265,17 +265,24 @@ pub(crate) fn risk_note_ui_index(
 
 /// Show a turn's risk report under that turn: it arrives after the turn
 /// ended, when a later one may already be on screen. The same turn's report
-/// arriving again replaces the one shown.
+/// arriving again replaces the one shown, and a report without notes takes
+/// it away: the turn was looked at again and nothing needs a second look.
 pub(crate) fn upsert_risk_report(
     items: &mut Vec<ChatItem>,
     report: RiskReport,
     user_offset: usize,
 ) {
-    if let Some(existing) = items
-        .iter_mut()
-        .find(|item| matches!(item, ChatItem::RiskHints(current) if current.id == report.id))
-    {
-        *existing = ChatItem::RiskHints(report);
+    let shown = items
+        .iter()
+        .position(|item| matches!(item, ChatItem::RiskHints(current) if current.id == report.id));
+    if report.notes.is_empty() {
+        if let Some(index) = shown {
+            items.remove(index);
+        }
+        return;
+    }
+    if let Some(index) = shown {
+        items[index] = ChatItem::RiskHints(report);
         return;
     }
     let end = risk_turn_rows(items, &user_rows(items), user_offset, report.turn_index)
@@ -403,6 +410,14 @@ mod risk_mark_tests {
         );
         assert_eq!(items.len(), 11);
         assert_eq!(risk_marks_for(&items, 0)[&1][0].title, "new");
+
+        // Analyzed again with nothing to flag: the card and its marks go.
+        upsert_risk_report(&mut items, report(0, vec![]), 0);
+        assert_eq!(items.len(), 10);
+        assert!(risk_marks_for(&items, 0).is_empty());
+        // A turn that never had notes gets no card for an empty report.
+        upsert_risk_report(&mut items, report(1, vec![]), 0);
+        assert_eq!(items.len(), 10);
     }
 
     #[test]

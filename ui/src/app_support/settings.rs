@@ -302,6 +302,9 @@ pub(crate) mod tauri_args {
     pub fn review_session(session_id: &Option<String>) -> Value {
         json!({ "sessionId": session_id })
     }
+    pub fn analyze_turn_risks(session_id: &Option<String>, turn_index: Option<usize>) -> Value {
+        json!({ "sessionId": session_id, "turnIndex": turn_index })
+    }
     pub fn branch_session(
         session_id: &Option<String>,
         title: Option<&str>,
@@ -424,6 +427,11 @@ mod tauri_args_tests {
 
         let v = tauri_args::review_session(&sid);
         assert_eq!(v["sessionId"], "frame-1");
+
+        let v = tauri_args::analyze_turn_risks(&sid, Some(3));
+        assert_eq!(v["sessionId"], "frame-1");
+        assert_eq!(v["turnIndex"], 3);
+        assert!(tauri_args::analyze_turn_risks(&sid, None)["turnIndex"].is_null());
 
         let v = tauri_args::branch_session(&sid, Some("fork here"), Some(2), Some("before_user"));
         assert_eq!(v["sessionId"], "frame-1");

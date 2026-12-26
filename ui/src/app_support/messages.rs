@@ -1242,6 +1242,8 @@ pub(crate) fn AssistantMessage(
     on_copy: Callback<String>,
     on_memory: Callback<()>,
     on_review: Callback<()>,
+    on_risk: Callback<()>,
+    risk_busy: Signal<bool>,
     busy: ReadSignal<bool>,
     on_branch: Callback<usize>,
     can_branch: Signal<bool>,
@@ -1484,6 +1486,17 @@ pub(crate) fn AssistantMessage(
                     on:click=move |_| on_review.call(())
                 >
                     {compose_icon("review")}
+                </button>
+                <button
+                    type="button"
+                    class="msg-icon-btn msg-risk-btn"
+                    data-testid="analyze-turn-risks"
+                    disabled=move || busy.get() || risk_busy.get()
+                    title=move || t(locale.get(), "msg.risk")
+                    aria-label=move || t(locale.get(), "msg.risk")
+                    on:click=move |_| on_risk.call(())
+                >
+                    {compose_icon("triangle-alert")}
                 </button>
                 })}
                 {move || show_explore.get().then(|| view! { <button

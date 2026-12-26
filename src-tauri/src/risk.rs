@@ -70,6 +70,10 @@ return an empty notes array.";
 /// holds Reviewer reports (they carry no `kind`).
 pub const REPORT_KIND: &str = "risk";
 
+/// A turn asked for by hand that the advisor cannot read any more.
+pub const TURN_NOT_AVAILABLE: &str =
+    "This turn is no longer in the conversation's working context, so it cannot be analyzed.";
+
 const NOTE_LIMIT: usize = 8;
 /// A note is a few sentences; a longer field was not one.
 const FIELD_LIMIT: usize = 1_200;
@@ -145,26 +149,32 @@ pub struct TurnWindow {
     pub messages: Vec<Message>,
 }
 
-/// The latest user turn, cut from a head-epoch message log. `turn_index` and
+/// One user turn, cut from a head-epoch message log. `turn_index` and
 /// `start_seq` name that turn as the transcript does (its user-turn index and
 /// the seq of its user message), so the steps the advisor counts are the rows
-/// the transcript shows under that message. `None` when the request is not in
-/// the log (a compaction mid-turn moved it out): steps are counted from it.
+/// the transcript shows under that message; `next_seq` is the next turn's user
+/// message, `None` for the latest turn. `None` when the request is not in the
+/// log (a compaction moved it out): steps are counted from it.
 pub fn turn_window(
     messages: Vec<(i64, Message)>,
     turn_index: usize,
     start_seq: i64,
+    next_seq: Option<i64>,
 ) -> Option<TurnWindow> {
     let start = messages.iter().position(|(seq, _)| *seq == start_seq)?;
     if !crate::session_commands::is_user_bubble(&messages[start].1) {
         return None;
     }
-    let message_seq = messages.last()?.0;
+    let end = next_seq
+        .and_then(|next| messages.iter().position(|(seq, _)| *seq >= next))
+        .unwrap_or(messages.len());
+    let message_seq = messages[start..end].last()?.0;
     Some(TurnWindow {
         turn_index,
         message_seq,
         messages: messages
             .into_iter()
+            .take(end)
             .skip(start)
             .map(|(_, message)| message)
             .collect(),
@@ -432,7 +442,7 @@ mod tests {
                 .enumerate()
                 .map(|(offset, message)| (10 + offset as i64, message)),
         );
-        let window = turn_window(log.clone(), 1, 10).unwrap();
+        let window = turn_window(log.clone(), 1, 10, None).unwrap();
         assert_eq!(window.turn_index, 1);
         assert_eq!(window.message_seq, 13);
         assert_eq!(window.messages.len(), 4);
@@ -441,9 +451,14 @@ mod tests {
             .as_text()
             .starts_with("Run a paired"));
 
+        // An earlier turn stops before the next request.
+        let earlier = turn_window(log.clone(), 0, 3, Some(10)).unwrap();
+        assert_eq!(earlier.message_seq, 4);
+        assert_eq!(earlier.messages.len(), 2);
+
         // The request left the head epoch, or the seq is not a request at
         // all: steps cannot be counted from it.
-        assert!(turn_window(log.clone(), 1, 9).is_none());
-        assert!(turn_window(log, 1, 11).is_none());
+        assert!(turn_window(log.clone(), 1, 9, None).is_none());
+        assert!(turn_window(log, 1, 11, None).is_none());
     }
 }

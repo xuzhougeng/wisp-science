@@ -3311,8 +3311,8 @@ fn App() -> impl IntoView {
                 // Built-in commands the shell itself intercepts, hidden when
                 // the current session cannot run them (same conditions as the
                 // buttons they mirror: /compact and /rewind are local-session
-                // only, /fork needs a branchable mainline, /review and
-                // /remember need at least one turn, /share needs a shareable
+                // only, /fork needs a branchable mainline, /review, /risk
+                // and /remember need at least one turn, /share needs a shareable
                 // user/assistant/thinking row).
                 let acp = active_acp_agent_id.get().is_some();
                 let has_items = session_has_items.get();
@@ -3323,7 +3323,7 @@ fn App() -> impl IntoView {
                     "compact" | "timer" => !acp,
                     "rewind" => !acp && has_items,
                     "fork" => !acp && branchable,
-                    "review" | "remember" => has_items,
+                    "review" | "risk" | "remember" => has_items,
                     "share" => can_share.get(),
                     "context" => active_context_usage.get().is_some(),
                     // Hidden where the agent has no plan mode to switch into
@@ -8519,6 +8519,52 @@ fn App() -> impl IntoView {
         });
     });
 
+    // Risk analysis on request: also how a turn whose automatic pass failed
+    // is tried again. The report arrives as a `RiskHints` event.
+    let risk_running = create_rw_signal(HashSet::<String>::new());
+    let request_risk_analysis =
+        Callback::new(move |(session_id, turn_index): (String, Option<usize>)| {
+            if running.with_untracked(|ids| ids.contains(&session_id))
+                || risk_running.with_untracked(|ids| ids.contains(&session_id))
+            {
+                return;
+            }
+            risk_running.update(|ids| {
+                ids.insert(session_id.clone());
+            });
+            let loc = locale.get_untracked();
+            status.set(t(loc, "risk.running"));
+            spawn_local(async move {
+                let arg = to_value(&tauri_args::analyze_turn_risks(
+                    &Some(session_id.clone()),
+                    turn_index,
+                ))
+                .unwrap();
+                match invoke_checked("analyze_turn_risks", arg).await {
+                    Ok(notes) => {
+                        let notes = notes.as_f64().unwrap_or_default() as usize;
+                        status.set(if notes == 0 {
+                            t(loc, "risk.none")
+                        } else {
+                            tf(loc, "risk.done_n", &[("n", &notes.to_string())])
+                        });
+                    }
+                    Err(err) => status.set(tf(
+                        loc,
+                        "risk.failed",
+                        &[("msg", &localize_backend(loc, &js_error_text(err)))],
+                    )),
+                }
+                risk_running.update(|ids| {
+                    ids.remove(&session_id);
+                });
+            });
+        });
+    provide_context(chat_render::RiskRun {
+        run: request_risk_analysis,
+        running: risk_running,
+    });
+
     let request_turn_memory = Callback::new(move |(session_id, turn_index): (String, usize)| {
         request_turn_memory_proposal(
             session_id,
@@ -8685,6 +8731,11 @@ fn App() -> impl IntoView {
             "review" => {
                 if let Some(sid) = active_session.get_untracked().filter(|id| !id.is_empty()) {
                     request_session_review.call(sid);
+                }
+            }
+            "risk" => {
+                if let Some(sid) = active_session.get_untracked().filter(|id| !id.is_empty()) {
+                    request_risk_analysis.call((sid, None));
                 }
             }
             // Same target as the message-level memory button: the latest
@@ -17073,6 +17124,19 @@ fn App() -> impl IntoView {
                                             <span class="compose-item-text">
                                                 <span class="compose-item-label">{move || t(locale.get(), "composer.request_review")}</span>
                                                 <span class="compose-item-sub">{move || t(locale.get(), "composer.request_review_sub")}</span>
+                                            </span>
+                                        </button>
+                                        <button type="button" class="compose-item" data-testid="compose-risk-analysis" disabled=composer_blocked
+                                            on:click=move |_| {
+                                                compose_menu_open.set(false);
+                                                if let Some(sid) = active_session.get() {
+                                                    request_risk_analysis.call((sid, None));
+                                                }
+                                            }>
+                                            <span class="compose-item-icon">{compose_icon("triangle-alert")}</span>
+                                            <span class="compose-item-text">
+                                                <span class="compose-item-label">{move || t(locale.get(), "composer.request_risk")}</span>
+                                                <span class="compose-item-sub">{move || t(locale.get(), "composer.request_risk_sub")}</span>
                                             </span>
                                         </button>
                                         <button type="button" class="compose-item" disabled=move || !can_share.get()
