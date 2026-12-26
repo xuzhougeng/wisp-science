@@ -2943,6 +2943,55 @@ fn branch_merge_projection_never_relabels_the_previous_answer() {
 }
 
 #[test]
+fn a_kept_risk_report_reloads_as_its_own_row_after_its_turn() {
+    let report = |id: &str, notes: serde_json::Value| {
+        serde_json::json!({
+            "kind": "risk", "id": id, "turn_index": 0,
+            "summary": "Checked the test against the request.", "notes": notes,
+        })
+        .to_string()
+    };
+    let note = serde_json::json!([{
+        "step": 1, "anchor": "TOOL:python", "tool_index": 0, "category": "requirement",
+        "title": "Unpaired test", "detail": "ttest_ind", "suggestion": "Confirm.",
+        "severity": "high",
+    }]);
+    let page = wisp_store::SessionTranscriptPage {
+        timings: Default::default(),
+        event_message_prefix_len: None,
+        messages: vec![
+            (4, wisp_llm::Message::user("paired test please")),
+            (5, wisp_llm::Message::assistant("p = 0.03")),
+            (6, wisp_llm::Message::user("thanks")),
+        ],
+        branch_merges: vec![],
+        reviews: vec![
+            (5, report("risk:f:0", note)),
+            // A turn with nothing to point at keeps its record but shows nothing.
+            (6, report("risk:f:1", serde_json::json!([]))),
+            (6, r#"{"id":"r1","summary":"checked","findings":[]}"#.into()),
+        ],
+        resources: vec![],
+        ui_events: vec![],
+        next_before_seq: None,
+        user_offset: 0,
+        latest_seq: 6,
+    };
+    let items = transcript_page_items(&page).unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.role.as_str())
+            .collect::<Vec<_>>(),
+        vec!["user", "assistant", "risk", "user", "review"]
+    );
+    let kept: crate::risk::RiskReport = serde_json::from_str(&items[2].text).unwrap();
+    assert_eq!(kept.notes[0].anchor, "TOOL:python");
+    assert_eq!(kept.notes[0].tool_index, Some(0));
+    assert_eq!(items[2].seq, Some(5));
+}
+
+#[test]
 fn transcript_rows_bind_to_their_persisted_message_seq() {
     let mut assistant = wisp_llm::Message::assistant("answer");
     assistant.reasoning = Some("thinking".into());

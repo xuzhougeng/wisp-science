@@ -155,12 +155,282 @@ pub(crate) fn review_message_ui_index(items: &[ChatItem], message_index: usize) 
             | ChatItem::Compaction { .. }
             | ChatItem::ReviewTransition { .. }
             | ChatItem::Review(_)
+            | ChatItem::RiskHints(_)
             | ChatItem::AppContextNotice(_)
             | ChatItem::System(_)
             | ChatItem::Checkpoint(_) => false,
         })
         .nth(message_index)
         .map(|(ui_index, _)| ui_index)
+}
+
+/// The transcript row a risk note is about, among the rows of its turn
+/// (`turn` is the turn's user row up to the next one). Tool rows are found by
+/// their place among the turn's tool rows and must carry the tool's name; a
+/// note on the request or the answer goes to that row. A note this window
+/// cannot place gets no row: no mark is better than one on the wrong step.
+fn risk_note_row(
+    items: &[ChatItem],
+    turn: std::ops::Range<usize>,
+    note: &RiskNote,
+) -> Option<usize> {
+    if note.anchor == "USER" {
+        return Some(turn.start);
+    }
+    if note.anchor == "ANSWER" {
+        return turn.rev().find(|index| {
+            matches!(&items[*index], ChatItem::Assistant { text, .. }
+                if !text.trim().is_empty() && !text.starts_with("Error: "))
+        });
+    }
+    let tool = note.anchor.strip_prefix("TOOL:")?;
+    let index = turn
+        .filter(|index| match &items[*index] {
+            ChatItem::Tool { name, .. } => name != "attempt_completion",
+            ChatItem::AcpTool { .. } | ChatItem::Plan(_) | ChatItem::Question(_) => true,
+            _ => false,
+        })
+        .nth(note.tool_index?)?;
+    let same_tool = match &items[index] {
+        ChatItem::Tool { name, .. } => name == tool,
+        ChatItem::AcpTool { .. } => tool.starts_with("acp:"),
+        ChatItem::Plan(_) | ChatItem::Question(_) => true,
+        _ => false,
+    };
+    same_tool.then_some(index)
+}
+
+/// Rows of the turn a risk report is about. `user_offset` is how many user
+/// turns precede the loaded window.
+fn risk_turn_rows(
+    items: &[ChatItem],
+    user_rows: &[usize],
+    user_offset: usize,
+    turn_index: usize,
+) -> Option<std::ops::Range<usize>> {
+    let local = turn_index.checked_sub(user_offset)?;
+    let start = *user_rows.get(local)?;
+    let end = user_rows.get(local + 1).copied().unwrap_or(items.len());
+    Some(start..end)
+}
+
+fn user_rows(items: &[ChatItem]) -> Vec<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| matches!(item, ChatItem::User(_) | ChatItem::QueuedUser { .. }))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Every risk note the loaded transcript can place, by the row it is about.
+pub(crate) fn risk_marks_for(
+    items: &[ChatItem],
+    user_offset: usize,
+) -> HashMap<usize, Vec<RiskNote>> {
+    let mut marks = HashMap::<usize, Vec<RiskNote>>::new();
+    if !items
+        .iter()
+        .any(|item| matches!(item, ChatItem::RiskHints(_)))
+    {
+        return marks;
+    }
+    let user_rows = user_rows(items);
+    for item in items {
+        let ChatItem::RiskHints(report) = item else {
+            continue;
+        };
+        let Some(turn) = risk_turn_rows(items, &user_rows, user_offset, report.turn_index) else {
+            continue;
+        };
+        for note in &report.notes {
+            if let Some(row) = risk_note_row(items, turn.clone(), note) {
+                marks.entry(row).or_default().push(note.clone());
+            }
+        }
+    }
+    marks
+}
+
+/// The row to show for one note of a report, when this window can place it.
+pub(crate) fn risk_note_ui_index(
+    items: &[ChatItem],
+    user_offset: usize,
+    turn_index: usize,
+    note: &RiskNote,
+) -> Option<usize> {
+    let turn = risk_turn_rows(items, &user_rows(items), user_offset, turn_index)?;
+    risk_note_row(items, turn, note)
+}
+
+/// Show a turn's risk report under that turn: it arrives after the turn
+/// ended, when a later one may already be on screen. The same turn's report
+/// arriving again replaces the one shown.
+pub(crate) fn upsert_risk_report(
+    items: &mut Vec<ChatItem>,
+    report: RiskReport,
+    user_offset: usize,
+) {
+    if let Some(existing) = items
+        .iter_mut()
+        .find(|item| matches!(item, ChatItem::RiskHints(current) if current.id == report.id))
+    {
+        *existing = ChatItem::RiskHints(report);
+        return;
+    }
+    let end = risk_turn_rows(items, &user_rows(items), user_offset, report.turn_index)
+        .map_or_else(|| trailing_queue_start(items), |turn| turn.end);
+    items.insert(end, ChatItem::RiskHints(report));
+}
+
+#[cfg(test)]
+mod risk_mark_tests {
+    use super::{risk_marks_for, risk_note_ui_index, upsert_risk_report};
+    use crate::dto::{ChatItem, RiskNote, RiskReport};
+
+    fn assistant(text: &str) -> ChatItem {
+        ChatItem::Assistant {
+            text: text.into(),
+            model: None,
+            resources: vec![],
+        }
+    }
+
+    fn tool(name: &str) -> ChatItem {
+        ChatItem::Tool {
+            name: name.into(),
+            ok: Some(true),
+            input: "code".into(),
+            output: "out".into(),
+            started_at_ms: None,
+            duration_ms: None,
+        }
+    }
+
+    fn note(anchor: &str, tool_index: Option<usize>, title: &str) -> RiskNote {
+        RiskNote {
+            step: 0,
+            anchor: anchor.into(),
+            tool_index,
+            category: "requirement".into(),
+            title: title.into(),
+            detail: String::new(),
+            suggestion: String::new(),
+            severity: "medium".into(),
+        }
+    }
+
+    fn report(turn_index: usize, notes: Vec<RiskNote>) -> RiskReport {
+        RiskReport {
+            id: format!("risk:f:{turn_index}"),
+            turn_index,
+            summary: "checked".into(),
+            notes,
+            advisor_model: String::new(),
+            advisor_effort: String::new(),
+        }
+    }
+
+    fn two_turns() -> Vec<ChatItem> {
+        vec![
+            ChatItem::User("first".into()),
+            tool("python"),
+            assistant("first answer"),
+            ChatItem::User("second".into()),
+            ChatItem::Reasoning("thinking".into()),
+            tool("python"),
+            assistant("merging next"),
+            tool("shell"),
+            tool("attempt_completion"),
+            assistant("second answer"),
+        ]
+    }
+
+    #[test]
+    fn notes_land_on_the_tool_step_request_and_answer_of_their_own_turn() {
+        let mut items = two_turns();
+        upsert_risk_report(
+            &mut items,
+            report(
+                1,
+                vec![
+                    note("TOOL:shell", Some(1), "merge"),
+                    note("TOOL:python", Some(0), "test"),
+                    note("ANSWER", None, "claim"),
+                    note("USER", None, "request"),
+                    note("ASSISTANT", None, "commentary"),
+                ],
+            ),
+            0,
+        );
+        // Shown under its turn, here the end of the transcript.
+        assert!(matches!(items.last(), Some(ChatItem::RiskHints(_))));
+        let marks = risk_marks_for(&items, 0);
+        let titles = |row: usize| {
+            marks.get(&row).map(|notes| {
+                notes
+                    .iter()
+                    .map(|note| note.title.as_str())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(titles(7), Some(vec!["merge"]));
+        assert_eq!(titles(5), Some(vec!["test"]));
+        assert_eq!(titles(9), Some(vec!["claim"]));
+        assert_eq!(titles(3), Some(vec!["request"]));
+        // Commentary between steps has no row of its own to mark, and the
+        // first turn's step is not touched.
+        assert_eq!(marks.len(), 4);
+        assert_eq!(titles(1), None);
+    }
+
+    #[test]
+    fn a_report_for_an_earlier_turn_goes_under_that_turn_and_is_replaced_in_place() {
+        let mut items = two_turns();
+        upsert_risk_report(
+            &mut items,
+            report(0, vec![note("TOOL:python", Some(0), "old")]),
+            0,
+        );
+        assert!(matches!(&items[3], ChatItem::RiskHints(_)));
+        assert!(matches!(&items[4], ChatItem::User(text) if text == "second"));
+        assert_eq!(risk_marks_for(&items, 0)[&1][0].title, "old");
+
+        upsert_risk_report(
+            &mut items,
+            report(0, vec![note("TOOL:python", Some(0), "new")]),
+            0,
+        );
+        assert_eq!(items.len(), 11);
+        assert_eq!(risk_marks_for(&items, 0)[&1][0].title, "new");
+    }
+
+    #[test]
+    fn a_note_the_window_cannot_place_gets_no_mark() {
+        let mut items = two_turns();
+        upsert_risk_report(
+            &mut items,
+            report(
+                1,
+                vec![
+                    // The second tool row of the turn is `shell`, not `python`.
+                    note("TOOL:python", Some(1), "wrong tool"),
+                    note("TOOL:python", Some(7), "no such step"),
+                ],
+            ),
+            0,
+        );
+        assert!(risk_marks_for(&items, 0).is_empty());
+
+        // A window that starts at the second turn knows it as turn 1.
+        let mut paged = two_turns().split_off(3);
+        let placed = note("TOOL:python", Some(0), "test");
+        assert_eq!(risk_note_ui_index(&paged, 1, 1, &placed), Some(2));
+        // The first turn is not loaded: its report has no rows here.
+        assert_eq!(risk_note_ui_index(&paged, 1, 0, &placed), None);
+        upsert_risk_report(&mut paged, report(0, vec![placed]), 1);
+        assert!(risk_marks_for(&paged, 1).is_empty());
+    }
 }
 
 #[cfg(test)]

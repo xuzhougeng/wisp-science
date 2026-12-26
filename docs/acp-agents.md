@@ -174,10 +174,12 @@ Composer references work in ACP sessions too:
 ## Reviewing ACP sessions
 
 The Reviewer specialist can review both built-in HTTP-agent sessions and ACP
-sessions. Automatic review now runs after a qualifying ACP turn that ended
-normally (`end_turn`; cancelled, refused, or cut-off turns are not reviewed,
-as in built-in sessions), persists the report, and can send one correction turn back to the original ACP session when
-findings are present. Manual **Review** uses the same backend selection.
+sessions when you ask for a review (**Review**, `/review`). Nothing reviews a
+turn automatically before it ends, and no correction turn is sent back to the
+ACP session. [Risk hints](risk-hints.md) run after an ACP turn that ended
+normally (`end_turn`), as in built-in sessions; with no model bound, the Risk
+Advisor answers through the conversation's own ACP profile as a separate
+read-only one-shot session.
 
 Reviewer backend choices are:
 
@@ -195,10 +197,8 @@ provides them. If an adapter records only a terminal handle/status and no
 inspectable output, Wisp reports the result as **Unreviewable** with an evidence
 coverage warning instead of incorrectly showing a green pass. Reviewer launch,
 API, timeout, or JSON parsing failures are shown in the chat rather than
-silently disappearing. One-shot ACP reviewer calls time out after 90 seconds
-and can be cancelled with the active turn. Automatic correction instructions
-remain control-plane messages instead of being added to the user-authored
-conversation history. **Go to transcript** on a finding scrolls to the cited
+silently disappearing. One-shot ACP reviewer calls time out after 90 seconds.
+**Go to transcript** on a finding scrolls to the cited
 message even when token-usage or reviewer-status rows appear between turns.
 
 ## Importing Codex CLI and Claude Code conversations

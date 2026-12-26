@@ -33,8 +33,13 @@ test("hooks page edits the two default hooks", async ({ page }) => {
     failure_rate_threshold: 50,
   });
 
-  await page.getByTestId("hook-reviewer-model").click();
+  // Risk hints run after the turn; their model is the Risk Advisor's.
+  await expect(page.getByTestId("hook-auto-review")).toContainText("Risk hints");
+  await expect(page.getByTestId("hook-auto-review")).toContainText("AfterTurn");
+  await expect(page.getByTestId("hook-risk-advisor-model")).toContainText("Risk Advisor model: Default model");
+  await page.getByTestId("hook-risk-advisor-model").click();
   await expect(page.getByTestId("reviewer-backend-select")).toBeVisible();
+  await expect(page.locator(".settings-pane-subpage input").first()).toHaveValue("Risk Advisor");
 });
 
 test("command hooks can be created, edited, toggled and removed", async ({ page }) => {
@@ -128,7 +133,7 @@ test("project hooks are reviewed in full and run only once trusted", async ({ pa
 test("hooks page is localized", async ({ page }) => {
   await openHooks(page, "zh");
   await expect(page.getByTestId("settings-nav-hooks")).toHaveText("钩子");
-  await expect(page.getByTestId("hook-auto-review")).toContainText("自动审查");
+  await expect(page.getByTestId("hook-auto-review")).toContainText("潜在风险提示");
   await expect(page.getByTestId("hook-failure-analysis")).toContainText("自动分析工具失败");
   await expect(page.getByTestId("hook-new")).toContainText("新建钩子");
 });

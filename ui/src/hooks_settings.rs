@@ -44,8 +44,8 @@ fn hook_title(hook: &CommandHook) -> impl IntoView {
 pub(crate) fn HooksSettingsView(
     auto_failure_analysis: RwSignal<AutoFailureAnalysisSettings>,
     save_auto_failure_analysis: Callback<AutoFailureAnalysisSettings>,
-    reviewer_label: Signal<String>,
-    open_reviewer: Callback<()>,
+    advisor_label: Signal<String>,
+    open_advisor: Callback<()>,
 ) -> impl IntoView {
     let locale = use_locale();
     let auto_review_default = create_rw_signal(false);
@@ -146,11 +146,11 @@ pub(crate) fn HooksSettingsView(
             <div class="session-fields hooks-builtin">
                 <div class="appearance-config-row" data-testid="hook-auto-review">
                     <div>
-                        <strong>{move || t(locale.get(), "composer.auto_review")}<span class="badge">"Stop"</span></strong>
+                        <strong>{move || t(locale.get(), "composer.auto_review")}<span class="badge">"AfterTurn"</span></strong>
                         <span>{move || t(locale.get(), "hooks.auto_review.desc")}</span>
-                        <button type="button" class="hooks-link" data-testid="hook-reviewer-model"
-                            on:click=move |_| open_reviewer.call(())>
-                            {move || format!("{}: {}", t(locale.get(), "composer.reviewer_model"), reviewer_label.get())}
+                        <button type="button" class="hooks-link" data-testid="hook-risk-advisor-model"
+                            on:click=move |_| open_advisor.call(())>
+                            {move || format!("{}: {}", t(locale.get(), "risk.advisor_model"), advisor_label.get())}
                             {compose_icon("chevron-right")}
                         </button>
                     </div>

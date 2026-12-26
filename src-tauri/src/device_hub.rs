@@ -189,6 +189,8 @@ impl DeviceHub {
             | AgentEvent::FileChanged { .. }
             | AgentEvent::MemoryProposal { .. }
             | AgentEvent::FollowUps { .. }
+            // Advice on a turn that already ended.
+            | AgentEvent::RiskHints { .. }
             | AgentEvent::BranchOpened { .. }
             | AgentEvent::HookFailed { .. }
             // Not this conversation's turn: one may be running right now.

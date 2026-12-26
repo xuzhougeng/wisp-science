@@ -1666,9 +1666,19 @@ pub(crate) fn annotate_plans(items: &mut [Item]) {
 /// Each kept review (`through`, the seq of the last message it read, and
 /// its report) as a `review` row whose text is its report, to go after the
 /// rows of that message (`place_after`), as the WebView places them.
+///
+/// The WebView desktop keeps its Risk Advisor's reports in the same table,
+/// marked `"kind":"risk"`. They are not reviews and this host's clients have
+/// no row for them, so they are left out rather than shown as a clean review.
 pub(crate) fn review_rows(reviews: &[(i64, String)]) -> Vec<(i64, Item)> {
     reviews
         .iter()
+        .filter(|(_, report)| {
+            serde_json::from_str::<serde_json::Value>(report)
+                .ok()
+                .and_then(|value| value.get("kind").map(|kind| kind != "risk"))
+                .unwrap_or(true)
+        })
         .map(|(through, report)| {
             let mut row = item("review", report);
             row.seq = Some(*through);
@@ -1887,6 +1897,22 @@ mod tests {
             ]
         );
         assert_eq!(rows[2].seq, Some(12));
+    }
+
+    #[test]
+    fn a_risk_report_kept_by_the_webview_desktop_is_not_a_review_row() {
+        let rows = review_rows(&[
+            (
+                12,
+                r#"{"id":"r1","summary":"checked","findings":[]}"#.into(),
+            ),
+            (12, r#"{"kind":"risk","id":"risk:f:0","notes":[]}"#.into()),
+            // Reports this host wrote before reports had an id are plain text.
+            (14, "second".into()),
+        ]);
+        let kept: Vec<_> = rows.iter().map(|(through, _)| *through).collect();
+        assert_eq!(kept, [12, 14]);
+        assert!(rows[0].1.text.contains("r1"));
     }
 
     #[test]

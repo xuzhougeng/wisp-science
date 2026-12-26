@@ -6,7 +6,7 @@ Settings → Hooks / 钩子 lists everything that runs at agent lifecycle events
 
 | Hook | Event | Setting |
 | --- | --- | --- |
-| Auto-review / 自动审查 | Stop | Default for new conversations. The composer menu still switches it per conversation. **Reviewer model** opens the Reviewer specialist. |
+| Risk hints / 潜在风险提示 | AfterTurn | Default for new conversations. The composer menu still switches it per conversation. **Risk Advisor model** opens the Risk Advisor specialist. See [risk-hints.md](risk-hints.md). |
 | Analyze tool failures / 自动分析工具失败 | Stop (after the turn) | Global switch, failure-rate threshold and minimum failures. This is its only home; the composer menu holds per-conversation options only. |
 
 ## Command hooks
@@ -85,17 +85,16 @@ stricter:
   **Deny** setting still win, as they do for a per-tool Ask.
 - `allow` never skips an approval prompt or lifts a Deny.
 
-### Stop hooks and the Reviewer
+### Stop hooks
 
-When a turn completes, automatic review runs first (one correction at most),
-then the Stop command hooks. If a Stop hook blocks, the agent keeps working
-once with the reason. The Stop hooks then run again with
+When a turn completes, the Stop command hooks run. Nothing built in reviews the
+turn before it ends: [risk hints](risk-hints.md) run after it and never continue
+it. If a Stop hook blocks, the agent keeps working once with the reason. The Stop hooks then run again with
 `stop_hook_active: true`. If one still blocks, the status line says so and the
 turn ends. It does not loop.
 
 The built-in agent also checks the latest accepted `update_plan` before a final
-answer ends each loop pass, including an automatic-review correction or Stop-hook
-continuation. If any steps are still pending or in progress, it gets one reminder
+answer ends each loop pass, including a Stop-hook continuation. If any steps are still pending or in progress, it gets one reminder
 to update their actual status before `Done`. This reminder respects cancellation
 and the iteration limit, and does not interrupt a question or plan-approval pause.
 Failed plan updates do not replace the last accepted progress. Finished work is
@@ -108,9 +107,9 @@ is preserved, animations stop, and an expanded step no longer says it is running
 Reopening the conversation shows the same state. A turn ending never marks all
 steps completed automatically. ACP agents continue to manage their own plans.
 
-To check the behavior manually, run a multistep task with automatic review enabled
-and watch the plan through a correction. The last plan update should precede the
-end of the turn. For a task with remaining blocked work, expand the plan after the
+To check the behavior manually, run a multistep task with a Stop hook that blocks
+once and watch the plan through the continuation. The last plan update should
+precede the end of the turn. For a task with remaining blocked work, expand the plan after the
 turn ends and reopen the conversation: it should retain its count and display the
 unfinished notice. Verify that asking the user a question still pauses immediately.
 

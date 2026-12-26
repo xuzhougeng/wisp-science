@@ -652,8 +652,8 @@ wisp-science/
 ## Roadmap
 
 - `FlashThinking` — phase-aware structured thinking-framework injection.
-- `loop_engine` — deeper Implementer / Verifier / Updater workflows beyond the
-  bounded automatic Reviewer pass shipped today.
+- `loop_engine` — deeper Implementer / Verifier / Updater workflows. Nothing
+  built in corrects a turn today: risk hints only advise.
 - Richer artifact management, including an embedded Mol* 3D structure viewer.
 - `RoutedProvider` LLM-score tier selection (keyword routing is already wired).
 

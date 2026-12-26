@@ -372,6 +372,158 @@ pub(crate) struct CompletedRunCards {
     pub dismissed: RwSignal<HashSet<String>>,
 }
 
+/// Risk notes of the conversation on screen, by the transcript row each is
+/// about (`risk_marks_for`). Empty in the model-context view, whose rows are
+/// not the transcript's.
+#[derive(Clone, Copy)]
+pub(crate) struct RiskMarks(pub(crate) Memo<HashMap<usize, Vec<RiskNote>>>);
+
+/// Root-owned "show me that step" for one note of a risk report
+/// (`(turn index, note)`): opens the step's group and scrolls to it.
+#[derive(Clone, Copy)]
+pub(crate) struct RiskJump(pub(crate) Callback<(usize, RiskNote)>);
+
+fn risk_category_key(category: &str) -> &'static str {
+    match category {
+        "requirement" => "risk.category.requirement",
+        "claim" => "risk.category.claim",
+        "data" => "risk.category.data",
+        "statistics" => "risk.category.statistics",
+        "reproducibility" => "risk.category.reproducibility",
+        _ => "risk.category.other",
+    }
+}
+
+/// One note as it is drawn on the row it is about: what to be careful of,
+/// then why and what to check behind a disclosure.
+fn render_risk_mark(note: RiskNote, locale: ReadSignal<Locale>) -> View {
+    let category = risk_category_key(&note.category);
+    let has_body = !note.detail.is_empty() || !note.suggestion.is_empty();
+    let head = view! {
+        <span class="risk-mark-icon" aria-hidden="true">{compose_icon("triangle-alert")}</span>
+        <span class="risk-pill">{move || t(locale.get(), category)}</span>
+        <span class="risk-mark-title">{note.title}</span>
+    };
+    if !has_body {
+        return view! {
+            <div class="risk-mark" data-testid="risk-mark" data-severity=note.severity>
+                <div class="risk-mark-head">{head}</div>
+            </div>
+        }
+        .into_view();
+    }
+    view! {
+        <details class="risk-mark" data-testid="risk-mark" data-severity=note.severity>
+            <summary class="risk-mark-head">{head}</summary>
+            <div class="risk-mark-body">
+                {(!note.detail.is_empty()).then(|| view! { <p>{note.detail}</p> })}
+                {(!note.suggestion.is_empty()).then(|| view! {
+                    <p class="risk-mark-suggestion">
+                        <strong>{move || t(locale.get(), "risk.suggestion")}</strong>
+                        {note.suggestion}
+                    </p>
+                })}
+            </div>
+        </details>
+    }
+    .into_view()
+}
+
+/// The risk notes on transcript row `index`, if any. Notes arrive after the
+/// turn ended, so the row reads them reactively instead of being rebuilt.
+pub(crate) fn risk_marks_slot(index: usize) -> impl IntoView {
+    let locale = use_locale();
+    let marks = use_context::<RiskMarks>();
+    move || {
+        marks
+            .and_then(|marks| marks.0.with(|rows| rows.get(&index).cloned()))
+            .map(|notes| {
+                view! {
+                    <div class="risk-marks" role="note"
+                        aria-label=move || t(locale.get(), "risk.title")>
+                        {notes
+                            .into_iter()
+                            .map(|note| render_risk_mark(note, locale))
+                            .collect_view()}
+                    </div>
+                }
+            })
+    }
+}
+
+/// The Risk Advisor's report under its turn: every note, each with a way to
+/// the step it is about. The steps of a finished turn are folded away, so
+/// this is where the notes are first seen.
+fn render_risk_report(report: RiskReport, locale: ReadSignal<Locale>) -> View {
+    let jump = use_context::<RiskJump>();
+    let count_text = report.notes.len().to_string();
+    let model = match (report.advisor_model.trim(), report.advisor_effort.trim()) {
+        ("", "") => String::new(),
+        (model, "") => model.to_string(),
+        ("", effort) => effort.to_string(),
+        (model, effort) => format!("{model} · {effort}"),
+    };
+    let copy = format!(
+        "{}\n\n{}",
+        report.summary,
+        report
+            .notes
+            .iter()
+            .map(|note| format!("- {}\n  {}\n  {}", note.title, note.detail, note.suggestion))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let turn_index = report.turn_index;
+    let notes = report
+        .notes
+        .into_iter()
+        .map(|note| {
+            let category = risk_category_key(&note.category);
+            let target = note.clone();
+            view! {
+                <li class="risk-note" data-severity=note.severity>
+                    <div class="risk-note-head">
+                        <span class="risk-pill">{move || t(locale.get(), category)}</span>
+                        <span class="risk-note-title">{note.title}</span>
+                        {jump.map(|jump| view! {
+                            <button type="button" class="tool-btn risk-jump"
+                                on:click=move |_| jump.0.call((turn_index, target.clone()))>
+                                {move || t(locale.get(), "risk.go_to_step")}
+                            </button>
+                        })}
+                    </div>
+                    {(!note.detail.is_empty()).then(|| view! { <p class="risk-note-detail">{note.detail}</p> })}
+                    {(!note.suggestion.is_empty()).then(|| view! {
+                        <p class="risk-note-detail risk-mark-suggestion">
+                            <strong>{move || t(locale.get(), "risk.suggestion")}</strong>
+                            {note.suggestion}
+                        </p>
+                    })}
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="risk-card" data-testid="risk-hints">
+            <div class="risk-head">
+                <span class="risk-badge" aria-hidden="true">{compose_icon("triangle-alert")}</span>
+                <span>{move || t(locale.get(), "risk.title")}</span>
+                <span class="risk-count">{move || tf(locale.get(), "risk.notes_n", &[("n", &count_text)])}</span>
+                {(!model.is_empty()).then(|| view! { <span class="risk-model">{model}</span> })}
+                <button type="button" class="tool-btn card-copy"
+                    title=move || t(locale.get(), "ctx.copy_message")
+                    on:click=move |_| copy_text(copy.clone())>
+                    {move || t(locale.get(), "msg.copy")}
+                </button>
+            </div>
+            {(!report.summary.is_empty()).then(|| view! { <div class="risk-summary">{report.summary}</div> })}
+            <ul class="risk-notes">{notes}</ul>
+            <div class="risk-foot">{move || t(locale.get(), "risk.advice_only")}</div>
+        </div>
+    }
+    .into_view()
+}
+
 /// Root-owned entry into the side chat for one Run (`(run id, title)`), shared
 /// through the Leptos context so a run card anywhere can ask about itself.
 #[derive(Clone, Copy)]
@@ -429,6 +581,7 @@ pub(crate) fn class_for(item: &ChatItem) -> &'static str {
         ChatItem::Compaction { .. } => "context-compaction-row",
         ChatItem::ReviewTransition { .. } => "review-transition-row",
         ChatItem::Review(_) => "tool-wrap",
+        ChatItem::RiskHints(_) => "tool-wrap",
         ChatItem::Plan(_) => "tool-wrap plan-wrap",
         ChatItem::Question(_) => "tool-wrap plan-question-wrap",
         ChatItem::AppContextNotice(_) => "app-context-notice-row",
@@ -1370,6 +1523,8 @@ pub(crate) fn render_steps_group(
     let group_open = create_memo(move |_| disclosure_open(disclosure_state, &class_group_id, live));
     let visible_steps = create_rw_signal(100usize);
     let step_count = indices.len();
+    let risk_marks = use_context::<RiskMarks>();
+    let risk_indices = indices.clone();
     let search_indices = indices.clone();
     let search_group = rows_group_id.clone();
     create_effect(move |_| {
@@ -1427,6 +1582,18 @@ pub(crate) fn render_steps_group(
                 </span>
                 {move || now_line.clone().filter(|_| !waiting_for_model && !awaiting_approval.get()).map(|text| view! { <span class="steps-now">{text}</span> })}
                 {move || meta_label.clone().filter(|_| !awaiting_approval.get()).map(|label| view! { <span class="steps-meta">{label}</span> })}
+                {move || {
+                    // A folded group still says that steps inside carry notes.
+                    let notes = risk_marks.map_or(0, |marks| marks.0.with(|rows| {
+                        risk_indices.iter().filter_map(|index| rows.get(index)).map(Vec::len).sum::<usize>()
+                    }));
+                    (notes > 0).then(|| view! {
+                        <span class="steps-risk" data-testid="steps-risk"
+                            title=move || tf(locale.get(), "risk.notes_n", &[("n", &notes.to_string())])>
+                            {compose_icon("triangle-alert")}{notes}
+                        </span>
+                    })
+                }}
                 <span class="steps-chevron" aria-hidden="true">{compose_icon("chevron-right")}</span>
             </button>
             {move || group_open.get().then(|| view! {
@@ -1640,6 +1807,7 @@ fn render_step_row(
                         {(!detail.is_empty()).then(|| view! { <span class="step-detail">{detail}</span> })}
                         {meta}
                     </button>
+                    {risk_marks_slot(index)}
                     {move || step_open.get().then(|| {
                         let (input, output) = source.with_untracked(|items| match items.get(index) {
                             Some(ChatItem::Tool { input, output, .. }) => (input.clone(), output.clone()),
@@ -1718,6 +1886,7 @@ fn render_step_row(
                         {(!detail.is_empty()).then(|| view! { <span class="step-detail">{detail}</span> })}
                         {meta.map(|text| view! { <span class="step-meta">{text}</span> })}
                     </button>
+                    {risk_marks_slot(index)}
                     {move || step_open.get().then(|| {
                         let body = source.with_untracked(|items| match items.get(index) {
                             Some(ChatItem::AcpTool { content, locations, .. }) => {
@@ -3721,6 +3890,7 @@ pub(crate) fn render_item(
                 </section>
             }.into_view()
         }
+        ChatItem::RiskHints(report) => render_risk_report(report.clone(), locale),
         ChatItem::Review(report) => {
             let report = report.clone();
             let count = report.findings.len();

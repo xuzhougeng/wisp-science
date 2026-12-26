@@ -35,14 +35,14 @@ plus the expert instructions, output at 8,192 tokens, and both shrink to fit the
 profile and exact catalog limits. Requests time out after five minutes; **Stop**
 cancels the pending request. Cancellation cannot undo provider charges already
 incurred. Conversation subagents and external ACP agents do not receive this tool.
-Automatic review keeps its existing trigger and reviewer settings.
+Risk hints and the Reviewer keep their own model settings.
 
 在 **设置 → 模型** 中勾选 **高级专家模型（按需求助）**，可设置多个高价模型。
 主 Agent 在反复失败、证据冲突或关键推理拿不准时，可携带问题、求助原因、已尝试的方法
 和近期对话证据调用专家；也可以直接告诉 Agent「请高级专家帮忙诊断」。专家只给出诊断
 与建议，由主 Agent 判断后继续工作。每轮最多调用一次，失败不自动重试；可在 **Agents**
 面板查看模型和结果。新增专家不会替换日常默认模型，仍需保留至少一个普通对话模型。
-这与回合结束后的自动审查是两个独立功能。
+这与回合结束后的潜在风险提示是两个独立功能。
 
 Manual smoke check (with a configured provider): mark a second chat profile as
 an expert, keep the ordinary model active, and ask the built-in Agent to consult

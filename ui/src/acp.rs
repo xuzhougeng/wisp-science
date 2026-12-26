@@ -229,6 +229,7 @@ pub(crate) fn turn_activity_after_user(rows: &[ChatItem], user_index: usize) -> 
             | ChatItem::Compaction { .. }
             | ChatItem::ReviewTransition { .. }
             | ChatItem::Review(_)
+            | ChatItem::RiskHints(_)
             | ChatItem::AppContextNotice(_)
             | ChatItem::System(_)
             | ChatItem::Checkpoint(_)

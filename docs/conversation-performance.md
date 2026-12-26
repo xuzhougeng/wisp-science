@@ -47,7 +47,7 @@ files; interrupted recovery and upgrades can therefore still delay startup.
 
 Opening a conversation used to send about fifteen single-setting reads next to
 `load_session`: model, service tier, reasoning effort, subagent model, plan
-mode, Full Permission, auto-review, specialist, the default and enabled
+mode, Full Permission, risk hints, specialist, the default and enabled
 compute environments, the ACP agent and its cached modes, saved batch progress,
 the conversation timer (through `list_schedules`) and the research archive.
 Measured on Windows, they all finished within a few milliseconds of each

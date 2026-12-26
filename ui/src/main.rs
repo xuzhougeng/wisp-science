@@ -4762,6 +4762,18 @@ fn App() -> impl IntoView {
                     status_cb.set(text);
                 }
             }
+            // Advice on a turn that already ended: no status line, no pet
+            // activity, and it goes under its own turn even when a later one
+            // is already running.
+            AgentEvent::RiskHints { frame_id, report } => {
+                flush_now();
+                let user_offset = transcript_pages
+                    .with_untracked(|pages| pages.get(&frame_id).copied())
+                    .map_or(0, |page| page.user_offset);
+                route_items(active_cb, items_cb, transcripts_cb, &frame_id, |v| {
+                    upsert_risk_report(v, report, user_offset);
+                });
+            }
             AgentEvent::CorrectionStarted { frame_id, model } => {
                 set_pet_activity(&frame_id, "running");
                 flush_now();
@@ -4857,6 +4869,9 @@ fn App() -> impl IntoView {
                     status_cb.set(t(locale, "hooks.project_notice"));
                 } else if hook == "open_branch" {
                     status_cb.set(tf(locale, "branch.agent_open_failed", &[("msg", &message)]));
+                } else if hook == "risk_hints" {
+                    // A check that did not run must not look like a clean one.
+                    status_cb.set(tf(locale, "risk.failed", &[("msg", &message)]));
                 } else if HookEvent::ALL.iter().any(|event| event.as_str() == hook) {
                     // User command hooks; built-in follow-ups stay silent.
                     status_cb.set(tf(
@@ -9893,6 +9908,39 @@ fn App() -> impl IntoView {
     let runtime_environment_pinned = create_rw_signal(false);
     let runtime_environment_position = create_rw_signal((16, 16));
     let run_clock = create_rw_signal(now_secs());
+    // Risk notes are drawn on the rows they are about. They arrive after the
+    // turn ended, so rows read this instead of being rebuilt.
+    let risk_marks = create_memo(move |_| {
+        if model_view.get() {
+            return HashMap::new();
+        }
+        let user_offset = active_session
+            .get()
+            .and_then(|id| transcript_pages.with(|pages| pages.get(&id).copied()))
+            .map_or(0, |page| page.user_offset);
+        items.with(|rows| risk_marks_for(rows, user_offset))
+    });
+    provide_context(chat_render::RiskMarks(risk_marks));
+    provide_context(chat_render::RiskJump(Callback::new(
+        move |(turn_index, note): (usize, RiskNote)| {
+            let user_offset = active_session
+                .get_untracked()
+                .and_then(|id| transcript_pages.with_untracked(|pages| pages.get(&id).copied()))
+                .map_or(0, |page| page.user_offset);
+            let row = items
+                .with_untracked(|rows| risk_note_ui_index(rows, user_offset, turn_index, &note));
+            let Some(index) = row else {
+                status.set(t(locale.get_untracked(), "risk.step_not_shown"));
+                return;
+            };
+            // Open the folded group the step sits in, then scroll to it.
+            search_step_row.set(Some(index));
+            request_animation_frame(move || {
+                jump_chat_to_item(index);
+                search_step_row.set(None);
+            });
+        },
+    )));
     provide_context(chat_render::CompletedRunCards {
         owners: completed_run_owners,
         runs: run_records,
@@ -15687,6 +15735,7 @@ fn App() -> impl IntoView {
                                                     Callback::new(move |detail| branch_merge_detail.set(Some(detail))),
                                                 ).into_view()
                                             }}
+                                            {(!model_view_active_untracked()).then(|| chat_render::risk_marks_slot(i))}
                                             {(!model_view_active_untracked() && (!message_branches.is_empty() || !message_explorations.is_empty())).then(|| {
                                                 let loc = locale.get();
                                                 let branch_count = message_branches.len();

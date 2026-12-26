@@ -633,12 +633,6 @@ async fn send_message_inner_with_continuation(
             .map_err(|error| format!("Failed to update the shared last-message route: {error}"))?;
         let _progress_subscription =
             progress_observer_id.and_then(|id| channels::activate_progress_observer(id, &frame_id));
-        let turn_start = state
-            .store
-            .load_messages(&frame_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .len();
         state
             .device_hub
             .mark_working(&frame_id, Some(ap.id.as_str()));
@@ -676,7 +670,6 @@ async fn send_message_inner_with_continuation(
                     stop_reason: Some(stop_reason.as_str()),
                     resume,
                     reviewer_session: false,
-                    turn_start,
                 };
                 let mut driver = turn_hooks::TurnDriver::Acp {
                     state,
@@ -684,7 +677,7 @@ async fn send_message_inner_with_continuation(
                     project: &ap,
                     frame_id: &frame_id,
                 };
-                turn_hooks::run_stop(state, &app, &end, &mut driver, &runtime.cancel).await;
+                turn_hooks::run_stop(&app, &end, &mut driver, &runtime.cancel).await;
                 if let Ok(messages) = state.store.load_messages(&frame_id).await {
                     channels::publish_turn_answer(&frame_id, &messages);
                 }
@@ -701,7 +694,7 @@ async fn send_message_inner_with_continuation(
                     },
                 )
                 .await;
-                turn_hooks::spawn_after_turn(&app, &end);
+                turn_hooks::spawn_after_turn(&app, &end).await;
                 return Ok(frame_id);
             }
             Err(error) => {
@@ -1945,7 +1938,6 @@ async fn send_message_inner_with_continuation(
         stop_reason,
         resume,
         reviewer_session,
-        turn_start,
     };
     if let Ok(outcome) = &result {
         if !completion_delivery_ids.is_empty() {
@@ -1957,10 +1949,8 @@ async fn send_message_inner_with_continuation(
         let mut driver = turn_hooks::TurnDriver::Native {
             agent: &mut *agent,
             output: &output,
-            model_label: &model_label,
         };
         turn_hooks::run_stop(
-            state,
             &app,
             &turn_end(outcome.stop_reason()),
             &mut driver,
@@ -2064,7 +2054,7 @@ async fn send_message_inner_with_continuation(
             .await;
             emit_browser_tab_cleanup(state, &app, &browser_turn_id, &ap.id).await;
             if origin != TurnOrigin::Timer {
-                turn_hooks::spawn_after_turn(&app, &turn_end(outcome.stop_reason()));
+                turn_hooks::spawn_after_turn(&app, &turn_end(outcome.stop_reason())).await;
             }
             Ok(frame_id)
         }
