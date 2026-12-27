@@ -123,9 +123,15 @@ pub type Result<T> = std::result::Result<T, LlmError>;
 
 impl LlmError {
     /// The model stopped because it exhausted the output token budget
-    /// (`max_output_tokens`), so a retry with a larger budget can succeed.
+    /// (`max_output_tokens`), so a retry with a larger budget or less
+    /// reasoning can succeed. Magpie reports the case where nothing but
+    /// reasoning came out as a 502 whose text says so.
     pub fn output_limit_hit(&self) -> bool {
-        matches!(self, LlmError::NotCompleted { reason, .. } if reason == "max_output_tokens")
+        match self {
+            LlmError::NotCompleted { reason, .. } => reason == "max_output_tokens",
+            LlmError::Api { body, .. } => body.contains("whole output spent on reasoning"),
+            _ => false,
+        }
     }
     /// Provider rejected the request because the assembled prompt exceeds the
     /// model context window.
@@ -1528,6 +1534,20 @@ mod tests {
             assert!(!is_stream_interruption(&err), "{err}");
             assert!(!is_retriable(&err), "{err}");
         }
+    }
+
+    #[test]
+    fn a_gateway_502_for_an_all_reasoning_reply_is_an_output_limit() {
+        let spent = LlmError::Api {
+            status: 502,
+            body: r#"{"error":{"message":"DeepSeek: an empty reply (the model answered nothing; try again) — cut at its length, the whole output spent on reasoning (the request's limit was 16384 tokens: raise max_tokens in the agent, or ask for less reasoning)"}}"#.into(),
+        };
+        assert!(spent.output_limit_hit());
+        assert!(!LlmError::Api {
+            status: 502,
+            body: "Bad Gateway".into(),
+        }
+        .output_limit_hit());
     }
 
     #[tokio::test]

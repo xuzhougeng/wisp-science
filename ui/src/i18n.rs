@@ -9125,6 +9125,16 @@ pub fn localize_backend(locale: Locale, msg: &str) -> String {
         m if m.ends_with("; see the log for details.") => {
             if locale == Locale::Zh { format!("{}；详见下方日志。", m.trim_end_matches("; see the log for details.")) } else { msg.into() }
         }
+        // Must stay equal to REPORT_OUTPUT_SPENT in src-tauri/src/turn_hooks.rs
+        // and TURN_NOT_AVAILABLE in src-tauri/src/risk.rs.
+        "The model used up its output limit before it finished the report. Choose another model for this specialist or lower its reasoning effort." => {
+            if locale == Locale::Zh { "模型还没写完报告就用完了输出额度。请在“设置 → 专家”里给这个专家换一个模型，或调低推理强度。".into() }
+            else { msg.into() }
+        }
+        "This turn is no longer in the conversation's working context, so it cannot be analyzed." => {
+            if locale == Locale::Zh { "这一回合已经不在对话的工作上下文里，无法分析。".into() }
+            else { msg.into() }
+        }
         // Must stay equal to NEW_DISCUSSION_BUSY / NEW_DISCUSSION_QUEUED in
         // src-tauri/src/research_assistant.rs.
         "The research assistant is replying. Start a new discussion when this reply finishes." => {
@@ -10039,6 +10049,23 @@ mod api_error_hint_tests {
         let msg = "That message could not be found in the saved conversation. Nothing was changed.";
         assert!(localize_backend(Locale::Zh, msg).contains("找不到这条消息"));
         assert_eq!(localize_backend(Locale::En, msg), msg);
+    }
+
+    #[test]
+    fn localize_backend_translates_risk_analysis_refusals() {
+        for (msg, zh) in [
+            (
+                "The model used up its output limit before it finished the report. Choose another model for this specialist or lower its reasoning effort.",
+                "输出额度",
+            ),
+            (
+                "This turn is no longer in the conversation's working context, so it cannot be analyzed.",
+                "无法分析",
+            ),
+        ] {
+            assert!(localize_backend(Locale::Zh, msg).contains(zh));
+            assert_eq!(localize_backend(Locale::En, msg), msg);
+        }
     }
 
     #[test]
