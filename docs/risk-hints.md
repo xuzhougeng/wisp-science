@@ -70,9 +70,14 @@ are advised. A turn that stopped to ask you a question, was cancelled, or was cu
 off is not. A turn you ask about yourself is analyzed as it is.
 
 The advisor's report gets an output budget of at least 16,384 tokens, within
-what the model accepts, even when the model profile's own limit is lower. A
-reasoning model otherwise can spend a small budget on thinking and return an
-empty reply. The Reviewer gets the same floor.
+what the model accepts, even when the model profile's own limit is lower.
+
+A reasoning model can still spend all of that on thinking and return nothing.
+The advisor is then asked once more with less reasoning: thinking off for a
+DeepSeek model, low effort for another model whose profile sets a higher one.
+The first request keeps your settings, because a model that thinks gives better
+notes. If the second request runs out too, the status line says to choose
+another model or a lower reasoning effort. The Reviewer works the same way.
 
 ## Where the notes appear
 

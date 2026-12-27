@@ -630,7 +630,7 @@ pub(crate) async fn side_complete(
         send_session_id,
         session_header_name,
     ) = settings;
-    let llm = wisp_llm::build(build_provider_config(
+    let config = build_provider_config(
         &provider,
         &api_url,
         &api_key,
@@ -651,7 +651,18 @@ pub(crate) async fn side_complete(
         send_session_id,
         &session_header_name,
         Some(frame_id),
-    )?);
+    )?;
+    // Only a specialist's report is worth a second call; the capped session
+    // jobs are small and optional.
+    let fallback = match cap {
+        None => less_reasoning(&config),
+        Some(_) => None,
+    };
+    let fallback_effort = fallback
+        .as_ref()
+        .map(|config| config.reasoning_effort.clone().unwrap_or("none".into()));
+    let llm = wisp_llm::build(config);
+    let fallback = fallback.map(wisp_llm::build);
     let actual_model = llm.model().to_string();
     log_dev_llm_dispatch(
         frame_id,
@@ -661,16 +672,87 @@ pub(crate) async fn side_complete(
         &actual_model,
         false,
     );
-    let completion = llm
-        .complete(&[Message::system(system), Message::user(user)], &[])
-        .await
-        .map_err(|error| error.to_string())?;
+    let messages = [Message::system(system), Message::user(user)];
+    let (completion, fell_back) = if cap.is_none() {
+        complete_report(llm.as_ref(), fallback.as_deref(), &messages).await?
+    } else {
+        let completion = llm
+            .complete(&messages, &[])
+            .await
+            .map_err(|error| error.to_string())?;
+        (completion, false)
+    };
     Ok(SideCompletion {
         text: completion.content,
         backend: "http_model",
         model: actual_model,
-        effort: reasoning_effort.trim().to_string(),
+        effort: fallback_effort
+            .filter(|_| fell_back)
+            .unwrap_or_else(|| reasoning_effort.trim().to_string()),
     })
+}
+
+/// A specialist's model used its whole output on reasoning, or was cut off
+/// mid-report, and there was no lighter setting left to try.
+/// `ui/src/i18n.rs` translates it.
+const REPORT_OUTPUT_SPENT: &str = "The model used up its output limit before it finished the report. Choose another model for this specialist or lower its reasoning effort.";
+
+/// The same request with less reasoning, for when the first one spent its
+/// output thinking: thinking off on DeepSeek, which has no upper bound on it
+/// otherwise, and low effort where the profile sets a higher one. `None` when
+/// there is nothing lighter to ask for.
+fn less_reasoning(config: &wisp_llm::ProviderConfig) -> Option<wisp_llm::ProviderConfig> {
+    let effort = config
+        .reasoning_effort
+        .as_deref()
+        .map(|effort| effort.trim().to_ascii_lowercase())
+        .filter(|effort| !effort.is_empty());
+    let mut lighter = config.clone();
+    if wisp_dto::is_deepseek_endpoint(&config.base_url, &config.model) {
+        if effort.as_deref() == Some("none") || config.thinking_enabled == Some(false) {
+            return None;
+        }
+        lighter.thinking_enabled = Some(false);
+        lighter.reasoning_effort = None;
+        return Some(lighter);
+    }
+    if matches!(effort?.as_str(), "none" | "minimal" | "low") {
+        return None;
+    }
+    lighter.reasoning_effort = Some("low".into());
+    Some(lighter)
+}
+
+/// One report from `llm`; when it runs out of output before finishing, once
+/// more from `fallback`. The flag says the fallback wrote it.
+async fn complete_report(
+    llm: &dyn wisp_llm::Provider,
+    fallback: Option<&dyn wisp_llm::Provider>,
+    messages: &[Message],
+) -> Result<(wisp_llm::Completion, bool), String> {
+    let mut last = None;
+    for (candidate, fell_back) in [(Some(llm), false), (fallback, true)] {
+        let Some(candidate) = candidate else { continue };
+        match candidate.complete(messages, &[]).await {
+            Ok(completion)
+                if matches!(
+                    completion.finish_reason.as_deref(),
+                    Some("length" | "max_tokens")
+                ) =>
+            {
+                last = Some("cut off at its output limit".to_string());
+            }
+            Ok(completion) => return Ok((completion, fell_back)),
+            Err(error) if error.output_limit_hit() => last = Some(error.to_string()),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    tracing::warn!(
+        "specialist report from {} ran out of output: {}",
+        llm.model(),
+        last.unwrap_or_default()
+    );
+    Err(REPORT_OUTPUT_SPENT.into())
 }
 
 async fn frame_project_root(state: &AppState, frame_id: &str) -> Result<PathBuf, String> {
@@ -698,6 +780,146 @@ mod tests {
             stop_reason,
             resume,
             reviewer_session,
+        }
+    }
+
+    struct OneReply {
+        reply: std::sync::Mutex<Option<wisp_llm::Result<wisp_llm::Completion>>>,
+    }
+
+    impl OneReply {
+        fn new(reply: wisp_llm::Result<wisp_llm::Completion>) -> Self {
+            Self {
+                reply: std::sync::Mutex::new(Some(reply)),
+            }
+        }
+
+        fn text(text: &str, finish_reason: &str) -> Self {
+            Self::new(Ok(wisp_llm::Completion {
+                content: text.into(),
+                finish_reason: Some(finish_reason.into()),
+                ..Default::default()
+            }))
+        }
+
+        /// What Magpie answers when a DeepSeek model only reasoned.
+        fn all_reasoning() -> Self {
+            Self::new(Err(wisp_llm::LlmError::Api {
+                status: 502,
+                body: "DeepSeek: an empty reply — cut at its length, the whole output spent on reasoning".into(),
+            }))
+        }
+
+        fn unused(&self) -> bool {
+            self.reply.lock().unwrap().is_some()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl wisp_llm::Provider for OneReply {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        fn model(&self) -> &str {
+            "fake-advisor"
+        }
+
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _tools: &[wisp_llm::ToolSchema],
+        ) -> wisp_llm::Result<wisp_llm::Completion> {
+            self.reply.lock().unwrap().take().expect("called once")
+        }
+
+        async fn stream(
+            &self,
+            messages: &[Message],
+            tools: &[wisp_llm::ToolSchema],
+            _sink: &mut dyn wisp_llm::StreamSink,
+        ) -> wisp_llm::Result<wisp_llm::Completion> {
+            self.complete(messages, tools).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_report_lost_to_reasoning_is_written_by_the_lighter_request() {
+        for first in [
+            OneReply::all_reasoning(),
+            OneReply::text("", "length"),
+            OneReply::text("{\"summary\":", "max_tokens"),
+        ] {
+            let lighter = OneReply::text("report", "stop");
+            let (completion, fell_back) =
+                complete_report(&first, Some(&lighter), &[]).await.unwrap();
+            assert_eq!(completion.content, "report");
+            assert!(fell_back);
+        }
+
+        // A finished report costs one call.
+        let lighter = OneReply::text("unused", "stop");
+        let (completion, fell_back) =
+            complete_report(&OneReply::text("report", "stop"), Some(&lighter), &[])
+                .await
+                .unwrap();
+        assert_eq!(completion.content, "report");
+        assert!(!fell_back && lighter.unused());
+
+        // Any other failure is reported as it is, without a second call.
+        let refused = OneReply::new(Err(wisp_llm::LlmError::Api {
+            status: 401,
+            body: "invalid api key".into(),
+        }));
+        let error = complete_report(&refused, Some(&lighter), &[])
+            .await
+            .unwrap_err();
+        assert!(error.contains("invalid api key"));
+        assert!(lighter.unused());
+
+        // Nothing lighter to ask for, or that ran out too.
+        for lighter in [None, Some(OneReply::text("", "length"))] {
+            let error = complete_report(
+                &OneReply::all_reasoning(),
+                lighter
+                    .as_ref()
+                    .map(|provider| provider as &dyn wisp_llm::Provider),
+                &[],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error, REPORT_OUTPUT_SPENT);
+        }
+    }
+
+    #[test]
+    fn the_lighter_request_turns_deepseek_thinking_off_and_lowers_other_efforts() {
+        let config = |url: &str, model: &str, effort: Option<&str>| {
+            let mut config = wisp_llm::ProviderConfig::openai(url, "", model);
+            config.reasoning_effort = effort.map(str::to_string);
+            config
+        };
+        // DeepSeek thinks by default, so an unset effort has a lighter one.
+        for effort in [None, Some("high"), Some("low")] {
+            let lighter = less_reasoning(&config(
+                "http://127.0.0.1:3425/v1",
+                "deepseek/deepseek-flash",
+                effort,
+            ))
+            .unwrap();
+            assert_eq!(lighter.thinking_enabled, Some(false));
+            assert_eq!(lighter.reasoning_effort, None);
+        }
+        let off = config("https://api.deepseek.com", "deepseek-v4-pro", Some("none"));
+        assert!(less_reasoning(&off).is_none());
+
+        let lighter =
+            less_reasoning(&config("https://gateway.test/v1", "gpt-x", Some("high"))).unwrap();
+        assert_eq!(lighter.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(lighter.thinking_enabled, None);
+        // An endpoint the profile sends no effort to may not accept one.
+        for effort in [None, Some("low"), Some("none")] {
+            assert!(less_reasoning(&config("https://gateway.test/v1", "gpt-x", effort)).is_none());
         }
     }
 
